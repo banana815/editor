@@ -25,13 +25,19 @@ typedef enum {
     CE_MARK_UNDERLINE = 4,
     CE_MARK_HIGHLIGHT = 8,
     CE_MARK_COLOR = 16,
-    CE_MARK_LINK = 32
+    CE_MARK_LINK = 32,
+    CE_MARK_CODE = 64,
+    CE_MARK_STRIKE = 128,
+    CE_MARK_COMMENT = 256,
+    CE_MARK_FOOTNOTE = 512
 } CeMark;
+#define CE_FOOTNOTE_MAX_BYTES 4096u
 typedef struct {
     unsigned marks;
     const char *color;
     const char *highlight;
     const char *link;
+    const char *footnote;
 } CeStyle;
 typedef struct {
     size_t start, end;
@@ -62,6 +68,10 @@ bool ce_document_delete(CeDocument *doc, size_t start, size_t end);
 bool ce_document_replace(CeDocument *doc, size_t start, size_t end, const char *utf8);
 bool ce_document_style(CeDocument *doc, size_t start, size_t end, CeMark mark, const char *value,
                        bool enabled);
+/* Remove the ASCII delimiters at both ends and mark the preserved interior.
+ * The already-typed syntax is the undo state. Ranges stay within one block. */
+bool ce_document_style_delimited(CeDocument *doc, size_t start, size_t end,
+                                 size_t delimiter_bytes, CeMark mark);
 /* Clear text marks only; node attributes and text are preserved. */
 bool ce_document_clear_formatting(CeDocument *doc, size_t start, size_t end);
 /* Change selected list items by one level: direction +1 indents under the
@@ -131,6 +141,9 @@ bool ce_document_can_redo(const CeDocument *doc);
  * The controller decides whether timing, caret and input origin permit joining. */
 uint64_t ce_document_revision(const CeDocument *doc);
 bool ce_document_join_undo(CeDocument *doc, uint64_t previous_revision);
+/* After committing a private input-rule candidate, transfer its last
+ * pre-conversion snapshot onto live history. This step cannot allocate. */
+void ce_document_adopt_input_undo(CeDocument *live, CeDocument *candidate);
 void ce_document_mark_saved(CeDocument *doc);
 bool ce_document_is_modified(const CeDocument *doc);
 /* Case-insensitive ASCII search, exact UTF-8 matching otherwise; wraps at document ends. */

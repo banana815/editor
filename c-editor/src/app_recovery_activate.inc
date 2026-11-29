@@ -4,14 +4,15 @@ typedef struct {
     NoteStore notes,library_store;CeWritingStore writing;CeImageStore images;
     CeLibraryPanel library;NoteList files;size_t *visible;
     CeDocument *document;CeCitationSession *session;EditBox *edit;
-    CeArticleInfo article;char citation_warning[512];bool normalized;
+    CeArticleInfo article;CeWritingPrefs prefs;WritingFonts *fonts;char citation_warning[512];bool normalized;
     char **validated_images;size_t validated_count;
 } RecoveryActivation;
 static void recovery_activation_free(RecoveryActivation *p) {
     if(!p)return;free(p->root);free(p->active);free(p->old_relative);free(p->visible);
     for(size_t i=0;i<p->validated_count;i++)free(p->validated_images[i]);free(p->validated_images);
     note_store_destroy(&p->notes);note_store_destroy(&p->library_store);ce_writing_store_close(&p->writing);ce_image_store_close(&p->images);
-    ce_library_panel_destroy(&p->library);note_store_list_free(&p->files);ce_document_free(p->document);ce_citation_session_free(p->session);EditBox_Destroy(p->edit);free(p);
+    ce_library_panel_destroy(&p->library);note_store_list_free(&p->files);ce_document_free(p->document);ce_citation_session_free(p->session);EditBox_Destroy(p->edit);
+    writing_fonts_release(p->fonts);free(p);
 }
 static bool recovery_validate_image(RecoveryActivation *p,const char *uri) {
     size_t low=0,high=p->validated_count;
@@ -39,6 +40,11 @@ static bool recovery_validate_document(RecoveryActivation *p,const char *data) {
 static bool recovery_prepare(RecoveryActivation *p,const char *root) {
     App *a=p->app;p->root=copy_string(root);p->document=ce_document_new();ce_library_panel_init(&p->library);
     if(!p->root||!p->document||note_store_init(&p->notes,root)!=NOTE_OK||!ce_writing_store_open(&p->writing,root)||!ce_image_store_open(&p->images,root)||note_store_list(&p->notes,&p->files)!=NOTE_OK)return false;
+    CeWritingHistorySummary history;
+    if(!ce_writing_prefs_get(&p->writing,&p->prefs) || !ce_writing_session_summary(&p->writing,(int64_t)time(NULL),&history)) {
+        SDL_strlcpy(a->edit_error,"恢复副本的写作偏好或写作记录无效",sizeof a->edit_error);
+        return false;
+    }
     for(size_t i=0;i<p->files.count;i++){char *data=NULL;size_t size=0;bool ok=note_store_read(&p->notes,p->files.names[i],&data,&size)==NOTE_OK&&size<=INT_MAX&&!memchr(data,0,size)&&recovery_validate_document(p,data);free(data);if(!ok)return false;}
     for(int trash=0;trash<2;trash++){CeArchiveList list={0};bool ok=ce_writing_archive_list(&p->writing,trash!=0,NULL,&list);
         for(size_t i=0;ok&&i<list.count;i++){char *name=NULL,*data=NULL;ok=ce_writing_archive_read(&p->writing,trash!=0,list.entries[i].id,&name,&data)&&recovery_validate_document(p,data);free(name);free(data);}ce_writing_archive_list_free(&list);if(!ok)return false;}
@@ -54,7 +60,8 @@ static bool recovery_prepare(RecoveryActivation *p,const char *root) {
         if(processed){const char *replacement=ce_citation_prepared_json(ce_citation_session_prepared(p->session));p->normalized=strcmp(original,replacement)!=0;ok=ce_document_import(p->document,replacement,CE_FORMAT_JSON,a->edit_error,sizeof a->edit_error);}free(original);if(!ok)return false;
         if(!ce_writing_article_get(&p->writing,p->active,&p->article))return false;
     }
-    ce_document_mark_saved(p->document);p->edit=EditBox_Create(a->window,a->renderer,a->engine,a->font,&a->edit->rect);
+    p->fonts=writing_fonts_prepare(a,p->prefs); if(!p->fonts) return false;
+    ce_document_mark_saved(p->document);p->edit=EditBox_Create(a->window,a->renderer,a->engine,p->fonts->base,&a->edit->rect);
     if(!p->edit||!EditBox_SetText(p->edit,ce_document_text(p->document)))return false;EditBox_SetLayout(p->edit,&rich_hooks,a);
     size_t base_len=strlen(a->base_notes_root);const char *old="";
     if(strcmp(a->notes_root,a->base_notes_root)){if(strncmp(a->notes_root,a->base_notes_root,base_len)||a->notes_root[base_len]!='/')return false;old=a->notes_root+base_len+1;}
@@ -86,7 +93,11 @@ static void recovery_activation_saved(bool success,const char *error,void *conte
     a->citation_style=ce_citation_session_profile(a->citation_session);a->citation_normalized_pending=p->normalized;SDL_strlcpy(a->citation_warning,p->citation_warning,sizeof a->citation_warning);++a->citation_revision;
     EditBox_Destroy(a->edit);a->edit=p->edit;p->edit=NULL;free(a->active);a->active=p->active;p->active=NULL;free(a->notes_root);a->notes_root=p->root;p->root=NULL;
     a->article_info=p->article;*a->folder_filter=*a->tag_filter=0;a->status_filter=0;a->history_at=0;a->scroll=a->sidebar_scroll=0;
-    a->library_unsaved=a->library_restore_failed=a->persistence_error=false;*a->library_warning=0;a->typing_mask=0;a->rich_dirty=true;a->rich_valid=false;a->stats_valid=a->goal_valid=false;
+    a->library_unsaved=a->library_restore_failed=a->persistence_error=false;*a->library_warning=0;a->typing_mask=0;a->rich_dirty=true;a->rich_valid=false;a->stats_valid=a->full_stats_valid=false;
+    writing_apply_prefs(a,p->prefs,p->fonts); a->durable_prefs=p->prefs;
+    writing_fonts_assign(&a->durable_fonts,p->fonts); a->prefs_rollback_pending=false;
+    a->dashboard_open=a->dashboard.marks_valid=a->dashboard.history_loaded=false;
+    reset_session_baseline(a);
     a->touch_menu_visible=false;a->edited_at=SDL_GetTicks();platform_web_input_cancel();images_attach(a,a->rich);EditBox_SetFocus(a->edit,a->active!=NULL);update_title(a);a->recovery.busy=false;
     message(a,"已切换到恢复的资料库副本，原资料库完整保留");recovery_activation_free(p);
 }

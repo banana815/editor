@@ -7,6 +7,7 @@
 #include "workspace_backup.h"
 #include "bundle_archive.h"
 #include "note_store.h"
+#include "writing_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +59,9 @@ static bool capture_one(Capture *c,const Dir *d,const char *prefix,const char *n
     if(directory){Dir child;bool ok=child_dir(d,name,&child,false,false);if(ok){ok=capture_dir(c,&child,rel,depth+1);dir_close(&child);}free(rel);return ok;}
     unsigned char *data=NULL;size_t size=0;
     if(c->bundle.count>=CE_BUNDLE_MAX_ENTRIES||!read_file(d,name,&data,&size)){free(rel);return fail(c->error,c->cap,"Cannot read workspace file, or file is a link");}
+    if(!ce_writing_validate_sidecar(rel+strlen("workspace/"),(const char *)data,size,c->error,c->cap)) {
+        free(data); free(rel); return false;
+    }
     size_t overhead=76+2*strlen(rel);
     if(overhead>CE_BUNDLE_MAX_BYTES-c->bytes||size>CE_BUNDLE_MAX_BYTES-c->bytes-overhead){free(data);free(rel);return fail(c->error,c->cap,"Workspace backup exceeds 128 MiB");}
     CeBundleEntry *p=realloc(c->bundle.entries,(c->bundle.count+1)*sizeof *p);if(!p){free(data);free(rel);return fail(c->error,c->cap,"Cannot allocate workspace backup");}
@@ -89,6 +93,13 @@ bool ce_workspace_restore_stage(const char *base,const void *bytes,size_t size,c
     CeBundle b={0};if(!relative||!root||!ce_bundle_read(bytes,size,&b,error,cap))return false;size_t markers=0;bool ok=true;
     for(size_t i=0;i<b.count;i++){const CeBundleEntry *v=&b.entries[i];if(!strcmp(v->name,"notelab-backup.json")){markers++;if(v->size!=strlen(marker)||memcmp(v->data,marker,v->size))ok=false;}else if(strncmp(v->name,"workspace/",10)||!v->name[10])ok=false;else{const char *p=v->name+10;while(*p){char name[256];const char *slash=strchr(p,'/');size_t n=slash?(size_t)(slash-p):strlen(p);if(n>=sizeof name){ok=false;break;}memcpy(name,p,n);name[n]=0;if(excluded(name)||(p==v->name+10&&control_name(name))){ok=false;break;}if(!slash)break;p=slash+1;}}}
     if(!ok||markers!=1){ce_bundle_free(&b);return fail(error,cap,"Not a complete Note Lab workspace backup");}
+    for(size_t i=0;i<b.count;i++) {
+        const CeBundleEntry *entry=&b.entries[i];
+        if(!strncmp(entry->name,"workspace/",10) &&
+           !ce_writing_validate_sidecar(entry->name+10,(const char *)entry->data,entry->size,error,cap)) {
+            ce_bundle_free(&b); return false;
+        }
+    }
     Dir parent,container,stage;if(!dir_open(&parent,base)){ce_bundle_free(&b);return fail(error,cap,"Cannot open workspace base");}
     ok=child_dir(&parent,".notelab-restored",&container,true,false);dir_close(&parent);if(!ok){ce_bundle_free(&b);return fail(error,cap,"Cannot prepare recovery directory");}
     static unsigned sequence;char name[96],rel[128];bool created=false;

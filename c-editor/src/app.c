@@ -46,7 +46,8 @@
 typedef enum { PROMPT_NONE, PROMPT_NEW, PROMPT_FIND, PROMPT_LINK, PROMPT_DELETE,
     PROMPT_REPLACE_QUERY, PROMPT_REPLACE_VALUE, PROMPT_SEARCH_ALL,
     PROMPT_FOLDER, PROMPT_TAGS, PROMPT_GOAL, PROMPT_NEW_FOLDER, PROMPT_TAG_FILTER, PROMPT_RESTORE_NAME,
-    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH,
+    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_FOOTNOTE,
+    PROMPT_SYNOPSIS, PROMPT_DEADLINE, PROMPT_QUICK_OPEN,
     PROMPT_LIBRARY_SEARCH, PROMPT_CITATION_PAGE, PROMPT_CITATION_NOTE, PROMPT_LIBRARY_SOURCE } Prompt;
 typedef enum { LIB_CLOSE, LIB_IMPORT, LIB_ITEMS, LIB_CURRENT, LIB_SEARCH,
     LIB_COLLECTIONS, LIB_ALL, LIB_DESCENDANTS, LIB_PAGE, LIB_NOTE, LIB_INSERT,
@@ -59,8 +60,36 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_MORE, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML,
-    ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW } Action;
+    ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW,
+    ACT_CODE, ACT_STRIKE, ACT_COMMENT, ACT_FOOTNOTE, ACT_DASHBOARD, ACT_QUICK_OPEN } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
+typedef struct { TTF_Font *base, *emoji; unsigned references; } WritingFonts;
+typedef enum { DASH_OVERVIEW, DASH_OUTLINE, DASH_NOTES, DASH_TYPOGRAPHY } DashboardTab;
+typedef struct { CeMark kind; size_t start,end,span; } DashboardMark;
+typedef struct {
+    DashboardTab tab;
+    SDL_FRect area,body,close,tabs[4];
+    bool navigating,pressed,dragged;
+    size_t selected;
+    float scroll,down_x,down_y,origin;
+    DashboardMark *marks;
+    size_t mark_count;
+    uint64_t marks_revision;
+    bool marks_valid,history_loaded,history_ok;
+    int64_t history_day;
+    CeWritingHistorySummary history;
+} Dashboard;
+typedef struct { size_t index; int score; bool heading; } QuickHit;
+typedef struct {
+    QuickHit *hits;
+    char *query,*pending_note;
+    size_t count,selected,first,visible;
+    SDL_FRect rows;
+    uint64_t revision;
+    bool pressed,dragged;
+    float down_x,down_y;
+    size_t drag_first;
+} QuickOpen;
 typedef struct EditorClipboardRequest EditorClipboardRequest;
 typedef struct {
     SDL_Window *window;
@@ -72,7 +101,7 @@ typedef struct {
     CeRichLayout *rich;
     char *rich_text;
     float rich_width;
-    bool rich_valid, rich_dirty, rich_dark;
+    bool rich_valid, rich_dirty;
     PlatformExport *export_job;
     PlatformImport *import_job;
     PlatformLibrarySource *source_job;
@@ -100,7 +129,7 @@ typedef struct {
     char *active;
     char *search_keyword;
     char *saving_name, *saving_snapshot;
-    bool saving, persistence_error;
+    bool saving, persistence_error, saving_history_failed;
     char status[512];
     Prompt prompt_mode;
     uint64_t prompt_generation;
@@ -109,7 +138,8 @@ typedef struct {
     unsigned typing_mask, typing_enabled;
     size_t typing_anchor;
     uint64_t typing_revision;
-    char *typing_color, *typing_highlight, *typing_link;
+    char *typing_color, *typing_highlight, *typing_link, *typing_footnote;
+    bool inline_markdown_enabled;
     SDL_FRect editor_area, sidebar_area, note_import_button, prompt_area, prompt_input_area, prompt_accept, prompt_cancel;
     int width, height;
     float scroll, sidebar_scroll, sidebar_width, prompt_scroll;
@@ -135,6 +165,16 @@ typedef struct {
     bool stats_valid;
     CeWritingStore writing_store;
     CeArticleInfo article_info;
+    CeWritingPrefs prefs;
+    WritingFonts *writing_fonts,*durable_fonts,*flushing_fonts;
+    CeWritingPrefs durable_prefs,flushing_prefs;
+    bool prefs_flushing,prefs_rollback_pending;
+    bool dashboard_open;
+    Dashboard dashboard;
+    QuickOpen quick;
+    SDL_FRect dashboard_button;
+    float editor_available;
+    size_t session_baseline_chars, session_baseline_words;
     bool manager_open, paragraph_focus, manager_diff;
     int manager_mode, manager_selected, status_filter;
     SDL_FRect manager_area, manager_buttons[17], manager_rows, manager_preview, manager_close;
@@ -144,9 +184,9 @@ typedef struct {
     char folder_filter[256], tag_filter[512];
     size_t *visible_files, visible_count;
     Uint64 history_at;
-    uint64_t goal_revision;
-    size_t goal_characters;
-    bool goal_valid;
+    uint64_t full_stats_revision;
+    CeWritingStats full_stats;
+    bool full_stats_valid;
     bool manager_pointer,manager_moved,manager_preview_drag;
     float manager_pointer_x,manager_pointer_y,manager_pointer_last_y;
     char *replace_query,*replace_text,*all_search_query;
@@ -170,16 +210,22 @@ typedef struct {
     Uint64 edited_at;
     unsigned frames;
     const char *screenshot;
-    Button buttons[46];
+    Button buttons[51];
 } App;
 
 static void reveal_cursor(App *a);
 static void editing_break(App *a);
 static void layout(App *a);
 static size_t outline_count(App *a);
+static bool outline_refresh(App *a);
 static void outline_clear(App *a);
 static void preview_toggle(App *a);
 static void preview_reset(App *a);
+static void dashboard_toggle(App *a);
+static void quick_show(App *a);
+static bool writing_change_prefs(App *a,CeWritingPrefs next,bool persist);
+static bool writing_retry_prefs(App *a);
+static bool dashboard_prompt_accept(App *a,const char *value);
 static bool manager_ready(App *a);
 static bool manager_filter_files(App *a);
 static void manager_load_article(App *a);
@@ -192,6 +238,7 @@ static bool recovery_activate(App *a,const char *relative,const char *root);
 static void clipped_label(App *a,const char *text,SDL_FRect rect,SDL_Color color);
 static void editor_clipboard_action(App *a, CeEditorClipboardAction action);
 static bool typing_set(App *a,size_t offset,CeMark mark,const char *value,bool enabled);
+static bool typing_current(App *a,size_t offset);
 static void library_show(App *a);
 static void library_close(App *a);
 static void library_layout(App *a);
@@ -234,13 +281,12 @@ static CeDocument *edit_candidate(App *a) {
     if(!ok) { ce_document_free(candidate); return NULL; }
     return candidate;
 }
-static bool edit_commit(App *a,CeDocument *candidate,bool changed,
+static bool edit_apply(App *a,CeDocument *candidate,bool changed,
     const CeCitationProfile *override,bool force) {
     if(!candidate) return false;
     if(!changed) SDL_strlcpy(a->edit_error,ce_document_error(candidate),sizeof a->edit_error);
     bool ok=changed && ce_citation_session_apply(&a->citation_session,a->doc,candidate,
         &a->library.library,override,force,a->edit_error,sizeof a->edit_error);
-    ce_document_free(candidate);
     if(ok) {
         ++a->citation_revision;
         if(a->citation_session) {
@@ -250,7 +296,13 @@ static bool edit_commit(App *a,CeDocument *candidate,bool changed,
     }
     return ok;
 }
-static bool edit_replace(App *a,size_t start,size_t end,const char *text) {
+static bool edit_commit(App *a,CeDocument *candidate,bool changed,const CeCitationProfile *override,bool force) {
+    bool ok=edit_apply(a,candidate,changed,override,force);
+    ce_document_free(candidate);
+    return ok;
+}
+static bool writing_inline_rule(const CeDocument *doc,size_t caret,size_t *start,size_t *trim,CeMark *mark);
+static bool edit_replace_input(App *a,size_t start,size_t end,const char *text,size_t *rule_caret) {
     CeDocument *candidate=edit_candidate(a);
     bool pending=a->typing_mask && a->typing_revision==a->citation_revision &&
         start==end && start==a->typing_anchor && *text;
@@ -261,16 +313,31 @@ static bool edit_replace(App *a,size_t start,size_t end,const char *text) {
         while(prefix<start && prefix<new_size && before[prefix]==after[prefix]) ++prefix;
         while(suffix<old_size-end && suffix<new_size-prefix &&
             before[old_size-suffix-1]==after[new_size-suffix-1]) ++suffix;
-        for(unsigned mark=CE_MARK_BOLD;changed && mark<=CE_MARK_LINK;mark<<=1) {
+        for(unsigned mark=CE_MARK_BOLD;changed && mark<=CE_MARK_FOOTNOTE;mark<<=1) {
             if(!(a->typing_mask&mark)) continue;
             const char *value=mark==CE_MARK_COLOR?a->typing_color:mark==CE_MARK_HIGHLIGHT?a->typing_highlight:
-                mark==CE_MARK_LINK?a->typing_link:NULL;
+                mark==CE_MARK_LINK?a->typing_link:mark==CE_MARK_FOOTNOTE?a->typing_footnote:NULL;
             changed=ce_document_style(candidate,prefix,new_size-suffix,(CeMark)mark,value,(a->typing_enabled&mark)!=0);
         }
     }
-    bool ok=edit_commit(a,candidate,changed,NULL,false);
+    size_t caret=start+strlen(text), opening=0, trim=0;
+    CeMark mark=CE_MARK_BOLD;
+    bool rule=changed && rule_caret && *text && strchr("*`~%",text[strlen(text)-1]) &&
+        writing_inline_rule(candidate,caret,&opening,&trim,&mark);
+    if (rule) changed=ce_document_style_delimited(candidate,opening,caret,trim,mark);
+    bool ok=edit_apply(a,candidate,changed,NULL,false);
+    if(ok && rule) ce_document_adopt_input_undo(a->doc,candidate);
+    ce_document_free(candidate);
     if(ok && pending) { a->typing_revision=a->citation_revision; a->typing_anchor=start+strlen(text); }
+    if(ok && rule) {
+        *rule_caret=caret-2*trim;
+        if(pending) a->typing_anchor=*rule_caret;
+        typing_set(a,*rule_caret,mark,NULL,false);
+    }
     return ok;
+}
+static bool edit_replace(App *a,size_t start,size_t end,const char *text) {
+    return edit_replace_input(a,start,end,text,NULL);
 }
 static bool edit_style(App *a,size_t start,size_t end,CeMark mark,const char *value,bool enabled) {
     CeDocument *candidate=edit_candidate(a);
@@ -282,7 +349,13 @@ static bool edit_clear(App *a,size_t start,size_t end) {
 }
 static bool edit_alignment(App *a,size_t start,size_t end,const char *alignment) {
     CeDocument *candidate=edit_candidate(a);
-    return edit_commit(a,candidate,candidate && ce_document_set_alignment(candidate,start,end,alignment),NULL,false);
+    bool ok=candidate && ce_document_set_alignment(candidate,start,end,alignment);
+    /* A freshly imported candidate has no undo history until a block changes. */
+    if (ok && !ce_document_can_undo(candidate)) {
+        ce_document_free(candidate);
+        return true;
+    }
+    return edit_commit(a,candidate,ok,NULL,false);
 }
 static bool edit_block(App *a,size_t start,size_t end,CeBlockKind kind,unsigned level) {
     CeDocument *candidate=edit_candidate(a);
@@ -359,8 +432,16 @@ static char *citation_export(App *a,bool html) {
     if(!result && !*a->edit_error) SDL_strlcpy(a->edit_error,"内存不足，未导出",sizeof a->edit_error);
     return result;
 }
-static SDL_Color ink(App *a) { return a->dark ? (SDL_Color){225,229,234,255} : (SDL_Color){35,44,52,255}; }
-static SDL_Color paper(App *a) { return a->dark ? (SDL_Color){27,32,38,255} : (SDL_Color){255,255,253,255}; }
+static SDL_Color ink(App *a) { return ce_rich_theme_for_paper(a->prefs.theme).text; }
+static SDL_Color paper_color(unsigned theme) {
+    static const SDL_Color colors[]={{255,255,253,255},{248,241,227,255},{234,242,236,255},{25,30,36,255}};
+    return colors[theme];
+}
+static SDL_Color paper(App *a) { return paper_color(a->prefs.theme); }
+static SDL_Color chrome(App *a) {
+    static const SDL_Color colors[]={{239,242,239,255},{234,222,202,255},{217,231,219,255},{36,43,51,255}};
+    return colors[a->prefs.theme];
+}
 static void fill(App *a, SDL_FRect box, SDL_Color color) {
     SDL_SetRenderDrawColor(a->renderer, color.r, color.g, color.b, color.a);
     SDL_RenderFillRect(a->renderer, &box);
@@ -392,27 +473,55 @@ static bool refresh_files(App *a) {
         note_store_list_free(&a->files); a->files=previous; return false;
     }
     note_store_list_free(&previous);
+    free(a->quick.query); a->quick.query=NULL;
+    return true;
+}
+static bool sync_editor_text(App *a,const CeDocument *document) {
+    if(!EditBox_SetText(a->edit,ce_document_text(document))) return false;
+    a->rich_dirty = true;
+    a->stats_valid = false;
+    a->full_stats_valid = false;
+    platform_web_input_cancel();
     return true;
 }
 static void sync_view(App *a) {
-    a->rich_dirty = true;
-    a->stats_valid = false;
-    a->goal_valid = false;
-    platform_web_input_cancel();
-    const char *text = ce_document_text(a->doc);
-    EditBox_SetText(a->edit, text);
-    if ((size_t)a->edit->cursor > strlen(text)) a->edit->cursor = (int)strlen(text);
-    while (a->edit->cursor > 0 && ((unsigned char)text[a->edit->cursor] & 0xc0) == 0x80) --a->edit->cursor;
-    a->edit->highlight1 = a->edit->highlight2 = -1;
-    a->edit->composition_length = 0;
-    a->edit->composition_cursor_length = 0;
+    if(!sync_editor_text(a,a->doc)) message(a,"无法更新编辑视图");
     update_title(a);
+}
+static CeWritingStats document_stats(App *a) {
+    uint64_t revision=ce_document_revision(a->doc);
+    if(!a->full_stats_valid || a->full_stats_revision!=revision) {
+        a->full_stats=ce_writing_stats(ce_document_text(a->doc),ce_document_length(a->doc));
+        a->full_stats_revision=revision; a->full_stats_valid=true;
+    }
+    return a->full_stats;
+}
+static void reset_session_baseline(App *a) {
+    CeWritingStats stats=document_stats(a);
+    a->session_baseline_chars=stats.characters;
+    a->session_baseline_words=stats.words;
+}
+static bool record_session_delta(App *a) {
+    CeWritingStats stats=document_stats(a);
+    size_t chars=stats.characters>a->session_baseline_chars ? stats.characters-a->session_baseline_chars : 0;
+    size_t words=stats.words>a->session_baseline_words ? stats.words-a->session_baseline_words : 0;
+    if(!a->article_info.material && !ce_writing_session_record(&a->writing_store,(int64_t)time(NULL),chars,words))
+        return false;
+    if(chars || words) a->dashboard.history_loaded=false;
+    a->session_baseline_chars=stats.characters;
+    a->session_baseline_words=stats.words;
+    return true;
+}
+static const char *goal_unit_label(unsigned unit) {
+    return unit==CE_GOAL_UNIT_WORDS ? "词" : unit==CE_GOAL_UNIT_MINUTES ? "分钟" : "字符";
 }
 static void persistence_complete(bool success, const char *error, void *userdata) {
     App *a = userdata;
-    a->persistence_error = !success;
-    message(a, success ? (*a->library_warning ? a->library_warning : "已保存到持久存储") : error);
-    if (success && a->saving_snapshot && a->active && a->saving_name && !strcmp(a->active, a->saving_name)) {
+    a->persistence_error = !success || a->saving_history_failed;
+    if(!success) message(a,error);
+    else if(a->saving_history_failed) message(a,"正文已保存，写作记录保存失败，请重试");
+    else message(a,*a->library_warning ? a->library_warning : "已保存到持久存储");
+    if (!a->persistence_error && a->saving_snapshot && a->active && a->saving_name && !strcmp(a->active, a->saving_name)) {
         char *current = ce_document_export_json(a->doc);
         if (current && !strcmp(current, a->saving_snapshot)) {
             ce_document_mark_saved(a->doc); a->citation_normalized_pending=false;
@@ -432,6 +541,7 @@ static void structure_persisted(bool success, const char *error, void *userdata)
 }
 static bool save_document(App *a) {
     a->undo_typing=false;
+    if(!writing_retry_prefs(a)) return false;
     if (a->saving) { message(a, "正在保存，请稍候"); return false; }
     if (!a->active || (!ce_document_is_modified(a->doc) && !a->citation_normalized_pending)) {
         if (a->persistence_error) platform_persist(structure_persisted, a);
@@ -447,23 +557,24 @@ static bool save_document(App *a) {
     NoteResult result = note_store_save(&a->store, a->active, data, strlen(data));
     free(data);
     if (result != NOTE_OK) { free(snapshot); free(name); message(a, a->store.error); return false; }
+    /* The note and its daily delta share one IDBFS flush. If that flush is
+     * retried, the delta already present in the filesystem is not added twice. */
+    a->saving_history_failed=!record_session_delta(a);
     a->saving_name = name; a->saving_snapshot = snapshot; a->saving = true;
     message(a, "正在保存到持久存储…");
     platform_persist(persistence_complete, a);
     return !a->saving && !a->persistence_error;
 }
-static void open_note(App *a, const char *name) {
-    if (!save_document(a)) return;
-    EditBox_CancelComposition(a->edit);
-    EditBox_SetFocus(a->edit, false);
+static bool open_note(App *a, const char *name) {
+    if (!save_document(a)) return false;
     char *data = NULL;
     size_t size = 0;
-    if (note_store_read(&a->store, name, &data, &size) != NOTE_OK) { message(a, a->store.error); return; }
+    if (note_store_read(&a->store, name, &data, &size) != NOTE_OK) { message(a, a->store.error); return false; }
     if (size > INT_MAX || memchr(data, '\0', size)) {
-        message(a, "文件过大或包含二进制内容，未打开。"); note_store_free(data); return;
+        message(a, "文件过大或包含二进制内容，未打开。"); note_store_free(data); return false;
     }
     char *next_name = copy_string(name);
-    if (!next_name) { note_store_free(data); message(a, "内存不足"); return; }
+    if (!next_name) { note_store_free(data); message(a, "内存不足"); return false; }
     char error[512]="内存不足";
     CeDocument *candidate=ce_document_new();
     bool ok = candidate && ce_document_import(candidate, data, CE_FORMAT_AUTO, error, sizeof(error));
@@ -475,10 +586,14 @@ static void open_note(App *a, const char *name) {
     bool processed=ok && original && ce_citation_session_build(candidate,&a->library.library,NULL,
         &next_session,citation_warning,sizeof citation_warning);
     const char *replacement=processed?ce_citation_prepared_json(ce_citation_session_prepared(next_session)):original;
-    ok=ok && original && replacement && ce_document_import(a->doc,replacement,CE_FORMAT_JSON,error,sizeof error);
+    ok=ok && original && replacement;
     bool normalized=ok && processed && strcmp(original,replacement)!=0;
-    free(original); ce_document_free(candidate);
-    if (!ok) { ce_citation_session_free(next_session); free(next_name); message(a, error); return; }
+    if(normalized) ok=ce_document_import(candidate,replacement,CE_FORMAT_JSON,error,sizeof error);
+    free(original);
+    if(ok && !sync_editor_text(a,candidate)) { ok=false; SDL_strlcpy(error,"内存不足，无法打开文章",sizeof error); }
+    if (!ok) { ce_document_free(candidate); ce_citation_session_free(next_session); free(next_name); message(a, error); return false; }
+    ce_document_free(a->doc); a->doc=candidate;
+    outline_clear(a);
     ce_citation_session_free(a->citation_session); a->citation_session=next_session;
     a->citation_normalized_pending=normalized;
     SDL_strlcpy(a->citation_warning,citation_warning,sizeof a->citation_warning);
@@ -490,11 +605,16 @@ static void open_note(App *a, const char *name) {
     a->scroll = 0;
     a->edit->cursor = 0;
     a->edit->highlight1 = a->edit->highlight2 = -1;
-    sync_view(a);
-    EditBox_SetFocus(a->edit, true);
+    a->typing_mask=0; update_title(a);
+    free(a->quick.query); a->quick.query=NULL;
+    reset_session_baseline(a);
+    a->dashboard.marks_valid=false;
+    a->dashboard.scroll=0;
+    EditBox_SetFocus(a->edit, a->prompt_mode==PROMPT_NONE);
     if (a->width < 700) a->sidebar = false;
     a->edited_at=SDL_GetTicks();
     message(a, *a->citation_warning?a->citation_warning:*a->library_warning ? a->library_warning : "已打开 · 自动保存开启");
+    return true;
 }
 static void get_selection(App *a, size_t *start, size_t *end) {
     if (a->edit->highlight1 >= 0 && a->edit->highlight2 >= 0) {
@@ -507,21 +627,31 @@ static void show_prompt(App *a, Prompt kind) {
     editing_break(a);
     ++a->prompt_generation;
     if (kind < PROMPT_LIBRARY_SEARCH) get_selection(a, &a->selection_start, &a->selection_end);
-    const char *link=kind==PROMPT_LINK?editing_link_range(a,&a->selection_start,&a->selection_end):NULL;
+    const char *initial=NULL;
+    if (kind==PROMPT_LINK || kind==PROMPT_FOOTNOTE) {
+        CeMark mark=kind==PROMPT_LINK ? CE_MARK_LINK : CE_MARK_FOOTNOTE;
+        initial=editing_mark_range(a,&a->selection_start,&a->selection_end,mark);
+        if (!initial && a->selection_start==a->selection_end && typing_current(a,a->selection_start) &&
+            (a->typing_enabled&mark)) initial=mark==CE_MARK_LINK ? a->typing_link : a->typing_footnote;
+    }
+    if(!EditBox_SetText(a->prompt,initial?initial:"")) { message(a,"内存不足，无法打开输入框"); return; }
     a->prompt_mode = kind;
     a->prompt_scroll=0;
     EditBox_SetFocus(a->edit, false);
     /* Cancel uncommitted input when changing input controls. */
     SDL_ClearComposition(a->window);
-    if (kind < PROMPT_LIBRARY_SEARCH) sync_view(a);
-    EditBox_SetText(a->prompt,link?link:"");
+    if (kind < PROMPT_LIBRARY_SEARCH && kind!=PROMPT_QUICK_OPEN && kind!=PROMPT_SYNOPSIS && kind!=PROMPT_DEADLINE && kind!=PROMPT_GOAL) sync_view(a);
     a->prompt->cursor = 0;
     a->prompt->highlight1 = a->prompt->highlight2 = -1;
-    if(link) { a->prompt->highlight1=0; a->prompt->highlight2=a->prompt->cursor=(int)strlen(link); }
+    if(initial) { a->prompt->highlight1=0; a->prompt->highlight2=a->prompt->cursor=(int)strlen(initial); }
     a->prompt->composition_length = 0;
     EditBox_SetFocus(a->prompt, kind != PROMPT_DELETE);
 }
 static void close_prompt(App *a) {
+    if(a->prompt_mode==PROMPT_QUICK_OPEN) {
+        free(a->quick.hits); free(a->quick.query); free(a->quick.pending_note);
+        a->quick=(QuickOpen){0};
+    }
     ++a->prompt_generation;
     EditBox_SetFocus(a->prompt, false);
     SDL_ClearComposition(a->window);
@@ -533,9 +663,9 @@ static void mark_changed(App *a) { a->rich_dirty = true; a->edited_at = SDL_GetT
 #include "app_publish.inc"
 #include "app_search.inc"
 static void accept_prompt(App *a) {
-    if (a->prompt->composition_length) { message(a, "请先完成输入法选词"); return; }
+    if (a->prompt->composition_length || a->prompt->composition_snapshot) { message(a, "请先完成输入法选词"); return; }
     const char *value = a->prompt->text->text ? a->prompt->text->text : "";
-    if(images_prompt_accept(a,value) || search_prompt_accept(a,value) || manager_prompt_accept(a,value)) return;
+    if(images_prompt_accept(a,value) || search_prompt_accept(a,value) || dashboard_prompt_accept(a,value) || manager_prompt_accept(a,value)) return;
     if (a->prompt_mode >= PROMPT_LIBRARY_SEARCH) {
         if (library_prompt_accept(a, value)) close_prompt(a);
         return;
@@ -561,12 +691,15 @@ static void accept_prompt(App *a) {
             a->edit->highlight1 = (int)start; a->edit->highlight2 = (int)end; a->edit->cursor = (int)end;
             message(a, "已选中匹配文本");
         } else message(a, "没有找到匹配文本");
-    } else if (a->prompt_mode == PROMPT_LINK) {
+    } else if (a->prompt_mode == PROMPT_LINK || a->prompt_mode == PROMPT_FOOTNOTE) {
+        CeMark mark=a->prompt_mode==PROMPT_LINK ? CE_MARK_LINK : CE_MARK_FOOTNOTE;
+        if (mark==CE_MARK_FOOTNOTE && strlen(value)>CE_FOOTNOTE_MAX_BYTES) {
+            message(a,"脚注最多 4096 个 UTF-8 字节"); return;
+        }
         bool ok=a->selection_start==a->selection_end?
-            typing_set(a,a->selection_start,CE_MARK_LINK,value,*value!='\0'):
-            edit_style(a,a->selection_start,a->selection_end,CE_MARK_LINK,value,*value!='\0');
-        if (!ok)
-            message(a, a->edit_error);
+            typing_set(a,a->selection_start,mark,value,*value!='\0'):
+            edit_style(a,a->selection_start,a->selection_end,mark,value,*value!='\0');
+        if (!ok) { message(a, a->edit_error); return; }
         else if(a->selection_start!=a->selection_end) mark_changed(a);
     } else if (a->prompt_mode == PROMPT_DELETE && a->active) {
         if(!save_document(a) || !manager_ready(a)) return;
@@ -633,12 +766,13 @@ static CeStyle typing_style(App *a,size_t offset) {
         if(a->typing_mask&CE_MARK_COLOR) style.color=a->typing_color;
         if(a->typing_mask&CE_MARK_HIGHLIGHT) style.highlight=a->typing_highlight;
         if(a->typing_mask&CE_MARK_LINK) style.link=a->typing_link;
+        if(a->typing_mask&CE_MARK_FOOTNOTE) style.footnote=a->typing_footnote;
     }
     return style;
 }
 static bool typing_set(App *a,size_t offset,CeMark mark,const char *value,bool enabled) {
     char **slot=mark==CE_MARK_COLOR?&a->typing_color:mark==CE_MARK_HIGHLIGHT?&a->typing_highlight:
-        mark==CE_MARK_LINK?&a->typing_link:NULL;
+        mark==CE_MARK_LINK?&a->typing_link:mark==CE_MARK_FOOTNOTE?&a->typing_footnote:NULL;
     char *owned=slot && enabled && value?copy_string(value):NULL;
     if(slot && enabled && value && !owned) { SDL_strlcpy(a->edit_error,"内存不足，输入格式保持不变",sizeof a->edit_error); return false; }
     if(!typing_current(a,offset)) { a->typing_mask=a->typing_enabled=0; }
@@ -680,7 +814,12 @@ static void action(App *a, Action which) {
     if (which == ACT_MANAGE) { manager_show(a,0); return; }
     if (which == ACT_SEARCH_ALL) { search_begin_all(a); return; }
     if (which == ACT_REFRESH) { if (refresh_files(a)) message(a, "笔记列表已刷新"); return; }
-    if (which == ACT_THEME) { a->dark = !a->dark; return; }
+    if (which == ACT_DASHBOARD) { dashboard_toggle(a); return; }
+    if (which == ACT_QUICK_OPEN) { quick_show(a); return; }
+    if (which == ACT_THEME) {
+        CeWritingPrefs next=a->prefs; next.theme=(next.theme+1)%4;
+        writing_change_prefs(a,next,true); return;
+    }
     if (which == ACT_TYPEWRITER) { a->typewriter = !a->typewriter; return; }
     if (!a->active) { message(a, "请先新建或打开笔记"); return; }
     switch (which) {
@@ -704,6 +843,10 @@ static void action(App *a, Action which) {
         case ACT_HIGHLIGHT: format_selection(a, CE_MARK_HIGHLIGHT, "#fff19a"); break;
         case ACT_RED: format_selection(a, CE_MARK_COLOR, "#c74343"); break;
         case ACT_LINK: show_prompt(a, PROMPT_LINK); break;
+        case ACT_CODE: format_selection(a, CE_MARK_CODE, NULL); break;
+        case ACT_STRIKE: format_selection(a, CE_MARK_STRIKE, NULL); break;
+        case ACT_COMMENT: format_selection(a, CE_MARK_COMMENT, NULL); break;
+        case ACT_FOOTNOTE: show_prompt(a, PROMPT_FOOTNOTE); break;
         case ACT_FIND: show_prompt(a, PROMPT_FIND); break;
         case ACT_FIND_PREVIOUS: case ACT_FIND_NEXT: {
             if (!a->search_keyword || !*a->search_keyword) { show_prompt(a, PROMPT_FIND); break; }
@@ -719,8 +862,9 @@ static void action(App *a, Action which) {
             size_t start, end; get_selection(a, &start, &end);
             if(!edit_clear(a,start,end)) { message(a,a->edit_error); break; }
             mark_changed(a);
+            free(a->typing_footnote); a->typing_footnote=NULL;
             if (start == end) {
-                a->typing_mask=CE_MARK_BOLD|CE_MARK_ITALIC|CE_MARK_UNDERLINE|CE_MARK_COLOR|CE_MARK_HIGHLIGHT|CE_MARK_LINK;
+                a->typing_mask=(CE_MARK_FOOTNOTE<<1)-1;
                 a->typing_enabled=0; a->typing_anchor=start; a->typing_revision=a->citation_revision;
                 message(a,"已清除段落格式，接下来输入的文字不带格式"); break;
             }
@@ -739,13 +883,10 @@ static void action(App *a, Action which) {
             sync_view(a); a->edit->cursor=cursor; a->edit->highlight1=selection1; a->edit->highlight2=selection2;
             mark_changed(a); reveal_cursor(a); break;
         }
-        case ACT_LEFT: case ACT_CENTER: case ACT_RIGHT: case ACT_JUSTIFY: {
-            const char *alignment = which == ACT_LEFT ? "left" : which == ACT_CENTER ? "center" : which == ACT_RIGHT ? "right" : "justify";
-            size_t start, end; get_selection(a, &start, &end);
-            if (edit_alignment(a, start, end, alignment)) mark_changed(a);
-            else message(a, a->edit_error);
-            break;
-        }
+        case ACT_LEFT: writing_set_alignment(a, "left", "已左对齐"); break;
+        case ACT_CENTER: writing_set_alignment(a, "center", "已居中对齐"); break;
+        case ACT_RIGHT: writing_set_alignment(a, "right", "已右对齐"); break;
+        case ACT_JUSTIFY: writing_set_alignment(a, "justify", "已两端对齐"); break;
         case ACT_MOVE_UP: case ACT_MOVE_DOWN: {
             size_t count = ce_document_block_count(a->doc), index = 0;
             CeBlockInfo block;
@@ -791,14 +932,14 @@ static void action(App *a, Action which) {
 
 /* Reconcile one committed input event as one undoable replacement. Never copy
  * IME preedit into the persistent model; the EditBox owns that temporary text. */
-static void reconcile_input(App *a,size_t prior_start,size_t prior_end,bool deleting,bool grouping) {
-    if (a->edit->composition_length) return;
+static bool reconcile_input(App *a,size_t prior_start,size_t prior_end,bool deleting,bool grouping) {
+    if (a->edit->composition_length) return true;
     const char *old = ce_document_text(a->doc);
     const char *next = a->edit->text->text ? a->edit->text->text : "";
     size_t old_len = strlen(old), new_len = strlen(next), prefix = 0;
-    if (new_len > INT_MAX) { message(a, "文本过大"); sync_view(a); return; }
+    if (new_len > INT_MAX) { message(a, "文本过大"); sync_view(a); return false; }
     while (prefix < old_len && prefix < new_len && old[prefix] == next[prefix]) ++prefix;
-    if (prefix == old_len && prefix == new_len) return;
+    if (prefix == old_len && prefix == new_len) return true;
     while (prefix && ((unsigned char)old[prefix] & 0xc0) == 0x80) --prefix;
     size_t old_end = old_len, new_end = new_len;
     while (old_end > prefix && new_end > prefix && old[old_end-1] == next[new_end-1]) { --old_end; --new_end; }
@@ -819,15 +960,21 @@ static void reconcile_input(App *a,size_t prior_start,size_t prior_end,bool dele
         }
     }
     char *insert = malloc(new_end - prefix + 1);
-    if (!insert) { editing_break(a); message(a, "内存不足"); sync_view(a); return; }
+    if (!insert) { editing_break(a); message(a, "内存不足"); sync_view(a); return false; }
     memcpy(insert, next + prefix, new_end - prefix); insert[new_end-prefix] = '\0';
+    bool live_rule=grouping && a->inline_markdown_enabled && a->edit->has_focus;
     grouping=grouping && !deleting && prior_start==prior_end && prefix==prior_start &&
         old_end==prior_start && *insert && !strchr(insert,'\n') && !strchr(insert,'\r');
     uint64_t before=ce_document_revision(a->doc);
-    bool ok = edit_replace(a, prefix, old_end, insert);
+    size_t rule_caret=SIZE_MAX;
+    bool ok = edit_replace_input(a, prefix, old_end, insert,live_rule ? &rule_caret : NULL);
     free(insert);
     if (!ok) { editing_break(a); message(a, a->edit_error); sync_view(a); }
-    else {
+    else if (rule_caret!=SIZE_MAX) {
+        editing_break(a);
+        sync_view(a); a->edit->cursor=(int)rule_caret;
+        mark_changed(a); message(a,"已转换行内格式 · 撤销可还原输入标记");
+    } else {
         /* Structural editing (for example leaving an empty list item or typing
          * next to a citation) may normalize block separators. Keep the input
          * surface aligned with the model, preserving the caret relative to
@@ -855,6 +1002,7 @@ static void reconcile_input(App *a,size_t prior_start,size_t prior_end,bool dele
         if(a->typing_mask && a->typing_revision==a->citation_revision)
             a->typing_anchor=(size_t)SDL_max(0,a->edit->cursor);
     }
+    return ok;
 }
 /* The EditBox is the only owner of pending IME text. A preview document is
  * discarded after shaping and never enters autosave, history, or Zotero state.
@@ -865,11 +1013,11 @@ static bool rich_prepare(void *userdata, EditBox *edit) {
     const char *input = edit->text->text ? edit->text->text : "";
     float width = edit->rect.w;
     if (!a->rich_dirty && a->rich_text && !strcmp(input,a->rich_text) &&
-        a->rich_width == width && a->rich_dark == a->dark) return a->rich_valid;
+        a->rich_width == width) return a->rich_valid;
     char *cache = copy_string(input);
     if (!cache) return false;
     free(a->rich_text); a->rich_text = cache;
-    a->rich_width = width; a->rich_dark = a->dark; a->rich_dirty = false;
+    a->rich_width = width; a->rich_dirty = false;
     const char *committed = ce_document_text(a->doc);
     CeDocument *preview = NULL;
     const CeDocument *model = a->doc;
@@ -895,7 +1043,7 @@ static bool rich_prepare(void *userdata, EditBox *edit) {
         model = preview;
     }
     images_attach(a,a->rich);
-    CeRichTheme theme = ce_rich_theme_default(a->dark);
+    CeRichTheme theme = ce_rich_theme_for_paper(a->prefs.theme);
     CeRichCitationSource citations={a->citation_revision,a,citation_resolve};
     a->rich_valid = ce_rich_layout_update_citations(a->rich,model,width,&theme,&citations);
     ce_document_free(preview);
@@ -974,6 +1122,7 @@ static bool citation_position(App *a,const char *id,size_t *end) {
     return false;
 }
 static void library_show(App *a) {
+    a->dashboard_open=false; a->dashboard.navigating=false;
     EditBox_CancelComposition(a->edit); SDL_ClearComposition(a->window); platform_web_input_cancel();
     size_t end; get_selection(a,&a->library_insert_offset,&end);
     a->library_citation_mode=a->active && citation_context_capture(a);
@@ -1522,6 +1671,8 @@ static void library_event(App *a,SDL_Event *event) {
 
 #include "app_manager.inc"
 #include "app_preview.inc"
+#include "app_dashboard.inc"
+#include "app_quick_open.inc"
 #include "app_recovery_activate.inc"
 #include "app_recovery.inc"
 
@@ -1546,19 +1697,18 @@ static void layout(App *a) {
      * the sidebar state, keep that choice through subsequent layout passes. */
     if (!a->sidebar_manual) a->sidebar = a->width >= 700;
     library_layout(a);
+    a->dashboard_button=(SDL_FRect){a->width-422.0f,3,76,42};
     a->focus_button=(SDL_FRect){a->width-340.0f,3,76,42};
     a->outline_button=(SDL_FRect){a->width-258.0f,3,76,42};
     a->tools_button=(SDL_FRect){a->width-176.0f,3,76,42};
-    if(a->width<360) {
-        float slot=SDL_max(1.0f,(a->width-16.0f)/4);
-        a->focus_button=(SDL_FRect){8,3,slot-4,42};
-        a->outline_button=(SDL_FRect){8+slot,3,slot-4,42};
-        a->tools_button=(SDL_FRect){8+slot*2,3,slot-4,42};
-        a->library_button=(SDL_FRect){8+slot*3,3,slot-4,42};
+    if(a->width<434) {
+        float slot=SDL_max(1.0f,(a->width-12.0f)/5);
+        SDL_FRect *controls[]={&a->dashboard_button,&a->focus_button,&a->outline_button,&a->tools_button,&a->library_button};
+        for(size_t i=0;i<SDL_arraysize(controls);i++) *controls[i]=(SDL_FRect){6+i*slot,3,slot-3,42};
     }
     if(a->focus) {
         a->focus_button=(SDL_FRect){a->width-104.0f,3,92,42};
-        a->outline_button=a->tools_button=a->library_button=(SDL_FRect){0};
+        a->dashboard_button=a->outline_button=a->tools_button=a->library_button=(SDL_FRect){0};
     }
     int columns = SDL_max(1, (a->width - 26) / 78);
     int per_page = SDL_max(1, columns * 2 - 1);
@@ -1574,21 +1724,24 @@ static void layout(App *a) {
     if(!a->tools || a->focus) {
         /* Keep the everyday writing actions in one row; advanced formatting
          * remains available through the explicit Tools button. */
-        const Action primary[]={ACT_SIDEBAR,ACT_NEW,ACT_SAVE,ACT_UNDO,ACT_REDO,ACT_BOLD,ACT_HEADING,ACT_FIND,ACT_MANAGE,ACT_SEARCH_ALL,ACT_IMAGE,ACT_PREVIEW};
+        const Action primary[]={ACT_SIDEBAR,ACT_NEW,ACT_SAVE,ACT_UNDO,ACT_REDO,ACT_BOLD,ACT_HEADING,ACT_FIND,ACT_MANAGE,ACT_SEARCH_ALL,ACT_IMAGE,ACT_PREVIEW,ACT_QUICK_OPEN};
         for(size_t i=0;i<SDL_arraysize(a->buttons);i++) a->buttons[i].box=(SDL_FRect){0};
         for(size_t slot=0;!a->focus && slot<SDL_arraysize(primary) && slot<(size_t)columns;slot++)
             for(size_t i=0;i<SDL_arraysize(a->buttons);i++) if(a->buttons[i].action==primary[slot])
                 a->buttons[i].box=(SDL_FRect){16.0f+slot*78,50,72,34};
     }
     float top = a->focus?52:a->tools?138:98;
+    float dock=dashboard_layout(a,top);
     float sidebar_width = a->sidebar && !a->focus ? SDL_min(a->sidebar_width, a->width * 0.72f) : 0;
+    if(dock) sidebar_width=SDL_min(sidebar_width,a->width-dock-220);
     bool overlay = a->width < 700;
     float left = (!overlay && a->sidebar) ? sidebar_width : 0;
     a->sidebar_area = (SDL_FRect){0,top,sidebar_width,SDL_max(40,a->height-top-58)};
     a->sidebar_scroll=SDL_clamp(a->sidebar_scroll,0,
         SDL_max(0,(float)(a->outline?outline_count(a):a->visible_count)*40-a->sidebar_area.h+44));
     a->note_import_button=sidebar_width && !a->outline?(SDL_FRect){sidebar_width-98,top+4,88,36}:(SDL_FRect){0};
-    float available=SDL_max(20,a->width-left-48),column=SDL_min(760.0f,available);
+    float available=SDL_max(20,a->width-left-dock-48),column=SDL_min((float)a->prefs.column_width,available);
+    a->editor_available=available;
     a->editor_area = (SDL_FRect){left+24+(available-column)/2,top+30,column,SDL_max(40,a->height-top-102)};
     preview_layout(a,left,top);
     float touch_button=SDL_min(90.0f,SDL_max(1.0f,(a->width-32.0f)/4));
@@ -1599,10 +1752,11 @@ static void layout(App *a) {
     a->edit->rect.y -= a->scroll;
     a->edit->rect.h += a->scroll;
     TTF_SetTextWrapWidth(a->edit->text, (int)a->editor_area.w);
-    bool multiline=a->prompt_mode==PROMPT_CITATION_NOTE;
+    bool multiline=a->prompt_mode==PROMPT_CITATION_NOTE || a->prompt_mode==PROMPT_SYNOPSIS;
     float dialog_height=multiline?SDL_min(310.0f,a->height-32.0f):166;
     a->prompt_area=(SDL_FRect){12,a->height/2.0f-dialog_height/2.0f+9,a->width-24.0f,dialog_height};
     a->prompt_input_area=(SDL_FRect){24,a->prompt_area.y+66,SDL_max(20,a->width-48),SDL_max(40,dialog_height-126)};
+    if(a->prompt_mode==PROMPT_QUICK_OPEN) quick_layout(a);
     a->prompt->rect=a->prompt_input_area;
     a->prompt_accept=(SDL_FRect){24,a->prompt_area.y+dialog_height-44,80,32};
     a->prompt_cancel=(SDL_FRect){116,a->prompt_area.y+dialog_height-44,80,32};
@@ -1619,6 +1773,7 @@ static void layout(App *a) {
     int input_target = a->prompt_mode != PROMPT_NONE ? (a->prompt->has_focus ? 2 : 0) : (a->edit->has_focus ? 1 : 0);
     SDL_FRect input_area=input_target==2?a->prompt_input_area:a->editor_area;
 #ifdef __EMSCRIPTEN__
+    EM_ASM({ Module.editorDashboardKeys=$0; },a->dashboard.area.w && input_target==1 ? (a->dashboard.navigating?2:1) : 0);
     /* The DOM bridge maps framebuffer pixels to CSS pixels. Convert from the
      * renderer's logical coordinates, including any viewport offset, first. */
     float min_x,min_y,max_x,max_y; int pixel_width,pixel_height;
@@ -1711,6 +1866,7 @@ static bool touch_route(App *a,SDL_Event *event) {
     bool eligible=a->active && !a->library_open && !a->manager_open && !a->search_open && a->prompt_mode==PROMPT_NONE &&
         contains(a->editor_area,finger.x,finger.y) &&
         !(a->preview.open && contains(a->preview.area,finger.x,finger.y)) &&
+        !contains(a->dashboard.area,finger.x,finger.y) &&
         !(a->sidebar && !a->focus && contains(a->sidebar_area,finger.x,finger.y));
     int menu=-1;
     if(a->touch_menu_visible && !a->library_open && a->prompt_mode==PROMPT_NONE)
@@ -1776,41 +1932,49 @@ static void touch_tick(App *a) {
     }
 }
 #include "app_outline.inc"
-static void writing_summary(App *a,char *out,size_t capacity) {
+static CeGoalProgress writing_summary(App *a,char *out,size_t capacity) {
     size_t start=0,end=ce_document_length(a->doc),selected_start,selected_end;
     get_selection(a,&selected_start,&selected_end);
     selected_start=SDL_min(selected_start,end); selected_end=SDL_min(selected_end,end);
     bool selected=!a->edit->composition_length && !a->edit->composition_snapshot && selected_end>selected_start;
     if(selected) { start=selected_start; end=selected_end; }
-    if(!a->stats_valid || a->stats_revision!=a->citation_revision || a->stats_start!=start || a->stats_end!=end) {
-        a->writing_stats=ce_writing_stats(ce_document_text(a->doc)+start,end-start);
-        a->stats_revision=a->citation_revision; a->stats_start=start; a->stats_end=end; a->stats_valid=true;
+    uint64_t revision=ce_document_revision(a->doc);
+    if(!a->stats_valid || a->stats_revision!=revision || a->stats_start!=start || a->stats_end!=end) {
+        a->writing_stats=selected ? ce_writing_stats(ce_document_text(a->doc)+start,end-start) : document_stats(a);
+        a->stats_revision=revision; a->stats_start=start; a->stats_end=end; a->stats_valid=true;
     }
-    SDL_snprintf(out,capacity,"%s%zu 字符 · %zu 词 · %zu 段 · 约 %zu 分钟阅读%s",
+    char statistics[256];
+    SDL_snprintf(statistics,sizeof statistics,"%s%zu 字符 · %zu 词 · %zu 段 · 约 %zu 分钟阅读%s",
         selected?"选中 · ":"",a->writing_stats.characters,a->writing_stats.words,
         a->writing_stats.paragraphs,a->writing_stats.reading_minutes,a->typewriter?" · 打字机":"");
-    if(a->article_info.goal) {
-        if(!a->goal_valid || a->goal_revision!=a->citation_revision) {
-            a->goal_characters=ce_writing_stats(ce_document_text(a->doc),ce_document_length(a->doc)).characters;
-            a->goal_revision=a->citation_revision; a->goal_valid=true;
-        }
-        char statistics[512]; SDL_strlcpy(statistics,out,sizeof statistics);
-        SDL_snprintf(out,capacity,"目标 %zu/%zu 字符 · %s",a->goal_characters,a->article_info.goal,statistics);
-    }
+    const CeArticleInfo *info=&a->article_info;
+    const char *material=info->material ? "素材 · " : "";
+    CeGoalProgress goal={.days_remaining=-1};
+    if(info->goal) {
+        CeWritingStats full=document_stats(a);
+        goal=ce_writing_goal_progress(&full,info->goal,(CeGoalUnit)info->goal_unit,(CeGoalMode)info->goal_mode,
+                                      info->goal_deadline,(int64_t)time(NULL));
+        const char *mode=info->goal_mode==CE_GOAL_MODE_ABOUT ? "约" : info->goal_mode==CE_GOAL_MODE_AT_MOST ? "最多" : "至少";
+        const char *state=goal.state==CE_GOAL_STATE_MET ? "已达标" : goal.state==CE_GOAL_STATE_OVER_LIMIT ? "已超出" : "进行中";
+        SDL_snprintf(out,capacity,"%s目标 %zu/%zu %s（%s，%s） · %s",material,goal.current,goal.target,
+                     goal_unit_label(info->goal_unit),mode,state,statistics);
+    } else SDL_snprintf(out,capacity,"%s%s",material,statistics);
+    return goal;
 }
 static void draw(App *a) {
     layout(a);
     SDL_Color text = ink(a), bg = paper(a);
-    SDL_Color surface = a->dark ? (SDL_Color){36,42,49,255} : (SDL_Color){239,242,239,255};
+    SDL_Color surface = chrome(a);
     SDL_SetRenderDrawColor(a->renderer,bg.r,bg.g,bg.b,255); SDL_RenderClear(a->renderer);
     if(a->width>=700 || a->focus) {
         label(a,"NOTE LAB",18,12,text);
-        clipped_label(a,a->active ? a->active : "留一页空间，专心写作",(SDL_FRect){150,12,SDL_max(0,a->width-(a->focus?268:510)),30},text);
+        clipped_label(a,a->active ? a->active : "留一页空间，专心写作",(SDL_FRect){150,12,SDL_max(0,a->width-(a->focus?268:590)),30},text);
     }
-    const SDL_FRect controls[]={a->focus_button,a->outline_button,a->tools_button,a->library_button};
-    const char *control_labels[]={a->focus?"退出专注":"专注",a->outline?"文章库":"大纲",a->tools?"收起":"格式",*a->library_warning?"文献 !":"文献"};
+    const SDL_FRect controls[]={a->focus_button,a->outline_button,a->tools_button,a->library_button,a->dashboard_button};
+    const char *control_labels[]={a->focus?"退出专注":"专注",a->outline?"文章库":"大纲",a->tools?"收起":"格式",*a->library_warning?"文献 !":"文献","仪表盘"};
     for(size_t i=0;i<SDL_arraysize(controls);i++) if(controls[i].w) {
-        fill(a,controls[i],surface); label(a,control_labels[i],controls[i].x+10,controls[i].y+10,text);
+        fill(a,controls[i],surface);
+        clipped_label(a,control_labels[i],(SDL_FRect){controls[i].x+5,controls[i].y+10,controls[i].w-6,30},text);
     }
     for (size_t i=0;i<SDL_arraysize(a->buttons);++i) {
         if (!a->buttons[i].box.w) continue;
@@ -1850,6 +2014,7 @@ static void draw(App *a) {
         }
         SDL_SetRenderClipRect(a->renderer,NULL);
     }
+    if(a->dashboard.area.w) dashboard_draw(a);
     if(a->library_open) library_draw(a);
     if(a->touch_menu_visible && a->active && !a->library_open && !a->manager_open && !a->search_open && a->prompt_mode==PROMPT_NONE) {
         const char *names[]={"复制","剪切","粘贴","全选"};
@@ -1861,24 +2026,32 @@ static void draw(App *a) {
     bool compact_footer=a->touch_menu_visible || a->library_open;
     float footer=compact_footer?30.0f:58.0f;
     fill(a,(SDL_FRect){0,a->height-footer,(float)a->width,footer},surface);
-    char summary[256]; writing_summary(a,summary,sizeof summary);
+    char summary[256]; CeGoalProgress goal=writing_summary(a,summary,sizeof summary);
     if(!compact_footer) clipped_label(a,a->active?summary:"从一个想法开始 · 新建文章后自动保存",(SDL_FRect){12,a->height-55.0f,a->width-24.0f,28},text);
-    if(!compact_footer && a->active && a->article_info.goal) fill(a,(SDL_FRect){0,a->height-footer,(float)a->width*SDL_min(1.0f,(float)a->goal_characters/a->article_info.goal),3},(SDL_Color){72,146,116,255});
+    if(!compact_footer && a->active && goal.target) {
+        SDL_Color color=goal.state==CE_GOAL_STATE_OVER_LIMIT ? (SDL_Color){184,85,65,255} : (SDL_Color){72,146,116,255};
+        fill(a,(SDL_FRect){0,a->height-footer,a->width*(SDL_min(goal.percent,100u)/100.0f),3},color);
+    }
     clipped_label(a,a->status,(SDL_FRect){12,a->height-27.0f,a->width-24.0f,28},text);
     manager_draw(a); search_draw(a);
-    if(a->prompt_mode!=PROMPT_NONE) {
+    if(a->prompt_mode==PROMPT_QUICK_OPEN) quick_draw(a);
+    else if(a->prompt_mode!=PROMPT_NONE) {
         SDL_SetRenderDrawBlendMode(a->renderer,SDL_BLENDMODE_BLEND);
         fill(a,(SDL_FRect){0,0,(float)a->width,(float)a->height},(SDL_Color){0,0,0,110});
         SDL_SetRenderDrawBlendMode(a->renderer,SDL_BLENDMODE_NONE);
         fill(a,a->prompt_area,bg);
         const char *title=a->prompt_mode==PROMPT_NEW?"新建笔记 · 输入文件名":a->prompt_mode==PROMPT_FIND?"查找文字":a->prompt_mode==PROMPT_LINK?"链接地址（留空移除）":a->prompt_mode==PROMPT_LIBRARY_SEARCH?"搜索文献或分类（留空显示全部）":a->prompt_mode==PROMPT_CITATION_PAGE?"引用页码（留空清除）":a->prompt_mode==PROMPT_CITATION_NOTE?"引用摘录（留空清除）":a->prompt_mode==PROMPT_LIBRARY_SOURCE?"文献来源地址 · 连接并读取":"确认删除当前笔记？";
         if(a->prompt_mode==PROMPT_DELETE) title="将文章移入回收站？";
+        else if(a->prompt_mode==PROMPT_SYNOPSIS) title="编辑备注 · Ctrl/Cmd+Enter 保存";
+        else if(a->prompt_mode==PROMPT_DEADLINE) title="截止日期 · YYYY-MM-DD（留空清除）";
+        else if(a->prompt_mode==PROMPT_FOOTNOTE) title="脚注内容（留空移除）";
         else if(a->prompt_mode==PROMPT_REPLACE_QUERY) title=a->replace_all?"全部替换 · 查找文字":"替换下一处 · 查找文字";
         else if(a->prompt_mode==PROMPT_REPLACE_VALUE) title="替换为（留空删除匹配文字）";
         else if(a->prompt_mode==PROMPT_SEARCH_ALL) title="搜索全部文章正文";
         else if(a->prompt_mode==PROMPT_FOLDER) title="文章文件夹（留空回到未分类）";
         else if(a->prompt_mode==PROMPT_TAGS) title="文章标签（用逗号分隔）";
-        else if(a->prompt_mode==PROMPT_GOAL) title="目标非空白字符数（0 关闭）";
+        else if(a->prompt_mode==PROMPT_GOAL) title=a->article_info.goal_unit==CE_GOAL_UNIT_WORDS ? "目标词数（0 关闭）" :
+            a->article_info.goal_unit==CE_GOAL_UNIT_MINUTES ? "目标阅读分钟数（0 关闭）" : "目标非空白字符数（0 关闭）";
         else if(a->prompt_mode==PROMPT_NEW_FOLDER) title="新建文件夹";
         else if(a->prompt_mode==PROMPT_TAG_FILTER) title="按标签筛选文章（留空清除）";
         else if(a->prompt_mode==PROMPT_RESTORE_NAME) title="恢复文章 · 文件名（不会覆盖同名文件）";
@@ -1917,6 +2090,8 @@ static void draw(App *a) {
 
 SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
     App *a=calloc(1,sizeof(*a)); if(!a) return SDL_APP_FAILURE; *state=a;
+    a->prefs=ce_writing_prefs_default();
+    a->inline_markdown_enabled=a->prefs.inline_markdown;
     ce_library_panel_init(&a->library);
     const char *notes=NULL, *font=NULL;
     for(int i=1;i<argc;++i) {
@@ -1977,6 +2152,7 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
     ce_rich_layout_set_fallback(a->rich,a->emoji_font);
     a->rich_dirty=true;
     EditBox_SetLayout(a->edit,&rich_hooks,a);
+    if(!writing_change_prefs(a,a->prefs,false)) return SDL_APP_FAILURE;
     char *default_path=notes?NULL:SDL_GetPrefPath("NoteLab","notes");
     a->base_notes_root=notes||default_path?copy_string(notes?notes:default_path):NULL;
     char recovery_error[512]={0};
@@ -2006,6 +2182,8 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
         {"导出MD",ACT_EXPORT_MD,{0}}, {"导出HTML",ACT_EXPORT_HTML,{0}},
         {"插入图",ACT_IMAGE,{0}}, {"替代文",ACT_IMAGE_ALT,{0}}, {"图片说明",ACT_IMAGE_CAPTION,{0}},
         {"图片宽",ACT_IMAGE_WIDTH,{0}}, {"预览",ACT_PREVIEW,{0}},
+        {"代码",ACT_CODE,{0}}, {"删除线",ACT_STRIKE,{0}}, {"注释",ACT_COMMENT,{0}}, {"脚注",ACT_FOOTNOTE,{0}},
+        {"快开",ACT_QUICK_OPEN,{0}},
         {"更多 ›",ACT_MORE,{0}}
     };
     SDL_COMPILE_TIME_ASSERT(button_count, SDL_arraysize(buttons) == SDL_arraysize(a->buttons));
@@ -2053,9 +2231,10 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         }
         if (event->type == SDL_EVENT_MOUSE_MOTION || event->type == SDL_EVENT_MOUSE_BUTTON_UP) return SDL_APP_CONTINUE;
     }
+    if(a->prompt_mode==PROMPT_QUICK_OPEN) { quick_event(a,event); return SDL_APP_CONTINUE; }
     if(a->prompt_mode!=PROMPT_NONE) {
         if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_RETURN && !a->prompt->composition_length &&
-           (a->prompt_mode!=PROMPT_CITATION_NOTE || (event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI)))) accept_prompt(a);
+           ((a->prompt_mode!=PROMPT_CITATION_NOTE && a->prompt_mode!=PROMPT_SYNOPSIS) || (event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI)))) accept_prompt(a);
         else if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) close_prompt(a);
         else if(event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && contains(a->prompt_accept,event->button.x,event->button.y)) accept_prompt(a);
         else if(event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && contains(a->prompt_cancel,event->button.x,event->button.y)) close_prompt(a);
@@ -2067,27 +2246,50 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
     }
     if(manager_event(a,event) || search_event(a,event)) return SDL_APP_CONTINUE;
     if(a->library_open) { library_event(a,event); return SDL_APP_CONTINUE; }
-    if(event->type==SDL_EVENT_KEY_DOWN && !a->edit->composition_length) {
+    bool composing = a->edit->composition_length || a->edit->composition_snapshot;
+    if(event->type==SDL_EVENT_KEY_DOWN && !composing) {
         if(a->focus && event->key.key==SDLK_ESCAPE) { action(a,ACT_FOCUS); return SDL_APP_CONTINUE; }
-        if((event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI)) && (event->key.mod&SDL_KMOD_SHIFT)) {
+        bool command=(event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI))!=0;
+        bool shift=(event->key.mod&SDL_KMOD_SHIFT)!=0, alt=(event->key.mod&SDL_KMOD_ALT)!=0;
+        if(command && !alt && ((shift && event->key.key==SDLK_D) || (!shift && event->key.key==SDLK_P))) {
+            if(!event->key.repeat) action(a,shift ? ACT_DASHBOARD : ACT_QUICK_OPEN);
+            return SDL_APP_CONTINUE;
+        }
+        if (command && a->active && a->edit->has_focus && !shift) {
+            if (!alt && event->key.key==SDLK_GRAVE) { action(a,ACT_CODE); return SDL_APP_CONTINUE; }
+            if (alt && event->key.key==SDLK_M) { action(a,ACT_COMMENT); return SDL_APP_CONTINUE; }
+            if (alt && event->key.key==SDLK_N) { action(a,ACT_FOOTNOTE); return SDL_APP_CONTINUE; }
+        }
+        if(command && shift && !alt) {
             if(event->key.key==SDLK_F) { action(a,ACT_FOCUS); return SDL_APP_CONTINUE; }
             if(event->key.key==SDLK_O) { action(a,ACT_OUTLINE); return SDL_APP_CONTINUE; }
             if(event->key.key==SDLK_T) { action(a,ACT_TOOLS); return SDL_APP_CONTINUE; }
             if(event->key.key==SDLK_H) { action(a,ACT_REPLACE_ALL); return SDL_APP_CONTINUE; }
             if(event->key.key==SDLK_P) { action(a,ACT_SEARCH_ALL); return SDL_APP_CONTINUE; }
             if(event->key.key==SDLK_M) { action(a,ACT_MANAGE); return SDL_APP_CONTINUE; }
+            if (a->active && a->edit->has_focus) {
+                switch (event->key.key) {
+                    case SDLK_X: action(a, ACT_STRIKE); return SDL_APP_CONTINUE;
+                    case SDLK_L: action(a, ACT_LEFT); return SDL_APP_CONTINUE;
+                    case SDLK_E: action(a, ACT_CENTER); return SDL_APP_CONTINUE;
+                    case SDLK_R: action(a, ACT_RIGHT); return SDL_APP_CONTINUE;
+                    case SDLK_J: action(a, ACT_JUSTIFY); return SDL_APP_CONTINUE;
+                }
+            }
         }
     }
-    if (a->active && a->edit->composition_length) {
+    if (a->active && composing) {
         if (event->type == SDL_EVENT_KEY_DOWN) {
             if (event->key.key == SDLK_ESCAPE) { SDL_ClearComposition(a->window); sync_view(a); }
             return SDL_APP_CONTINUE;
         }
         if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) { SDL_ClearComposition(a->window); sync_view(a); }
     }
+    if(dashboard_event(a,event)) return SDL_APP_CONTINUE;
     if(outline_event(a,event)) return SDL_APP_CONTINUE;
     if(preview_event(a,event)) return SDL_APP_CONTINUE;
     if(event->type==SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        if(contains(a->dashboard_button,event->button.x,event->button.y)) { action(a,ACT_DASHBOARD); return SDL_APP_CONTINUE; }
         if(contains(a->focus_button,event->button.x,event->button.y)) { action(a,ACT_FOCUS); return SDL_APP_CONTINUE; }
         if(contains(a->outline_button,event->button.x,event->button.y)) { action(a,ACT_OUTLINE); return SDL_APP_CONTINUE; }
         if(contains(a->tools_button,event->button.x,event->button.y)) { action(a,ACT_TOOLS); return SDL_APP_CONTINUE; }
@@ -2127,6 +2329,8 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         if(event->key.key==SDLK_A) {
             editor_clipboard_action(a,CE_EDITOR_SELECT_ALL); return SDL_APP_CONTINUE;
         }
+        if(event->key.key==SDLK_X && (event->key.mod&(SDL_KMOD_SHIFT|SDL_KMOD_ALT))) return SDL_APP_CONTINUE;
+        if(event->key.key==SDLK_N && (event->key.mod&SDL_KMOD_ALT)) return SDL_APP_CONTINUE;
         if(event->key.key==SDLK_C || event->key.key==SDLK_X || event->key.key==SDLK_V) {
 #ifndef __EMSCRIPTEN__
             editor_clipboard_action(a,event->key.key==SDLK_C?CE_EDITOR_COPY:
@@ -2155,14 +2359,15 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         }
     }
     if(a->active) {
-        if(writing_markdown_input(a,event)) return SDL_APP_CONTINUE;
-        bool grouping=event->type==SDL_EVENT_TEXT_INPUT && !a->edit->composition_snapshot && !a->edit->composition_length;
+        bool literal=platform_web_input_is_literal(event);
+        if(!literal && writing_markdown_input(a,event)) return SDL_APP_CONTINUE;
+        bool grouping=event->type==SDL_EVENT_TEXT_INPUT && !composing && !literal;
         size_t prior_start,prior_end; get_selection(a,&prior_start,&prior_end);
         if(event->type==SDL_EVENT_TEXT_INPUT && a->edit->composition_snapshot) {
             prior_start=(size_t)SDL_max(0,a->edit->composition_start);
             prior_end=prior_start+(size_t)SDL_max(0,a->edit->composition_removed_length);
         }
-        int cursor=a->edit->cursor;
+        int cursor=a->edit->cursor, anchor=a->edit->highlight1, focus=a->edit->highlight2;
         bool navigation=event->type==SDL_EVENT_KEY_DOWN && (event->key.key==SDLK_LEFT || event->key.key==SDLK_RIGHT || event->key.key==SDLK_UP || event->key.key==SDLK_DOWN || event->key.key==SDLK_HOME || event->key.key==SDLK_END);
         if(navigation || (event->type==SDL_EVENT_MOUSE_BUTTON_DOWN &&
             contains(a->editor_area,event->button.x,event->button.y))) a->typing_mask=0;
@@ -2175,7 +2380,10 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         }
         if(event->type==SDL_EVENT_TEXT_INPUT || event->type==SDL_EVENT_KEY_DOWN) {
             bool deleting=event->type==SDL_EVENT_KEY_DOWN && (event->key.key==SDLK_BACKSPACE || event->key.key==SDLK_DELETE);
-            reconcile_input(a,prior_start,prior_end,deleting,grouping); reveal_cursor(a);
+            if (!reconcile_input(a,prior_start,prior_end,deleting,grouping) && !composing) {
+                a->edit->cursor=cursor; a->edit->highlight1=anchor; a->edit->highlight2=focus;
+            }
+            reveal_cursor(a);
         }
         else if(event->type==SDL_EVENT_TEXT_EDITING) reveal_cursor(a);
     }
@@ -2184,6 +2392,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
 }
 SDL_AppResult SDL_AppIterate(void *state) {
     App *a=state;
+    quick_finish_pending(a);
     editing_tick(a);
     touch_tick(a);
     images_poll(a);
@@ -2211,6 +2420,11 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
     clipboard_request_free(a->clipboard_event); a->clipboard_event=NULL;
     EditBox_Destroy(a->prompt); EditBox_Destroy(a->edit);
     ce_rich_layout_destroy(a->rich); free(a->rich_text);
+    writing_fonts_release(a->writing_fonts);
+    writing_fonts_release(a->durable_fonts);
+    writing_fonts_release(a->flushing_fonts);
+    free(a->dashboard.marks);
+    free(a->quick.hits); free(a->quick.query); free(a->quick.pending_note);
     outline_clear(a);
     preview_reset(a);
     ce_citation_session_free(a->citation_session);
@@ -2219,7 +2433,7 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
     ce_document_free(a->doc); note_store_list_free(&a->files); note_store_destroy(&a->store);
     note_store_destroy(&a->library_store); free(a->notes_root); free(a->base_notes_root);
     free(a->active); free(a->search_keyword);
-    free(a->typing_color); free(a->typing_highlight); free(a->typing_link);
+    free(a->typing_color); free(a->typing_highlight); free(a->typing_link); free(a->typing_footnote);
     free(a->saving_name); free(a->saving_snapshot);
     platform_export_free(a->export_job);
     platform_import_free(a->import_job);

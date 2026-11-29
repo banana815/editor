@@ -131,7 +131,14 @@ f25cb1f91c877f0fd9b557414645529df07c0e0892a3fb4988aaf35d303f639c
 
 ## 尚未完成
 
-原有对齐快捷键仍未补齐。旧清单中的输入合并撤销、已有链接编辑、鼠标多击选区已在 0.4.0 实现；H1–H6、Markdown 标题输入和列表切换已在 0.3.x 实现。各功能的本轮验证以当前检查表及实际 CI 为准。
+本分支已实现段落对齐快捷键（`Ctrl/Cmd+Shift+L/E/R/J`）及面向纯写作体验的 Milestone A 全部核心能力：
+- **纯写作标记与行内 Markdown**：新增行内代码（`Ctrl/Cmd+\`` / `` `code` ``）、删除线（`Ctrl/Cmd+Shift+X` / `~~text~~`）、导出/预览自动剔除的草稿注释（`Ctrl/Cmd+Alt+M` / `%%note%%`）与独立于 Zotero 的通用轻脚注（`Ctrl/Cmd+Alt+N`，导出自动顺序编号并生成尾注）；支持实时行内 Markdown 自动转换（一步可撤销，排除粘贴、代码块与 IME 预编辑，可在仪表盘开关）。
+- **写作习惯与元数据持久化**：扩展 `CeArticleInfo`（单篇备注 `synopsis`、素材页标记 `material`、灵活目标单位/模式/截止日期，向后兼容旧版 `catalog.json` 并保留未知字段），新增 `.notelab-writing/sessions.json`（每日净增写作记录与连续天数）及 `.notelab-writing/preferences.json`（排版与主题偏好），两者均已纳入整库备份与恢复校验。
+- **写作仪表盘、Quick Open 与纸感主题**：新增右侧非阻塞写作仪表盘（`Ctrl/Cmd+Shift+D`，含概览/目标与打卡、大纲、备注与注释/脚注跳转、4 套纸感主题与字号/行距/栏宽调节）以及 Quick Open 模糊快跳（`Ctrl/Cmd+P`，支持文件名/分组/标签/备注及 `#` 标题过滤），并同步更新浏览器快捷键拦截桥接。
+
+2026-11-29 在本机 Windows 上完成 MSVC Debug 全目标构建，CTest **57/57** 通过（54.76 秒），包含新增的 `app_dashboard` 及更新后的 `document`、`document_faults`、`document_publish`、`document_slice`、`document_diff`、`writing_store`、`writing_stats`、`workspace_backup`、`rich_layout`、`app_writing`、`app_manager`、`app_recovery` 与 `web_input_bridge`；`node c-editor/tests/test_web_input_bridge.mjs` 单独运行也已通过。以上改动仍待远端 CI、Linux Sanitizer、真实浏览器中的 WebAssembly 应用以及 Android 和 iOS 验证。
+
+旧清单中的输入合并撤销、已有链接编辑、鼠标多击选区已在 0.4.0 实现；H1–H6、Markdown 标题输入和列表切换已在 0.3.x 实现。各功能的本轮验证以当前检查表及实际 CI 为准。
 
 其他验收边界：完整富文本双向排版、其他浏览器、手机实体键盘/输入法/生命周期/文件提供器、移动签名与更新、无障碍及发行许可核查仍未完成。当前固定样式和代表性测试不构成完整 CSL 或 APA/IEEE/GB 标准符合性证明；不支持的活动构造会明确报错。Zotero 字段映射的再分发依据也仍列在第三方说明中待核查。
 

@@ -58,7 +58,7 @@ static void *fault_realloc(void *memory, size_t size) {
 #undef realloc
 #undef free
 
-typedef enum Operation { APPLY, APPLY_EMPTY, UNDO, REDO, IMPORT_METADATA } Operation;
+typedef enum Operation { APPLY, APPLY_EMPTY, UNDO, REDO, IMPORT_METADATA, ALIGN, FOOTNOTE, IMPORT_MARKS } Operation;
 static const char *metadata_html =
     "<div data-type=\"notelabDocument\" data-citation-profile=\"apa\" data-citation-locale=\"zh-CN\">"
     "<div data-type=\"zoteroCitationBlock\" citationid=\"c1\" data-library-id=\"9007199254740993\" "
@@ -70,7 +70,8 @@ static const char *replacement =
     "{\"type\":\"zoteroCitationBlock\",\"attrs\":{\"citationId\":\"c1\",\"endnoteNumber\":7}}]}";
 static CeDocument *prepared(void) {
     CeDocument *d = ce_document_new(); char error[256]; assert(d);
-    assert(ce_document_import(d,"<p><em>Original</em></p>",CE_FORMAT_HTML,error,sizeof error));
+    assert(ce_document_import(d,"<h2 style=\"text-align: left\"><em>Original</em></h2><p>tail</p>",
+                              CE_FORMAT_HTML,error,sizeof error));
     assert(ce_document_insert(d,ce_document_length(d)," saved")); ce_document_mark_saved(d);
     assert(ce_document_insert(d,ce_document_length(d)," redo")); assert(ce_document_undo(d));
     assert(!ce_document_is_modified(d) && ce_document_can_undo(d) && ce_document_can_redo(d));
@@ -102,6 +103,10 @@ static bool invoke(CeDocument *d, Operation operation) {
         case UNDO: return ce_document_undo(d);
         case REDO: return ce_document_redo(d);
         case IMPORT_METADATA: return ce_document_import(d,metadata_html,CE_FORMAT_HTML,NULL,0);
+        case ALIGN: return ce_document_set_alignment(d,0,ce_document_length(d),"right");
+        case FOOTNOTE: return ce_document_style(d,1,6,CE_MARK_FOOTNOTE,"note",true);
+        case IMPORT_MARKS: return ce_document_import(d,"<p><code><del><span data-notelab-comment=\"1\">"
+            "<span data-notelab-footnote=\"unicode 字\">A<br>B</span></span></del></code></p>",CE_FORMAT_HTML,NULL,0);
     }
     return false;
 }
@@ -130,11 +135,11 @@ static void sweep(Operation operation, bool large_undo) {
         char *after=ce_document_export_json(d),*after_html=ce_document_export_html(d);
         assert(after && after_html && !strcmp(json,after) && !strcmp(html,after_html));
         assert(!ce_document_is_modified(d) && ce_document_can_undo(d) && ce_document_can_redo(d));
-        assert(ce_document_redo(d) && !strcmp(ce_document_text(d),"Original saved redo"));
+        assert(ce_document_redo(d) && !strcmp(ce_document_text(d),"Original\ntail saved redo"));
         assert(ce_document_undo(d) && !ce_document_is_modified(d));
         assert(ce_document_undo(d));
         if(large_undo) assert(ce_document_block_count(d)==24 && ce_document_length(d)>2048);
-        else assert(!strcmp(ce_document_text(d),"Original"));
+        else assert(!strcmp(ce_document_text(d),"Original\ntail"));
         fault_free(json);fault_free(html);fault_free(after);fault_free(after_html);ce_document_free(d);
         assert(!fault_live && !fault_bytes);
     }
@@ -199,6 +204,8 @@ int main(void) {
     sweep_constructor();
     sweep(APPLY,false);sweep(APPLY_EMPTY,false);sweep(UNDO,false);sweep(REDO,false);sweep(UNDO,true);
     sweep(IMPORT_METADATA,false);sweep_metadata_export();sweep_exact_json_export();
+    sweep(ALIGN,false);
+    sweep(FOOTNOTE,false); sweep(IMPORT_MARKS,false);
     cJSON_InitHooks(NULL);
     puts("document apply/undo/redo retain content, borrowed indexes, histories and savepoint under persistent OOM");return 0;
 }

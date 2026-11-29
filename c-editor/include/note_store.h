@@ -46,12 +46,16 @@ void note_store_list_free(NoteList *list);
  * Release returned strings/data with note_store_free(). */
 NoteResult note_store_read(NoteStore *store, const char *name,
                            char **data, size_t *size);
+NoteResult note_store_read_bounded(NoteStore *store, const char *name, size_t max_bytes,
+                                   char **data, size_t *size);
 NoteResult note_store_create(NoteStore *store, const char *name,
                              const void *data, size_t size);
 /* Save replaces an existing regular file atomically; it will not create a
  * missing note. A failed write never truncates the previous file. */
 NoteResult note_store_save(NoteStore *store, const char *name,
                            const void *data, size_t size);
+/* Atomically publish a complete new file or replace an existing regular file. */
+NoteResult note_store_write_atomic(NoteStore *store, const char *name, const void *data, size_t size);
 /* Explicitly selected publication output only. Same portable flat-name and
  * regular-file checks, adding .html/.zip to the note extensions. Create exclusively
  * or atomically replace an existing file; a failed write never truncates an

@@ -12,6 +12,10 @@ typedef char *(*CePublishAtomHtml)(void *context, const struct cJSON *atom,
 char *ce_document_publish_html_page(const char *body);
 typedef char *(*CePublishImageUrl)(void *context,const struct cJSON *image,char *error,size_t capacity);
 char *ce_document_publish_images(const CeDocument *,CePublishFormat,CePublishAtomHtml,void *,CePublishImageUrl,void *,char *,size_t);
+/* Validate published HTML and replace a private preview snapshot with the
+ * visible article, numbered references and footnotes. Atomic on failure. */
+bool ce_document_prepare_publish_preview(CeDocument *snapshot,CePublishAtomHtml resolver,void *context,
+                                         CePublishImageUrl images,void *image_context,char *error,size_t capacity);
 /* Read-only publication, not a lossless archive: source metadata is omitted.
  * Unknown nodes/marks, unsafe URLs/CSS and invalid structures fail explicitly.
  * Markdown uses inline HTML for marks without a faithful Markdown equivalent,

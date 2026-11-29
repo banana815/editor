@@ -8,6 +8,8 @@ typedef struct WebInput { int kind; char *text; struct WebInput *next; } WebInpu
 static WebInput *head, *tail;
 static SDL_WindowID window_id;
 static Uint32 input_event;
+static const SDL_Event *literal_event;
+bool platform_web_input_is_literal(const SDL_Event *event) { return event==literal_event; }
 static PlatformWebClipboardRead clipboard_read;
 static PlatformWebClipboardCut clipboard_cut;
 static PlatformWebClipboardError clipboard_error;
@@ -214,6 +216,10 @@ EM_JS(void, init_js, (void), {
     function ownsFocus() {
         return enabled && (document.activeElement === input || document.activeElement === canvas);
     }
+    function clipboardKey(e) {
+        var key=e.key.toLowerCase();
+        return (e.ctrlKey || e.metaKey) && !e.altKey && ['c','x','v'].includes(key) && !(key==='x' && e.shiftKey);
+    }
     // Toolbar clicks can leave DOM focus on the canvas while SDL retains the
     // selection. Route clipboard shortcuts before SDL's global key listener.
     window.addEventListener('keydown', function(e) {
@@ -223,10 +229,20 @@ EM_JS(void, init_js, (void), {
         var command = e.ctrlKey || e.metaKey;
         var heading = e.altKey && (/^[0-6]$/.test(e.key) || /^Digit[0-6]$/.test(e.code || ''));
         var workspace = !e.altKey && e.shiftKey && ['f','o','t','p','m'].includes(e.key.toLowerCase());
+        var alignment = target === 1 && !e.altKey && e.shiftKey && ['l','e','r','j'].includes(e.key.toLowerCase());
+        var key = e.key.toLowerCase();
+        var writingPanel = target === 1 && !e.altKey &&
+            ((e.shiftKey && key === 'd') || (!e.shiftKey && key === 'p'));
+        if (!command && !e.altKey && target === 1 && Module.editorDashboardKeys &&
+            (key === 'f6' || (Module.editorDashboardKeys === 2 && key === 'tab'))) e.preventDefault();
+        var writingMark = target === 1 && (
+            (!e.altKey && !e.shiftKey && (key === '`' || e.code === 'Backquote')) ||
+            (!e.altKey && e.shiftKey && key === 'x') ||
+            (e.altKey && !e.shiftKey && (key === 'm' || key === 'n' || e.code === 'KeyM' || e.code === 'KeyN')));
         var replace = !e.altKey && e.key.toLowerCase() === 'h';
         var link = !e.altKey && e.key.toLowerCase() === 'k';
-        if (command && (heading || workspace || replace || link)) e.preventDefault();
-        if ((e.ctrlKey || e.metaKey) && !e.altKey && ['c','x','v'].includes(e.key.toLowerCase())) {
+        if (command && (heading || workspace || writingPanel || alignment || writingMark || replace || link)) e.preventDefault();
+        if (clipboardKey(e)) {
             input.focus({preventScroll:true}); e.stopPropagation();
             if (e.key.toLowerCase() !== 'v') {
                 var ptr = _platform_web_clipboard_selection_text();
@@ -241,12 +257,12 @@ EM_JS(void, init_js, (void), {
         suppress = null;
         // Let the browser dispatch copy/cut/paste. SDL's internal clipboard
         // cannot stand in for the system clipboard in Emscripten.
-        if ((e.ctrlKey || e.metaKey) && !e.altKey && ['c','x','v'].includes(e.key.toLowerCase())) {
+        if (composing || e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+        if (clipboardKey(e)) {
             e.stopPropagation(); return;
         }
-        if (e.metaKey && ['s','n','z','y','b','i','u','f','a'].includes(e.key.toLowerCase())) e.preventDefault();
-        if (composing || e.isComposing || e.keyCode === 229) e.stopPropagation();
-        else if (e.key === 'Enter' || e.key === 'Delete') e.preventDefault();
+        if (e.metaKey && !e.altKey && ['s','n','z','y','b','i','u','f','a'].includes(e.key.toLowerCase())) e.preventDefault();
+        if (e.key === 'Enter' || e.key === 'Delete') e.preventDefault();
     });
     function copyOrCut(e, cut) {
         if (!ownsFocus() || composing) return;
@@ -314,7 +330,7 @@ EM_JS(void, init_js, (void), {
                     throw error;
                 }
                 _platform_web_clipboard_paste_data(pointers[0],pointers[1],pointers[2]);
-            } else send(0, e.clipboardData.getData('text/plain'));
+            } else send(6, e.clipboardData.getData('text/plain'));
         } catch (error) { _platform_web_clipboard_failed(); }
         finally { input.value = ""; }
     }, true);
@@ -344,7 +360,7 @@ EM_JS(void, init_js, (void), {
         // first already exposes the complete value, then trailing events carry
         // only data fragments. After clearing, those fragments are not new text.
         var text = input.value;
-        if (text) send(0, text);
+        if (text) send(e.inputType === 'insertFromPaste' ? 6 : e.inputType === 'insertFromComposition' ? 5 : 0, text);
         input.value = "";
     });
     input.addEventListener('blur', function() { if (composing) send(1, ""); clear(); });
@@ -454,7 +470,7 @@ bool platform_web_input_handle_event(SDL_Event *event,
     if (tail == input) { tail = head; while (tail && tail->next) tail = tail->next; }
     if (input->kind >= 0) {
         SDL_Event translated = {0};
-        if (input->kind == 0 || input->kind == 5) {
+        if (input->kind == 0 || input->kind == 5 || input->kind == 6) {
             translated.type = SDL_EVENT_TEXT_INPUT; translated.text.windowID = window_id; translated.text.text = input->text;
         } else if (input->kind == 1) {
             translated.type = SDL_EVENT_TEXT_EDITING; translated.edit.windowID = window_id; translated.edit.text = input->text;
@@ -463,7 +479,10 @@ bool platform_web_input_handle_event(SDL_Event *event,
             translated.type = SDL_EVENT_KEY_DOWN; translated.key.windowID = window_id; translated.key.down = true;
             translated.key.key = input->kind == 2 ? SDLK_BACKSPACE : input->kind == 3 ? SDLK_DELETE : SDLK_RETURN;
         }
+        const SDL_Event *previous=literal_event;
+        if (input->kind==5 || input->kind==6) literal_event=&translated;
         handler(state, &translated);
+        literal_event=previous;
     }
     free(input->text); free(input);
     update_pending();
@@ -506,5 +525,6 @@ bool platform_web_clipboard_read(PlatformWebClipboardCompletion completion,void 
     (void)completion;(void)userdata;return false;
 }
 bool platform_web_input_handle_event(SDL_Event *event, SDL_AppResult (*handler)(void *, SDL_Event *), void *state) { (void)event; (void)handler; (void)state; return false; }
+bool platform_web_input_is_literal(const SDL_Event *event) { (void)event; return false; }
 void platform_web_input_destroy(void) {}
 #endif

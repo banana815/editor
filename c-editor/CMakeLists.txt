@@ -272,7 +272,7 @@ if(EDITOR_BUILD_APP)
     endif()
     add_test(NAME app_library COMMAND test_app_library "${CMAKE_CURRENT_BINARY_DIR}/app-library-notes" "${EDITOR_FONT_PATH}")
     set_tests_properties(app_library PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
-    foreach(module touch clipboard writing workspace editing search publish manager recovery longform images)
+    foreach(module touch clipboard writing workspace dashboard editing search publish manager recovery longform images)
       add_executable(test_app_${module} tests/test_app_${module}.c src/platform_import.c src/platform_persistence.c
         src/platform_web_input.c src/platform_export.c src/platform_image_clipboard.c src/rich_layout.c vendor/editbox.c)
       target_include_directories(test_app_${module} PRIVATE vendor)

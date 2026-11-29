@@ -9,7 +9,25 @@ typedef struct {
     unsigned status; /* 0 draft, 1 revision, 2 published */
     bool pinned;
     size_t goal;
+    char synopsis[1024];
+    bool material;
+    unsigned goal_unit, goal_mode; /* CeGoalUnit and CeGoalMode */
+    int64_t goal_deadline;
 } CeArticleInfo;
+typedef enum {
+    CE_PAPER_THEME_WARM, CE_PAPER_THEME_PARCHMENT, CE_PAPER_THEME_SAGE, CE_PAPER_THEME_MIDNIGHT
+} CePaperTheme;
+typedef struct {
+    unsigned font_size, line_height_pct, column_width, theme;
+    bool inline_markdown;
+} CeWritingPrefs;
+typedef struct { char date[16]; size_t chars, words; unsigned sessions; } CeWritingDay;
+typedef struct {
+    size_t today_chars, today_words, week_chars, week_words;
+    unsigned current_streak, best_streak;
+    CeWritingDay recent[7];
+    size_t recent_count;
+} CeWritingHistorySummary;
 typedef struct {
     NoteStore catalog_store, versions, trash;
     void *catalog;
@@ -29,6 +47,16 @@ bool ce_writing_store_open(CeWritingStore *store,const char *notes_root);
 void ce_writing_store_close(CeWritingStore *store);
 bool ce_writing_article_get(CeWritingStore *store,const char *name,CeArticleInfo *out);
 bool ce_writing_article_set(CeWritingStore *store,const char *name,const CeArticleInfo *info);
+/* UTC calendar deadlines. An empty string and timestamp zero clear the date. */
+bool ce_writing_deadline_parse(const char *date,int64_t *out);
+bool ce_writing_deadline_format(int64_t seconds,char date[16]);
+CeWritingPrefs ce_writing_prefs_default(void);
+bool ce_writing_prefs_get(const CeWritingStore *store,CeWritingPrefs *out);
+bool ce_writing_prefs_set(CeWritingStore *store,const CeWritingPrefs *prefs);
+/* One positive save contributes one session. Dates and the seven-day window
+ * use UTC. Missing files yield empty history and default preferences. */
+bool ce_writing_session_record(CeWritingStore *store,int64_t now_utc,size_t added_chars,size_t added_words);
+bool ce_writing_session_summary(const CeWritingStore *store,int64_t now_utc,CeWritingHistorySummary *out);
 bool ce_writing_folder_add(CeWritingStore *store,const char *folder);
 size_t ce_writing_folder_count(const CeWritingStore *store);
 const char *ce_writing_folder_at(const CeWritingStore *store,size_t index);

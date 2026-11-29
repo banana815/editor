@@ -1,4 +1,5 @@
 #include "rich_layout.h"
+#include "writing_store.h"
 #include "citation_cache.h"
 #include "bibliography_archive.h"
 #include "cJSON.h"
@@ -17,13 +18,17 @@ typedef struct {
     SDL_FRect rect;
     SDL_Color background;
     bool highlighted, atom;
-    bool underline;
+    bool underline, strike, comment;
     SDL_Color foreground;
-    float underline_y;
+    float underline_y, strike_y;
 } Fragment;
 typedef struct { size_t start, end; SDL_FRect rect; size_t row; } Cluster;
 typedef struct { size_t start, end; SDL_FRect rect; } Row;
-typedef struct { size_t start, end; unsigned font; SDL_Color color, background; bool highlight; float width, shift; } Unit;
+typedef struct {
+    size_t start, end; unsigned font; SDL_Color color, background; bool highlight;
+    float width, shift;
+    bool strike, comment;
+} Unit;
 typedef struct { char *marker, *label; const cJSON *citation, *image; } BlockLabel;
 #define FONT_COUNT 128
 #define CITATION_MAX_WORK ((size_t)1048576)
@@ -47,7 +52,7 @@ struct CeRichLayout {
     uint64_t citation_revision;
     bool controlled_citations, citation_source;
     CeRichImageSource images;
-    float width, height, font_size;
+    float width, height, font_size, requested_size, line_height;
     CeRichTheme theme;
     char error[256];
 };
@@ -92,6 +97,15 @@ static bool theme_eq(const CeRichTheme *a, const CeRichTheme *b) {
 CeRichTheme ce_rich_theme_default(bool dark) {
     if (dark) return (CeRichTheme){{228,231,238,255},{112,171,255,255},{111,91,20,255},{63,101,164,160},{34,41,55,255},{82,98,123,255}};
     return (CeRichTheme){{30,36,48,255},{31,95,198,255},{255,230,125,255},{99,156,235,120},{239,243,250,255},{155,174,203,255}};
+}
+CeRichTheme ce_rich_theme_for_paper(unsigned theme) {
+    static const CeRichTheme colors[] = {
+        [CE_PAPER_THEME_WARM] = {{35,44,52,255},{31,95,158,255},{255,230,155,255},{115,168,204,120},{240,243,239,255},{150,169,162,255}},
+        [CE_PAPER_THEME_PARCHMENT] = {{58,46,36,255},{133,76,33,255},{242,209,139,255},{195,151,96,130},{237,225,204,255},{169,147,115,255}},
+        [CE_PAPER_THEME_SAGE] = {{31,49,40,255},{39,100,73,255},{215,228,157,255},{119,170,144,130},{223,234,225,255},{137,161,143,255}},
+        [CE_PAPER_THEME_MIDNIGHT] = {{225,229,234,255},{145,193,243,255},{108,86,36,255},{77,113,165,170},{39,47,56,255},{108,125,144,255}}
+    };
+    return colors[theme < SDL_arraysize(colors) ? theme : CE_PAPER_THEME_WARM];
 }
 static int hex(unsigned char c) {
     if (c>='0' && c<='9') return c-'0';
@@ -151,12 +165,23 @@ static void clear(CeRichLayout *l) {
 CeRichLayout *ce_rich_layout_create(SDL_Renderer *renderer, TTF_Font *font) {
     if(!renderer || !font) return NULL;
     CeRichLayout *l=calloc(1,sizeof *l);
-    if(l) { l->renderer=renderer; l->base=font; l->theme=ce_rich_theme_default(false); }
+    if(l) { l->renderer=renderer; l->base=font; l->theme=ce_rich_theme_default(false); l->line_height=1.55f; }
     return l;
 }
 void ce_rich_layout_destroy(CeRichLayout *l) { if(l) { clear(l); free(l); } }
 void ce_rich_layout_set_fallback(CeRichLayout *l,TTF_Font *fallback) {
     if(l && l->fallback!=fallback) { l->fallback=fallback; free(l->snapshot); l->snapshot=NULL; }
+}
+void ce_rich_layout_set_font_size(CeRichLayout *l,float points) {
+    if(l && isfinite(points) && points>0) l->requested_size=points;
+}
+void ce_rich_layout_set_line_height(CeRichLayout *l,float multiplier) {
+    if(!l || !isfinite(multiplier)) return;
+    float height=SDL_clamp(multiplier,1.3f,2.0f);
+    if(l->line_height!=height) {
+        l->line_height=height;
+        free(l->snapshot); l->snapshot=NULL;
+    }
 }
 const char *ce_rich_layout_error(const CeRichLayout *l) { return l ? l->error : "No rich layout"; }
 float ce_rich_layout_height(const CeRichLayout *l) { return l ? l->height:0; }
@@ -195,7 +220,11 @@ static TTF_Text *make_text(CeRichLayout *l, unsigned key,const char *s,size_t n,
     TTF_Font *f=font_for(l,key);
     if(!f || n>INT_MAX) return NULL;
     TTF_Text *t=TTF_CreateText(l->engine,f,s,n);
-    if(t && !TTF_SetTextColor(t,color.r,color.g,color.b,color.a)) { TTF_DestroyText(t); return NULL; }
+    /* We wrap the document ourselves. Spaces at the end of a styled run
+     * still need their advances for decorations, hit testing and the caret. */
+    if(t && (!TTF_SetTextWrapWhitespaceVisible(t,true) || !TTF_SetTextColor(t,color.r,color.g,color.b,color.a))) {
+        TTF_DestroyText(t); return NULL;
+    }
     return t;
 }
 static bool fragment(CeRichLayout *l,TTF_Text *t,SDL_FRect r,bool hi,SDL_Color bg,bool atom) {
@@ -234,15 +263,14 @@ static bool row(CeRichLayout *l,size_t a,size_t b,SDL_FRect rect) {
     l->rows[l->row_count++]=(Row){a,b,rect}; return true;
 }
 static bool same_unit(const Unit *a,const Unit *b) {
-    return a->font==b->font && a->shift==b->shift && color_eq(a->color,b->color) && a->highlight==b->highlight && color_eq(a->background,b->background);
+    return a->font==b->font && a->shift==b->shift && color_eq(a->color,b->color) &&
+        a->strike==b->strike && a->comment==b->comment &&
+        a->highlight==b->highlight && color_eq(a->background,b->background);
 }
-static bool supported_direction(const char *s) {
-    const unsigned char *p=(const unsigned char*)s;
-    while(*p) {
-        Uint32 c=*p++;
-        if(c>=0xf0) { c=(c&7)<<18; c|=(*p++&63)<<12; c|=(*p++&63)<<6; c|=*p++&63; }
-        else if(c>=0xe0) { c=(c&15)<<12; c|=(*p++&63)<<6; c|=*p++&63; }
-        else if(c>=0xc0) { c=(c&31)<<6; c|=*p++&63; }
+bool ce_rich_layout_supports_text(const char *s) {
+    if(!s) return false;
+    while(*s) {
+        Uint32 c=SDL_StepUTF8(&s,NULL);
         if((c>=0x590 && c<=0x8ff) || (c>=0xfb1d && c<=0xfdff) || (c>=0xfe70 && c<=0xfeff) ||
            (c>=0x10800 && c<=0x10fff) || (c>=0x1e800 && c<=0x1eeff) ||
            (c>=0x202a && c<=0x202e) || (c>=0x2066 && c<=0x2069) || c==0x200f || c==0x061c) return false;
@@ -273,13 +301,25 @@ static bool build_units(CeRichLayout *l,const CeDocument *doc,const CeBlockInfo 
         size_t next=start+(size_t)sub.offset+(size_t)sub.length;
         if(next<=at || next>end) goto bad;
         CeStyle st=ce_document_style_at(doc,at);
-        unsigned flags=((st.marks&CE_MARK_BOLD)||heading?1:0)|((st.marks&CE_MARK_ITALIC)?2:0)|((st.marks&(CE_MARK_UNDERLINE|CE_MARK_LINK))?4:0);
-        SDL_Color color=st.marks&CE_MARK_LINK?l->theme.link:l->theme.text;
+        unsigned flags=((st.marks&CE_MARK_BOLD)||heading?1:0)|((st.marks&CE_MARK_ITALIC)?2:0)|
+            ((st.marks&(CE_MARK_UNDERLINE|CE_MARK_LINK|CE_MARK_FOOTNOTE))?4:0);
+        SDL_Color color=st.marks&(CE_MARK_LINK|CE_MARK_FOOTNOTE)?l->theme.link:l->theme.text;
         if(st.marks&CE_MARK_COLOR) color=css_color(st.color,color);
+        SDL_Color bg=css_color(st.highlight,l->theme.highlight);
+        bool comment=(st.marks&CE_MARK_COMMENT)!=0;
+        if(comment) {
+            SDL_Color muted=l->theme.atom_border;
+            color=(SDL_Color){(color.r+muted.r)/2,(color.g+muted.g)/2,(color.b+muted.b)/2,255};
+            bg=muted; bg.a=56;
+        } else if((st.marks&CE_MARK_CODE) && !(st.marks&CE_MARK_HIGHLIGHT)) {
+            bg=l->theme.text; bg.a=22;
+        }
         if(!reserve((void**)out,&cap,*count+1,sizeof(Unit))) goto bad;
         unsigned font=heading*8+flags;
         if(l->fallback && emoji_cluster(s+at,next-at)) font+=56;
-        (*out)[(*count)++]=(Unit){at,next,font,color,css_color(st.highlight,l->theme.highlight),(st.marks&CE_MARK_HIGHLIGHT)!=0,0,0};
+        (*out)[(*count)++]=(Unit){.start=at,.end=next,.font=font,.color=color,.background=bg,
+            .highlight=(st.marks&(CE_MARK_HIGHLIGHT|CE_MARK_CODE|CE_MARK_COMMENT))!=0,
+            .strike=(st.marks&CE_MARK_STRIKE)!=0,.comment=comment};
         at=next;
     }
     TTF_DestroyText(shape);
@@ -334,6 +374,8 @@ static bool text_line(CeRichLayout *l,const char *s,Unit *u,size_t first,size_t 
         Fragment *part=&l->fragments[l->fragment_count-1];
         part->underline=(u[i].font%8 & 4)!=0; part->foreground=u[i].color;
         part->underline_y=ascent+fmaxf(1,l->font_size*.07f);
+        part->strike=u[i].strike; part->strike_y=ascent-TTF_GetFontSize(font)*.32f;
+        part->comment=u[i].comment;
         size_t at=u[i].start;
         while(at<u[j-1].end) {
             TTF_SubString sub;
@@ -352,7 +394,8 @@ static bool text_line(CeRichLayout *l,const char *s,Unit *u,size_t first,size_t 
         max_ascent=(float)TTF_GetFontAscent(font);
         max_descent=(float)TTF_GetFontHeight(font)-max_ascent;
     }
-    float height=ceilf(max_ascent+max_descent+fmaxf(3,l->font_size*.17f));
+    float natural=max_ascent+max_descent;
+    float height=ceilf(natural*l->line_height);
     float shift=0;
     if(!strcmp(alignment,"center")) shift=fmaxf(0,(available-x)/2);
     else if(!strcmp(alignment,"right")) shift=fmaxf(0,available-x);
@@ -366,7 +409,7 @@ static bool text_line(CeRichLayout *l,const char *s,Unit *u,size_t first,size_t 
     for(size_t i=fstart;i<l->fragment_count;i++) {
         Fragment *f=&l->fragments[i];
         f->rect.x+=indent+shift+extra;
-        f->rect.y=*y+max_ascent-f->rect.y;
+        f->rect.y=*y+(height-natural)*.5f+max_ascent-f->rect.y;
         if(stretch && f->text->text && *f->text->text && f->text->text[strlen(f->text->text)-1]==' ') extra+=stretch;
     }
     extra=0;
@@ -494,7 +537,7 @@ static bool collect_labels(const cJSON *n,BlockLabel *labels,size_t cap,size_t *
     return true;
 }
 static bool layout_atom(CeRichLayout *l,const CeBlockInfo *b,const char *label,float indent,float *y) {
-    if(!supported_direction(label)) return error(l,"Rich text bidirectional layout is not yet supported; keep the plain view for this document");
+    if(!ce_rich_layout_supports_text(label)) return error(l,"Rich text bidirectional layout is not yet supported; keep the plain view for this document");
     TTF_Text *text=make_text(l,0,label,strlen(label),l->theme.text);
     if(!text) return false;
     float width=fmaxf(l->font_size,l->width-indent),padding=8;
@@ -550,7 +593,7 @@ static bool citation_supported(const CeCslOutput *output) {
     if(!output) return false;
     for(size_t i=0;i<ce_csl_output_run_count(output);i++) {
         const CeCslOutputRun *run=ce_csl_output_run(output,i);
-        if((run->format&(CE_CSL_SMALL_CAPS|CE_CSL_LIGHT|CE_CSL_OBLIQUE)) || !supported_direction(run->text)) return false;
+        if((run->format&(CE_CSL_SMALL_CAPS|CE_CSL_LIGHT|CE_CSL_OBLIQUE)) || !ce_rich_layout_supports_text(run->text)) return false;
     }
     return true;
 }
@@ -651,7 +694,7 @@ bad:
 }
 static float citation_baseline(CeRichLayout *l) {
     TTF_Font *font=font_for(l,0);
-    return font?ceilf((float)TTF_GetFontHeight(font)+fmaxf(3,l->font_size*.17f)):0;
+    return font?ceilf((float)TTF_GetFontHeight(font)*l->line_height):0;
 }
 static bool citation_line_width(CeRichLayout *l,const CitationText *t,size_t begin,size_t end,float *width) {
     *width=0;
@@ -692,8 +735,8 @@ static bool citation_line(CeRichLayout *l,const CitationText *t,size_t begin,siz
         f->underline_y=a+fmaxf(1,l->font_size*.07f);
         x+=(float)w; i=j;
     }
-    float natural=ceilf(ascent+descent+fmaxf(3,l->font_size*.17f));
-    float height=natural*(float)spacing;
+    float natural=ascent+descent;
+    float height=ceilf(natural*l->line_height)*(float)spacing;
     if(!isfinite(height) || *y>CITATION_MAX_HEIGHT-height) return error(l,"Citation layout height limit exceeded");
     float baseline=*y+(height-natural)*.5f+ascent;
     for(size_t i=first_fragment;i<l->fragment_count;i++) l->fragments[i].rect.y=baseline-l->fragments[i].rect.y;
@@ -927,10 +970,10 @@ static bool update_layout(CeRichLayout *l,const CeDocument *doc,float width,cons
     if(!isfinite(width) || width<1 || width>1000000) return error(l,"Rich layout width must be between 1 and 1000000 pixels");
     const char *text=ce_document_text(doc);
     if(ce_document_length(doc)>INT_MAX) return error(l,"Document is too long for SDL_ttf byte offsets");
-    if(!supported_direction(text)) return error(l,"Rich text bidirectional layout is not yet supported; keep the plain view for this document");
+    if(!ce_rich_layout_supports_text(text)) return error(l,"Rich text bidirectional layout is not yet supported; keep the plain view for this document");
     char *snapshot=ce_document_export_json(doc);
     if(!snapshot) return error(l,"Unable to copy document for rich layout");
-    float size=TTF_GetFontSize(l->base);
+    float size=l->requested_size>0 ? l->requested_size : TTF_GetFontSize(l->base);
     if(l->snapshot && !strcmp(snapshot,l->snapshot) && width==l->width && size==l->font_size && theme_eq(theme,&l->theme) &&
        controlled==l->controlled_citations && (source!=NULL)==l->citation_source &&
        (!source || source->revision==l->citation_revision)) {
@@ -938,7 +981,7 @@ static bool update_layout(CeRichLayout *l,const CeDocument *doc,float width,cons
     }
     CeRichLayout next={0};
     next.renderer=l->renderer; next.base=l->base; next.fallback=l->fallback; next.width=width; next.theme=*theme; next.font_size=size;
-    next.images=l->images;
+    next.images=l->images; next.requested_size=l->requested_size; next.line_height=l->line_height;
     next.snapshot=snapshot; next.text_length=ce_document_length(doc); next.generation=l->generation+1;
     next.controlled_citations=controlled; next.citation_source=source!=NULL;
     next.citation_revision=source?source->revision:0;
@@ -991,7 +1034,7 @@ static bool update_layout(CeRichLayout *l,const CeDocument *doc,float width,cons
         }
         y+=size*.3f;
     }
-    next.height=y>0?y:ceilf(size*1.4f);
+    next.height=y>0?y:ceilf(size*l->line_height);
     if(ok && !next.row_count) {
         SDL_FRect empty={0,0,0,next.height};
         ok=row(&next,0,0,empty) && cluster(&next,0,0,empty,0);
@@ -1096,7 +1139,21 @@ bool ce_rich_layout_draw(CeRichLayout *l,float x,float y,const SDL_FRect *viewpo
         SDL_FRect r=f->rect; r.x+=x; r.y+=y;
         SDL_Color color=f->background;
         SDL_SetRenderDrawColor(renderer,color.r,color.g,color.b,color.a);
-        ok=SDL_RenderFillRect(renderer,&r);
+        if(f->comment) {
+            /* Inset rounded caps without changing the shaped text or hit boxes.
+             * Non-overlapping bands preserve the translucent fill. */
+            r.y+=r.h*.1f; r.h*=.80f;
+            int radius=(int)fminf(5,fminf(r.w,r.h)*.5f);
+            for(int j=0;ok && j<radius;j++) {
+                float dy=radius-j-.5f, inset=radius-sqrtf(radius*radius-dy*dy);
+                SDL_FRect band={r.x+inset,r.y+j,r.w-2*inset,1};
+                ok=SDL_RenderFillRect(renderer,&band);
+                band.y=r.y+r.h-j-1;
+                ok=ok && SDL_RenderFillRect(renderer,&band);
+            }
+            r.y+=radius; r.h-=2*radius;
+        }
+        ok=ok && SDL_RenderFillRect(renderer,&r);
         if(f->atom) { color=l->theme.atom_border; SDL_SetRenderDrawColor(renderer,color.r,color.g,color.b,color.a); ok=ok && SDL_RenderRect(renderer,&r); }
     }
     SDL_Color color=l->theme.selection;
@@ -1117,6 +1174,12 @@ bool ce_rich_layout_draw(CeRichLayout *l,float x,float y,const SDL_FRect *viewpo
             SDL_Color ink=f->foreground;
             SDL_SetRenderDrawColor(renderer,ink.r,ink.g,ink.b,ink.a);
             SDL_FRect line={x+f->rect.x,y+f->rect.y+f->underline_y,f->rect.w,fmaxf(1,l->font_size*.055f)};
+            ok=SDL_RenderFillRect(renderer,&line);
+        }
+        if(ok && f->strike) {
+            SDL_Color ink=f->foreground;
+            SDL_SetRenderDrawColor(renderer,ink.r,ink.g,ink.b,ink.a);
+            SDL_FRect line={x+f->rect.x,y+f->rect.y+f->strike_y,f->rect.w,fmaxf(1,l->font_size*.055f)};
             ok=SDL_RenderFillRect(renderer,&line);
         }
     }

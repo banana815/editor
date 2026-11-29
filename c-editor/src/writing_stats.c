@@ -1,4 +1,5 @@
 #include "writing_stats.h"
+#include "writing_internal.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -94,4 +95,51 @@ CeWritingStats ce_writing_stats(const char *text, size_t length) {
     }
     stats.reading_minutes = stats.words / 200 + (stats.words % 200 != 0);
     return stats;
+}
+
+static unsigned goal_percent(size_t current, size_t target) {
+    size_t whole = current / target, remainder = current % target;
+    if (whole >= 10) return 1000;
+    /* Find floor(100 * remainder / target) without multiplying either count
+     * by 100. The threshold is ceil(target * percent / 100). */
+    unsigned low = 0, high = 100;
+    while (high - low > 1) {
+        unsigned mid = (low + high) / 2;
+        size_t threshold = (target / 100) * mid + ((target % 100) * mid + 99) / 100;
+        if (remainder >= threshold) low = mid;
+        else high = mid;
+    }
+    return (unsigned)whole * 100 + low;
+}
+
+CeGoalProgress ce_writing_goal_progress(const CeWritingStats *stats, size_t target,
+                                        CeGoalUnit unit, CeGoalMode mode,
+                                        int64_t deadline_utc, int64_t now_utc) {
+    CeGoalProgress p = {.target = target, .days_remaining = -1};
+    if (deadline_utc > 0) {
+        int64_t days = writing_utc_day(deadline_utc) - writing_utc_day(now_utc);
+        p.days_remaining = days > 0 ? days : 0;
+    }
+    if (unit < CE_GOAL_UNIT_CHARS || unit > CE_GOAL_UNIT_MINUTES ||
+        mode < CE_GOAL_MODE_AT_LEAST || mode > CE_GOAL_MODE_AT_MOST) return p;
+    if (stats) {
+        p.current = unit == CE_GOAL_UNIT_WORDS ? stats->words :
+                    unit == CE_GOAL_UNIT_MINUTES ? stats->reading_minutes : stats->characters;
+    }
+    if (!target) return p;
+    p.percent = goal_percent(p.current, target);
+    size_t remaining = p.current < target ? target - p.current : 0;
+    p.state = remaining ? CE_GOAL_STATE_IN_PROGRESS : CE_GOAL_STATE_MET;
+    if (mode == CE_GOAL_MODE_AT_MOST) {
+        p.state = p.current > target ? CE_GOAL_STATE_OVER_LIMIT : CE_GOAL_STATE_MET;
+    } else if (mode == CE_GOAL_MODE_ABOUT) {
+        size_t tolerance = target < 10 ? 1 : target / 10;
+        if (p.current > target && p.current - target > tolerance) p.state = CE_GOAL_STATE_OVER_LIMIT;
+        else if (remaining <= tolerance) p.state = CE_GOAL_STATE_MET;
+    }
+    if (p.days_remaining >= 0 && p.state == CE_GOAL_STATE_IN_PROGRESS) {
+        uint64_t days = p.days_remaining ? (uint64_t)p.days_remaining : 1;
+        p.daily_needed = (size_t)(remaining / days + (remaining % days != 0));
+    }
+    return p;
 }

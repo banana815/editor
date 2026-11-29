@@ -472,8 +472,8 @@ static bool href(const char *s) {
     return true;
 }
 static bool html_inline(const cJSON *node,Buffer *text,Error *e) {
-    if (type_is(node,"hardBreak")) return adds(text,"<br>",e);
-    if (!type_is(node,"text")) {
+    bool br=type_is(node,"hardBreak");
+    if (!br && !type_is(node,"text")) {
         for (const cJSON *c=get(node,"content")?get(node,"content")->child:NULL;c;c=c->next)
             if (!html_inline(c,text,e)) return false;
         return true;
@@ -486,6 +486,13 @@ static bool html_inline(const cJSON *node,Buffer *text,Error *e) {
         if (type_is(mark,"bold")) { adds(text,"<strong>",e);end="</strong>"; }
         else if (type_is(mark,"italic")) { adds(text,"<em>",e);end="</em>"; }
         else if (type_is(mark,"underline")) { adds(text,"<u>",e);end="</u>"; }
+        else if (type_is(mark,"code")) { adds(text,"<code>",e);end="</code>"; }
+        else if (type_is(mark,"strike")) { adds(text,"<del>",e);end="</del>"; }
+        else if (type_is(mark,"notelabComment")) { adds(text,"<span data-notelab-comment=\"1\">",e);end="</span>"; }
+        else if (type_is(mark,"notelabFootnote")) {
+            adds(text,"<span data-notelab-footnote=\"",e); escaped(text,string(attrs,"note"),e);
+            adds(text,"\">",e); end="</span>";
+        }
         else if (type_is(mark,"link") && href(string(attrs,"href"))) {
             adds(text,"<a href=\"",e);escaped(text,string(attrs,"href"),e);adds(text,"\" rel=\"noopener noreferrer\">",e);end="</a>";
         } else if ((type_is(mark,"textStyle") || type_is(mark,"highlight")) && color(string(attrs,"color"))) {
@@ -494,7 +501,10 @@ static bool html_inline(const cJSON *node,Buffer *text,Error *e) {
         }
         if (end) closing[used++]=end;
     }
-    if (!e->failed) escaped(text,string(node,"text"),e);
+    if (!e->failed) {
+        if (br) adds(text,"<br>",e);
+        else escaped(text,string(node,"text"),e);
+    }
     while (used && !e->failed) adds(text,closing[--used],e);
     free(closing);return !e->failed;
 }

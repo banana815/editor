@@ -5,7 +5,12 @@ enum { MAN_FOLDER, MAN_TAGS, MAN_PIN, MAN_STATUS, MAN_GOAL, MAN_PARAGRAPH,
        MAN_STATUS_FILTER, MAN_CLEAR_FILTER, MAN_RESTORE, MAN_DIFF, MAN_BACKUP, MAN_RECOVER };
 static bool manager_ready(App *a) {
     if(a->writing_store.ready) return true;
-    if(ce_writing_store_open(&a->writing_store,a->notes_root)) return true;
+    if(ce_writing_store_open(&a->writing_store,a->notes_root)) {
+        CeWritingPrefs prefs;
+        if(ce_writing_prefs_get(&a->writing_store,&prefs)) writing_change_prefs(a,prefs,false);
+        else message(a,"无法读取写作偏好");
+        return true;
+    }
     message(a,a->writing_store.error); return false;
 }
 static void manager_load_article(App *a) {
@@ -60,12 +65,17 @@ static void manager_show(App *a,int mode) {
     }
     a->manager_open=true; a->touch_menu_visible=false; EditBox_SetFocus(a->edit,false);
 }
-static bool manager_save_info(App *a) {
+static bool writing_save_article(App *a,const CeArticleInfo *next) {
     if(!a->active || !manager_ready(a)) return false;
-    if(!ce_writing_article_set(&a->writing_store,a->active,&a->article_info)) {
-        message(a,a->writing_store.error); manager_load_article(a); return false;
+    if(!ce_writing_article_set(&a->writing_store,a->active,next)) {
+        message(a,a->writing_store.error); return false;
     }
-    manager_filter_files(a); platform_persist(structure_persisted,a); message(a,"文章属性已保存"); return true;
+    a->article_info=*next;
+    message(a,"文章属性已保存"); platform_persist(structure_persisted,a); return true;
+}
+static bool manager_save_info(App *a) {
+    if(!writing_save_article(a,&a->article_info)) { manager_load_article(a); return false; }
+    return manager_filter_files(a);
 }
 static bool manager_select_archive(App *a,size_t index) {
     if(index>=a->manager_archives.count) return false;
@@ -94,7 +104,7 @@ static void manager_restore(App *a,const char *name) {
     CeDocument *candidate=ce_document_new();
     bool ok=candidate && ce_document_import(candidate,a->manager_archive_data,CE_FORMAT_AUTO,a->edit_error,sizeof a->edit_error);
     if(!edit_commit(a,candidate,ok,NULL,false)) { message(a,a->edit_error); return; }
-    manager_close(a); sync_view(a); mark_changed(a); reveal_cursor(a);
+    manager_close(a); sync_view(a); reset_session_baseline(a); mark_changed(a); reveal_cursor(a);
     message(a,"历史版本已恢复 · 可撤销 · 恢复前内容已留存");
 }
 static bool manager_prompt_accept(App *a,const char *value) {
@@ -125,13 +135,18 @@ static bool manager_prompt_accept(App *a,const char *value) {
             if(!*value || *value=='-' || !end || *end || goal>10000000) { message(a,"请输入 0 至 10000000 的整数；0 表示关闭目标"); return true; }
             next.goal=(size_t)goal;
         }
-        a->article_info=next;
-        if(!manager_save_info(a)) return true;
+        if(!writing_save_article(a,&next)) return true;
+        if(mode!=PROMPT_GOAL) manager_filter_files(a);
     }
-    close_prompt(a); EditBox_SetFocus(a->edit,false); return true;
+    close_prompt(a); return true;
 }
 static void manager_prompt(App *a,Prompt mode,const char *value) {
-    show_prompt(a,mode); EditBox_SetText(a->prompt,value); a->prompt->cursor=(int)strlen(value);
+    show_prompt(a,mode);
+    if(a->prompt_mode!=mode) return;
+    if(!EditBox_SetText(a->prompt,value)) { close_prompt(a); message(a,"内存不足，无法打开输入框"); return; }
+    a->prompt->cursor=(int)strlen(value);
+    if(mode==PROMPT_GOAL || mode==PROMPT_DEADLINE) EditBox_SelectAll(a->prompt);
+    layout(a); platform_web_input_request_focus();
 }
 static void manager_action(App *a,int action) {
     if(action==MAN_BACKUP) { recovery_backup(a); return; }
@@ -205,7 +220,7 @@ static void manager_draw(App *a) {
         SDL_snprintf(names[1],sizeof names[1],"标签：%s",*a->article_info.tags?a->article_info.tags:"未设置");
         SDL_snprintf(names[2],sizeof names[2],"%s置顶文章",a->article_info.pinned?"取消":"");
         SDL_snprintf(names[3],sizeof names[3],"状态：%s",states[a->article_info.status]);
-        SDL_snprintf(names[4],sizeof names[4],"目标：%zu 字",a->article_info.goal);
+        SDL_snprintf(names[4],sizeof names[4],"目标：%zu %s",a->article_info.goal,goal_unit_label(a->article_info.goal_unit));
         SDL_snprintf(names[5],sizeof names[5],"段落聚焦：%s",a->paragraph_focus?"开启":"关闭");
         SDL_strlcpy(names[6],"历史版本",sizeof names[6]); SDL_strlcpy(names[7],"回收站",sizeof names[7]);
         SDL_strlcpy(names[8],"新建文件夹",sizeof names[8]); SDL_strlcpy(names[9],"按文件夹筛选",sizeof names[9]);

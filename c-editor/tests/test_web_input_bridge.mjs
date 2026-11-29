@@ -39,9 +39,27 @@ function commandEvent(key,modifiers={}) {
         prevented:false,stopped:false,...modifiers,
         preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}};
 }
+const markKeys=[['`',{}],['Dead',{code:'Backquote'}],['X',{shiftKey:true}],
+    ['m',{altKey:true}],['n',{altKey:true}],['µ',{altKey:true,code:'KeyM'}]];
+const panelKeys=[['D',{shiftKey:true}],['p',{}]];
+for(const mode of [0,1,2]) {
+    Module.editorDashboardKeys=mode;
+    for(const key of ['F6','Tab']) {
+        const e=commandEvent(key);window.dispatch('keydown',e);
+        assert.equal(e.prevented,key==='F6'?mode>0:mode===2);
+        assert.ok(!e.stopped);
+    }
+}
+Module.editorDashboardKeys=0;
 for(const focused of [canvas,input]) {
     document.activeElement=focused;
     for(const modifier of ['ctrlKey','metaKey']) {
+        for(const [key,mods] of [...markKeys,...panelKeys]) {
+            const e=commandEvent(key,{[modifier]:true,...mods});
+            window.dispatch('keydown',e);
+            if(focused===input) input.dispatch('keydown',e);
+            assert.ok(e.prevented&&!e.stopped,`writing command ${key} reaches SDL and cancels the browser action`);
+        }
         const link=commandEvent('k',{[modifier]:true});window.dispatch('keydown',link);
         assert.ok(link.prevented&&!link.stopped,'edit link shortcut reaches SDL without opening browser search');
         for(const shiftKey of [false,true]) {
@@ -53,10 +71,10 @@ for(const focused of [canvas,input]) {
             assert.ok(e.prevented,`heading ${key} cancels browser action`);
             assert.ok(!e.stopped,'heading shortcut still reaches SDL');
         }
-        for(const key of ['F','O','T','P','M']) {
+        for(const key of ['F','O','T','P','M','L','E','R','J']) {
             const e=commandEvent(key,{[modifier]:true,shiftKey:true}); window.dispatch('keydown',e);
-            assert.ok(e.prevented,`workspace ${key} cancels browser action`);
-            assert.ok(!e.stopped,'workspace shortcut still reaches SDL');
+            assert.ok(e.prevented,`writing shortcut ${key} cancels browser action`);
+            assert.ok(!e.stopped,'writing shortcut still reaches SDL');
         }
     }
 }
@@ -65,30 +83,75 @@ for(const e of [commandEvent('1',{ctrlKey:true}),commandEvent('f',{shiftKey:true
     window.dispatch('keydown',e);assert.ok(!e.prevented&&!e.stopped,'unowned shortcuts and IME remain untouched');
 }
 for(const modifier of ['ctrlKey','metaKey']) {
-    for(const key of ['h','p','m']) {
+    for(const key of ['h','p','m','l','e','r','j']) {
         for(const modifiers of [{[modifier]:true,altKey:true},{[modifier]:true,shiftKey:true,altKey:true},
             {[modifier]:true,shiftKey:true,isComposing:true},{[modifier]:true,shiftKey:true,keyCode:229},{shiftKey:true}]) {
+            if(key==='m' && modifiers.altKey && !modifiers.shiftKey) continue; // Draft comment.
             const e=commandEvent(key,modifiers);window.dispatch('keydown',e);
-            assert.ok(!e.prevented&&!e.stopped,'unowned Alt variants and IME search/management keys remain untouched');
+            assert.ok(!e.prevented&&!e.stopped,'unowned modifiers and IME keep the key');
         }
     }
-    for(const key of ['p','m']) {
+    for(const key of ['d','m','l','e','r','j']) {
         const e=commandEvent(key,{[modifier]:true});window.dispatch('keydown',e);
-        assert.ok(!e.prevented&&!e.stopped,'unshifted print/minimize keys remain browser-owned');
+        assert.ok(!e.prevented&&!e.stopped,'unshifted keys remain browser-owned');
+    }
+    for(const [key,mods] of panelKeys) {
+        for(const guard of [{altKey:true},{isComposing:true},{keyCode:229},{[modifier]:false}]) {
+            const e=commandEvent(key,{[modifier]:true,...mods,...guard});window.dispatch('keydown',e);
+            assert.ok(!e.prevented&&!e.stopped,'panel shortcut respects modifiers and IME');
+        }
     }
 }
+for(const [key,mods] of markKeys) {
+    for (const guard of [{ctrlKey:false},{isComposing:true},{keyCode:229}]) {
+        const e=commandEvent(key,{ctrlKey:true,...mods,...guard});
+        window.dispatch('keydown',e);
+        assert.ok(!e.prevented&&!e.stopped);
+    }
+    const unowned=commandEvent(key,{ctrlKey:true,...mods,altKey:true,shiftKey:true});
+    window.dispatch('keydown',unowned); assert.ok(!unowned.prevented&&!unowned.stopped);
+}
+input.dispatch('compositionstart');
+for(const [key,mods] of [...markKeys,...panelKeys]) {
+    const e=commandEvent(key,{ctrlKey:true,...mods});
+    window.dispatch('keydown',e); assert.ok(!e.prevented&&!e.stopped);
+}
+const queued=[];
+context._platform_web_input_push=(kind,p)=>{queued.push([kind,text(p)]);freed.push(p);};
+input.dispatch('compositionend',{data:'**字**'});
+input.value='**字**'; input.dispatch('input',{inputType:'insertFromComposition',data:'**字**'});
+input.value='~~paste~~'; input.dispatch('input',{inputType:'insertFromPaste'});
+input.value='`live`'; input.dispatch('input',{inputType:'insertText'});
+assert.deepEqual(queued,[[5,'**字**'],[6,'~~paste~~'],[0,'`live`']]);
 document.activeElement=null;
+for(const [key,mods] of [...markKeys,...panelKeys]) {
+    const e=commandEvent(key,{metaKey:true,...mods});
+    window.dispatch('keydown',e); assert.ok(!e.prevented&&!e.stopped);
+}
 const outside=commandEvent('F',{ctrlKey:true,shiftKey:true});window.dispatch('keydown',outside);
 assert.ok(!outside.prevented,'shortcuts outside editor remain browser-owned');
-for(const key of ['h','p','m']) {
+for(const key of ['h','p','m','l','e','r','j']) {
     const e=commandEvent(key,{ctrlKey:true,shiftKey:true});window.dispatch('keydown',e);
-    assert.ok(!e.prevented&&!e.stopped,'search and management shortcuts outside editor remain untouched');
+    assert.ok(!e.prevented&&!e.stopped,'keys outside the editor remain browser-owned');
 }
 document.activeElement=canvas;
 canvas.dispatch('pointerdown',{pointerType:'touch'});assert.equal(begins,1);
 canvas.dispatch('pointerup',{pointerType:'touch',clientX:30,clientY:30});assert.equal(input.focusCount,0,'swipe does not open keyboard');
 requested=true;canvas.dispatch('pointerup',{pointerType:'touch'});assert.equal(input.focusCount,1);
 requested=false;canvas.dispatch('pointerup',{pointerType:'mouse',clientX:30,clientY:30});assert.equal(input.focusCount,2,'mouse behavior remains');
+for(const target of [2,0]) {
+    Module.editorInputUpdate(target,20,20,500,400);
+    for(const [key,mods] of [...markKeys,...panelKeys]) {
+        const e=commandEvent(key,{metaKey:true,...mods});
+        window.dispatch('keydown',e); input.dispatch('keydown',e);
+        assert.ok(!e.prevented&&!e.stopped,'mark shortcut is scoped to the document');
+    }
+    for(const key of ['L','E','R','J']) {
+        const e=commandEvent(key,{ctrlKey:true,shiftKey:true});window.dispatch('keydown',e);
+        assert.ok(!e.prevented&&!e.stopped,'alignment only captures keys in the document editor');
+    }
+}
+Module.editorInputUpdate(1,20,20,500,400);
 const flush=async()=>{for(let i=0;i<8;i++)await new Promise(resolve=>setTimeout(resolve,0));};
 const start=(id,writing,plain='中文🙂',html='<b>中文🙂</b>',typed='{"version":1}')=>Module.editorClipboardStart(id,writing,plain,html,typed);
 let written;

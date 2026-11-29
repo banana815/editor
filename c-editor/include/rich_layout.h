@@ -46,8 +46,13 @@ CeRichLayout *ce_rich_layout_create(SDL_Renderer *renderer, TTF_Font *base_font)
 /* Optional fallback must outlive the layout. Derived fonts receive their own
  * resized copy; SDL_ttf does not copy fallback chains with TTF_CopyFont. */
 void ce_rich_layout_set_fallback(CeRichLayout *layout, TTF_Font *fallback);
+/* Applied on the next transactional update. Derived fonts never resize the
+ * borrowed base font. Line height defaults to 1.55 and is clamped to 1.3..2. */
+void ce_rich_layout_set_font_size(CeRichLayout *layout, float points);
+void ce_rich_layout_set_line_height(CeRichLayout *layout, float multiplier);
 void ce_rich_layout_destroy(CeRichLayout *layout);
 CeRichTheme ce_rich_theme_default(bool dark);
+CeRichTheme ce_rich_theme_for_paper(unsigned paper_theme);
 /* Transactional: a failed update retains the previous layout. JSON content,
  * width and theme are cached; identical updates do not reshape. No document
  * pointers survive this call. Horizontal LTR flow is supported; bidi controls
@@ -78,6 +83,7 @@ bool ce_rich_layout_update(CeRichLayout *layout, const CeDocument *doc, float wi
 bool ce_rich_layout_update_citations(CeRichLayout *layout, const CeDocument *doc, float width,
                                      const CeRichTheme *theme, const CeRichCitationSource *source);
 const char *ce_rich_layout_error(const CeRichLayout *layout);
+bool ce_rich_layout_supports_text(const char *utf8);
 float ce_rich_layout_height(const CeRichLayout *layout);
 size_t ce_rich_layout_generation(const CeRichLayout *layout);
 

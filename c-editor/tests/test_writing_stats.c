@@ -12,7 +12,43 @@ static void check(const char *text, size_t length, size_t characters, size_t wor
     assert(result.reading_minutes == minutes);
 }
 
+static void test_goals(void) {
+    CeWritingStats stats={.characters=75,.words=12,.reading_minutes=1};
+    CeGoalProgress p=ce_writing_goal_progress(&stats,0,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,0,0);
+    assert(p.state==CE_GOAL_STATE_NONE && p.target==0 && p.percent==0 && p.days_remaining==-1 && !p.daily_needed);
+    p=ce_writing_goal_progress(&stats,100,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,4*86400,86400+86399);
+    assert(p.current==75 && p.target==100 && p.percent==75 && p.state==CE_GOAL_STATE_IN_PROGRESS);
+    assert(p.days_remaining==3 && p.daily_needed==9);
+    p=ce_writing_goal_progress(&stats,12,CE_GOAL_UNIT_WORDS,CE_GOAL_MODE_AT_LEAST,86401,172800);
+    assert(p.state==CE_GOAL_STATE_MET && p.current==12 && p.percent==100 && p.days_remaining==0 && !p.daily_needed);
+    p=ce_writing_goal_progress(&stats,2,CE_GOAL_UNIT_MINUTES,CE_GOAL_MODE_AT_LEAST,86399,1);
+    assert(p.current==1 && p.percent==50 && p.days_remaining==0 && p.daily_needed==1);
+    p=ce_writing_goal_progress(&stats,2,CE_GOAL_UNIT_MINUTES,CE_GOAL_MODE_ABOUT,86400,86399);
+    assert(p.state==CE_GOAL_STATE_MET && p.days_remaining==1 && p.daily_needed==0); /* minimum tolerance */
+    const size_t values[]={89,90,100,110,111};
+    const CeGoalState states[]={CE_GOAL_STATE_IN_PROGRESS,CE_GOAL_STATE_MET,CE_GOAL_STATE_MET,CE_GOAL_STATE_MET,CE_GOAL_STATE_OVER_LIMIT};
+    for(size_t i=0;i<5;i++) {
+        stats.words=values[i];
+        p=ce_writing_goal_progress(&stats,100,CE_GOAL_UNIT_WORDS,CE_GOAL_MODE_ABOUT,86400,0);
+        assert(p.state==states[i] && p.percent==values[i] && p.daily_needed==(i==0?11u:0u));
+        p=ce_writing_goal_progress(&stats,100,CE_GOAL_UNIT_WORDS,CE_GOAL_MODE_AT_MOST,86400,0);
+        assert(p.state==(values[i]<=100?CE_GOAL_STATE_MET:CE_GOAL_STATE_OVER_LIMIT) && !p.daily_needed);
+    }
+    stats.characters=SIZE_MAX-1;
+    p=ce_writing_goal_progress(&stats,SIZE_MAX,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,INT64_MAX,INT64_MIN);
+    assert(p.percent==99 && p.days_remaining>0 && p.daily_needed==1);
+    p=ce_writing_goal_progress(&stats,SIZE_MAX,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_ABOUT,0,0);
+    assert(p.state==CE_GOAL_STATE_MET && p.percent==99);
+    p=ce_writing_goal_progress(&stats,1,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,0,0);
+    assert(p.state==CE_GOAL_STATE_MET && p.percent==1000);
+    p=ce_writing_goal_progress(NULL,SIZE_MAX,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,2*86400,0);
+    assert(p.current==0 && p.percent==0 && p.daily_needed==SIZE_MAX/2+1);
+    p=ce_writing_goal_progress(NULL,20,CE_GOAL_UNIT_WORDS,CE_GOAL_MODE_AT_LEAST,1,-1);
+    assert(p.days_remaining==1 && p.daily_needed==20);
+}
+
 int main(void) {
+    test_goals();
     check(NULL, 100, 0, 0, 0, 0);
     check("", 0, 0, 0, 0, 0);
     const char *blank = " \t\r\n\v\f\xC2\xA0\xE3\x80\x80\xEF\xBF\xBC";

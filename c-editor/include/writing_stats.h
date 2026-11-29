@@ -1,6 +1,7 @@
 #ifndef CE_WRITING_STATS_H
 #define CE_WRITING_STATS_H
 #include <stddef.h>
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -29,6 +30,27 @@ typedef struct CeWritingStats {
  * Malformed UTF-8 bytes, including a partial scalar at a selection boundary,
  * are skipped and separate words. All accesses stay within length bytes. */
 CeWritingStats ce_writing_stats(const char *text, size_t length);
+
+typedef enum {
+    CE_GOAL_UNIT_CHARS, CE_GOAL_UNIT_WORDS, CE_GOAL_UNIT_MINUTES
+} CeGoalUnit;
+typedef enum {
+    CE_GOAL_MODE_AT_LEAST, CE_GOAL_MODE_ABOUT, CE_GOAL_MODE_AT_MOST
+} CeGoalMode;
+typedef enum {
+    CE_GOAL_STATE_NONE, CE_GOAL_STATE_IN_PROGRESS, CE_GOAL_STATE_MET, CE_GOAL_STATE_OVER_LIMIT
+} CeGoalState;
+typedef struct {
+    size_t current, target;
+    unsigned percent;       /* Whole percent, capped at 1000. */
+    CeGoalState state;
+    int64_t days_remaining; /* UTC calendar days, -1 without a deadline. */
+    size_t daily_needed;    /* Rounded up to reach the nominal target. */
+} CeGoalProgress;
+
+CeGoalProgress ce_writing_goal_progress(const CeWritingStats *stats, size_t target,
+                                        CeGoalUnit unit, CeGoalMode mode,
+                                        int64_t deadline_utc, int64_t now_utc);
 
 #ifdef __cplusplus
 }

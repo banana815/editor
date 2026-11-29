@@ -46,12 +46,51 @@ library and editor adapt to smaller screens.
 | Toggle focus | Ctrl/Cmd+Shift+F; Escape exits |
 | Toggle outline / article library | Ctrl/Cmd+Shift+O |
 | Toggle full formatting toolbar | Ctrl/Cmd+Shift+T |
+| Toggle writing dashboard | Ctrl/Cmd+Shift+D |
+| Quick Open (articles & headings) | Ctrl/Cmd+P |
 | Set H1–H6 | Ctrl/Cmd+Alt+1 through Ctrl/Cmd+Alt+6 |
 | Return to a body paragraph | Ctrl/Cmd+Alt+0 |
+| Align left | Ctrl/Cmd+Shift+L |
+| Center | Ctrl/Cmd+Shift+E |
+| Align right | Ctrl/Cmd+Shift+R |
+| Justify | Ctrl/Cmd+Shift+J |
+| Toggle inline code | Ctrl/Cmd+` |
+| Toggle strikethrough | Ctrl/Cmd+Shift+X |
+| Toggle draft comment | Ctrl/Cmd+Alt+M |
+| Edit lightweight footnote | Ctrl/Cmd+Alt+N; clear the note to remove it |
 | Edit the current link | Ctrl/Cmd+K; clear the address to remove it |
 | Replace next / replace all | Ctrl/Cmd+H / Ctrl/Cmd+Shift+H |
 | Search all article bodies | Ctrl/Cmd+Shift+P |
 | Article management | Ctrl/Cmd+Shift+M |
+
+Alignment applies to the paragraph or heading at the caret, or to the paragraphs
+and headings in the selection.
+
+Inline writing marks include inline code (`` `code` ``), strikethrough
+(`~~text~~`), editor-only draft comments (`%%note%%`, stripped automatically
+from Markdown/HTML publication and preview), and lightweight footnotes (auto-numbered
+in published Markdown and HTML footers, separate from Zotero citations). When
+inline Markdown auto-conversion is enabled in the dashboard, typing closing
+delimiters (`**`, `*`, `` ` ``, `~~`, `%%`) converts the span in one undoable
+step; paste, code blocks and active IME composition remain literal input.
+
+Open **仪表盘** (`Ctrl/Cmd+Shift+D`) for a non-blocking right-hand drawer on wide
+screens (or dismissible panel on narrow screens) containing:
+- **概览**: live stats, flexible article goals (characters, words or reading
+  minutes; at-least, about or at-most modes; optional `YYYY-MM-DD` deadline
+  pace), Material Sheet toggle (`素材页`, excluded from daily writing totals),
+  and daily writing history & streaks stored in `.notelab-writing/sessions.json`.
+- **大纲**: jumpable H1–H6 headings alongside the left article list.
+- **备注**: per-article synopsis/notes and clickable jump lists for all draft
+  comments and footnotes.
+- **排版**: four paper themes (暖白, 羊皮纸, 护眼绿, 深夜), font size (14–26),
+  line height (130%–200%), column width (560–920 px), and the inline Markdown
+  toggle persisted in `.notelab-writing/preferences.json` (included in workspace
+  backup and recovery).
+
+Use **快速打开** (`Ctrl/Cmd+P`) to fuzzy-jump across articles (by filename,
+folder, tags or synopsis) or prefix `#` to filter headings in the current
+article.
 
 At the beginning of a top-level body paragraph, type one to six `#` characters
 and then a space to turn it into the corresponding heading. The conversion is

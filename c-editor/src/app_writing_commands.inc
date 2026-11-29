@@ -11,6 +11,27 @@ static bool writing_set_block(App *a, CeBlockKind kind, unsigned level) {
     return true;
 }
 
+static void writing_set_alignment(App *a, const char *alignment, const char *status) {
+    if (a->edit->composition_length || a->edit->composition_snapshot) {
+        message(a, "请先完成输入法选词");
+        return;
+    }
+    size_t start, end;
+    get_selection(a, &start, &end);
+    uint64_t revision = ce_document_revision(a->doc);
+    if (!edit_alignment(a, start, end, alignment)) {
+        message(a, a->edit_error);
+        return;
+    }
+    if (ce_document_revision(a->doc) != revision) {
+        mark_changed(a);
+        message(a, status);
+    } else message(a, "所选内容无需调整对齐方式");
+    /* Only block attributes changed. The EditBox already holds the text,
+     * caret and oriented selection used by the new layout. */
+    reveal_cursor(a);
+}
+
 static void writing_toggle_list(App *a, CeBlockKind kind) {
     size_t start,end; get_selection(a,&start,&end);
     bool same=true, found=false;
@@ -72,6 +93,36 @@ static bool writing_markdown_input(App *a,const SDL_Event *event) {
         return writing_convert(a,block,start,CE_BLOCK_ORDERED,0,NULL,number);
     }
     return false;
+}
+static bool writing_inline_rule(const CeDocument *doc,size_t caret,size_t *opening,size_t *trim,CeMark *mark) {
+    CeBlockInfo block;
+    if (!ce_document_block_at(doc,caret,&block) || caret<=block.start || block.kind==CE_BLOCK_CODE)
+        return false;
+    const char *text=ce_document_text(doc);
+    char marker=text[caret-1];
+    size_t close=caret;
+    while (close>block.start && text[close-1]==marker) --close;
+    size_t width=caret-close;
+    switch (marker) {
+        case '*':
+            if (width>2) return false;
+            *mark=width==2 ? CE_MARK_BOLD : CE_MARK_ITALIC;
+            break;
+        case '`': if (width!=1) return false; *mark=CE_MARK_CODE; break;
+        case '~': if (width!=2) return false; *mark=CE_MARK_STRIKE; break;
+        case '%': if (width!=2) return false; *mark=CE_MARK_COMMENT; break;
+        default: return false;
+    }
+    size_t end=close;
+    while (end>block.start && text[end-1]!=marker) {
+        if (text[end-1]=='\n' || text[end-1]=='\r') return false;
+        --end;
+    }
+    size_t start=end;
+    while (start>block.start && text[start-1]==marker) --start;
+    if (end==close || end-start!=width) return false;
+    *opening=start; *trim=width;
+    return true;
 }
 static bool writing_return_event(App *a,const SDL_Event *event) {
     if(event->type!=SDL_EVENT_KEY_DOWN || (event->key.key!=SDLK_RETURN && event->key.key!=SDLK_KP_ENTER) ||

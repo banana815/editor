@@ -56,7 +56,7 @@ static bool preview_prepare(App *a) {
     p->model=a->doc; p->revision=revision; p->citation_revision=a->citation_revision; p->width=width;
     p->valid=false; p->error[0]=0;
     CeCitationSession *session=NULL; CeCitationPrepared *snapshot=NULL; CeDocument *document=NULL;
-    CeRichLayout *rich=NULL; char *html=NULL; bool ok=false;
+    CeRichLayout *rich=NULL; bool ok=false;
     if(!ce_citation_session_build(a->doc,&a->library.library,NULL,&session,p->error,sizeof p->error) ||
        !ce_citation_session_snapshot(session,a->doc,&a->library.library,&snapshot,p->error,sizeof p->error)) goto done;
     document=ce_document_new();
@@ -64,9 +64,8 @@ static bool preview_prepare(App *a) {
     if(publish_has_images(a) && !images_ready(a)) { SDL_strlcpy(p->error,a->images.store.error,sizeof p->error); goto done; }
     /* The actual publication serializer must accept the whole snapshot before
      * it is presented as publishable. Unsupported data is never hidden. */
-    html=ce_document_publish_images(document,CE_PUBLISH_HTML,publish_atom_html,snapshot,
-        preview_image_url,&a->images.store,p->error,sizeof p->error);
-    if(!html) goto done;
+    if(!ce_document_prepare_publish_preview(document,publish_atom_html,snapshot,
+        preview_image_url,&a->images.store,p->error,sizeof p->error)) goto done;
     rich=ce_rich_layout_create(a->renderer,a->font); if(!rich) goto done;
     ce_rich_layout_set_fallback(rich,a->emoji_font);
     CeRichImageSource images={a->images.store.revision,a,preview_image_surface}; ce_rich_layout_set_images(rich,&images);
@@ -89,7 +88,7 @@ static bool preview_prepare(App *a) {
     p->valid=true; ok=true;
 done:
     if(!ok && !*p->error) SDL_strlcpy(p->error,"无法准备发布预览，正文保持不变",sizeof p->error);
-    free(html); ce_rich_layout_destroy(rich); ce_document_free(document);
+    ce_rich_layout_destroy(rich); ce_document_free(document);
     ce_citation_prepared_free(snapshot); ce_citation_session_free(session); return ok;
 }
 static void preview_toggle(App *a) {
@@ -97,6 +96,7 @@ static void preview_toggle(App *a) {
     else {
         if(!a->active || a->edit->composition_length || a->edit->composition_snapshot) { message(a,"请先打开文章并完成输入，再预览发布效果"); return; }
         if(a->manager_open) manager_close(a); if(a->search_open) search_close(a); if(a->library_open) library_close(a);
+        a->dashboard_open=false; a->dashboard.navigating=false;
         a->preview.open=true; a->preview.scroll=0; a->preview.model=NULL;
         a->touch_menu_visible=false; message(a,"发布预览 · 桌面 / 手机排版 · 点击链接查看地址");
     }
@@ -108,7 +108,9 @@ static void preview_layout(App *a,float left,float top) {
     float available=a->width-left;
     if(available>=760) {
         float half=available*.5f;
-        a->editor_area.x=left+24; a->editor_area.w=half-48;
+        a->editor_available=half-48;
+        a->editor_area.w=SDL_min((float)a->prefs.column_width,a->editor_available);
+        a->editor_area.x=left+(half-a->editor_area.w)/2;
         p->area=(SDL_FRect){left+half,top,half,SDL_max(40,a->height-top-58)};
     } else {
         p->area=(SDL_FRect){0,top,(float)a->width,SDL_max(40,a->height-top-58)};
