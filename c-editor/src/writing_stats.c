@@ -3,7 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-static uint32_t next_scalar(const unsigned char *text, size_t length, size_t *offset) {
+uint32_t ce_writing_next_scalar(const char *source, size_t length, size_t *offset) {
+    const unsigned char *text = (const unsigned char *)source;
     size_t at = *offset;
     uint32_t first = text[at], value;
     size_t count;
@@ -26,10 +27,54 @@ static uint32_t next_scalar(const unsigned char *text, size_t length, size_t *of
     return value;
 }
 
-static bool whitespace(uint32_t c) {
+bool ce_writing_whitespace(uint32_t c) {
     return (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xa0 ||
         c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 ||
         c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+}
+
+static bool sentence_terminator(uint32_t c) {
+    return c == '.' || c == '!' || c == '?' || c == ';' || c == 0x3002 ||
+           c == 0xff01 || c == 0xff1f || c == 0xff1b || c == 0x2026;
+}
+
+static bool sentence_closer(uint32_t c) {
+    switch (c) {
+        case '"': case '\'': case ')': case ']': case '}':
+        case 0x00bb: case 0x2019: case 0x201d: case 0x203a:
+        case 0x3009: case 0x300b: case 0x300d: case 0x300f: case 0x3011:
+        case 0x3015: case 0x3017: case 0x3019: case 0x301b:
+        case 0xff09: case 0xff3d: case 0xff5d: return true;
+        default: return false;
+    }
+}
+
+bool ce_writing_sentence_range(const char *block, size_t length, size_t caret,
+                               size_t *start, size_t *end) {
+    if ((!block && length) || caret > length || !start || !end) return false;
+    size_t first = 0, boundary = 0;
+    bool ending = false;
+    for (size_t at = 0; at < length;) {
+        size_t pos = at;
+        uint32_t c = ce_writing_next_scalar(block, length, &at);
+        bool stop = sentence_terminator(c);
+        if (ending) {
+            if (stop || sentence_closer(c)) continue;
+            boundary = pos;
+            ending = false;
+        }
+        /* Defer the split until another sentence starts, so whitespace at
+         * the end of the block stays with its final sentence. */
+        if (boundary && !ce_writing_whitespace(c)) {
+            if (caret < boundary) { *start = first; *end = boundary; return true; }
+            first = boundary;
+            boundary = 0;
+        }
+        ending = stop;
+    }
+    *start = first;
+    *end = length;
+    return true;
 }
 
 static bool format(uint32_t c) {
@@ -40,14 +85,23 @@ static bool format(uint32_t c) {
         (c >= 0xe0020 && c <= 0xe007f);
 }
 
-static bool combining(uint32_t c) {
+static bool nonprinting(uint32_t c) {
+    return c == UINT32_MAX || ce_writing_whitespace(c) || c < 0x20 ||
+        (c >= 0x7f && c <= 0x9f) || c == 0xfffc;
+}
+
+bool ce_writing_visible(uint32_t c) {
+    return !nonprinting(c) && !format(c);
+}
+
+bool ce_writing_combining(uint32_t c) {
     return (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) ||
         (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) ||
         (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe20 && c <= 0xfe2f) ||
         (c >= 0xe0100 && c <= 0xe01ef);
 }
 
-static bool cjk(uint32_t c) {
+bool ce_writing_cjk(uint32_t c) {
     return (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
         (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x323af) ||
         (c >= 0x3041 && c <= 0x3096) || (c >= 0x30a1 && c <= 0x30fa) ||
@@ -56,7 +110,7 @@ static bool cjk(uint32_t c) {
         (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xd7b0 && c <= 0xd7fb);
 }
 
-static bool separator(uint32_t c) {
+bool ce_writing_separator(uint32_t c) {
     if (c < 0x80) return !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
         (c >= '0' && c <= '9'));
     return (c >= 0xa1 && c <= 0xbf && c != 0xaa && c != 0xb5 && c != 0xba) ||
@@ -79,18 +133,17 @@ CeWritingStats ce_writing_stats(const char *text, size_t length) {
     bool in_word = false, in_paragraph = false;
     if (!text) return stats;
     for (size_t at = 0; at < length;) {
-        uint32_t c = next_scalar((const unsigned char *)text, length, &at);
-        if (c == UINT32_MAX) { in_word = false; continue; }
+        uint32_t c = ce_writing_next_scalar(text, length, &at);
         if (c == '\r' || c == '\n' || c == 0x2028 || c == 0x2029) in_paragraph = false;
-        if (whitespace(c) || c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xfffc) {
+        if (nonprinting(c)) {
             in_word = false; continue;
         }
         if (format(c)) continue;
         ++stats.characters;
         if (!in_paragraph) { ++stats.paragraphs; in_paragraph = true; }
-        if (combining(c)) continue;
-        if (cjk(c)) { ++stats.words; in_word = false; }
-        else if (separator(c)) in_word = false;
+        if (ce_writing_combining(c)) continue;
+        if (ce_writing_cjk(c)) { ++stats.words; in_word = false; }
+        else if (ce_writing_separator(c)) in_word = false;
         else { if (!in_word) ++stats.words; in_word = true; }
     }
     stats.reading_minutes = stats.words / 200 + (stats.words % 200 != 0);

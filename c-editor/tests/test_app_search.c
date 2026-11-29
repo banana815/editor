@@ -27,6 +27,64 @@ static void finger(App *a,SDL_EventType type,float x,float y) {
     event.tfinger.touchID=1; event.tfinger.fingerID=1; event.tfinger.x=wx/width; event.tfinger.y=wy/height;
     assert(SDL_AppEvent(a,&event)==SDL_APP_CONTINUE);
 }
+static size_t hit_index(App *a,const char *name) {
+    for(size_t i=0;i<a->search_count;i++) if(!strcmp(a->search_hits[i].name,name)) return i;
+    return SIZE_MAX;
+}
+static size_t hit_matches(App *a,const char *name) {
+    size_t i=hit_index(a,name); assert(i<a->search_count);
+    return a->search_hits[i].matches;
+}
+static void tap_option(App *a,size_t index) {
+    search_layout(a);
+    SDL_FRect r=a->search_toggles[index];
+    finger(a,SDL_EVENT_FINGER_DOWN,r.x+r.w/2,r.y+r.h/2);
+    finger(a,SDL_EVENT_FINGER_UP,r.x+r.w/2,r.y+r.h/2);
+}
+static void writing_search(App *a) {
+    const char *names[]={"B3-active.txt","B3-child.txt","B3-neighbor.txt"};
+    const char *folders[]={"Book","Book/Part","Bookish"};
+    const char *saved[]={"Earlier draft","Quill/Quill","Quill Quill Quill"};
+    for(size_t i=0;i<3;i++) {
+        fixture(a,names[i],saved[i]);
+        CeArticleInfo info={0}; SDL_strlcpy(info.folder,folders[i],sizeof info.folder);
+        assert(ce_writing_article_set(&a->writing_store,names[i],&info));
+    }
+    assert(refresh_files(a) && open_note(a,names[0]));
+    const char *draft="Quill quill Quills 中Quill🙂 _Quill Quill\nQuill";
+    assert(edit_replace(a,0,ce_document_length(a->doc),draft)); sync_view(a); mark_changed(a);
+    search_begin_all(a); prompt(a,"Quill");
+    assert(a->search_count==3 && hit_matches(a,names[0])==7);
+    tap_option(a,0); assert(a->search_flags==CE_SEARCH_CASE_SENSITIVE);
+    assert(hit_matches(a,names[0])==6);
+    tap_option(a,1); assert(a->search_flags==(CE_SEARCH_CASE_SENSITIVE|CE_SEARCH_WHOLE_WORD));
+    assert(hit_matches(a,names[0])==4);
+    tap_option(a,2); assert(a->search_scope_folder && a->search_count==2 && a->search_skipped==0);
+    assert(hit_matches(a,names[1])==2 && hit_index(a,names[2])==SIZE_MAX);
+    draw(a);
+    CeSmartFilter child={.folder="Book/Part"};
+    assert(manager_apply_filter(a,&child) && search_collect(a,a->all_search_query));
+    assert(a->search_count==1 && !strcmp(a->search_hits[0].name,names[1]));
+    tap_option(a,2); assert(!a->search_scope_folder && a->search_count==3);
+    search_open_hit(a,hit_index(a,names[0]));
+    assert(!strcmp(a->status,"第 1 / 4 处") && a->edit->has_focus);
+    action(a,ACT_FIND_NEXT); assert(!strcmp(a->status,"第 2 / 4 处"));
+    action(a,ACT_FIND_PREVIOUS); action(a,ACT_FIND_PREVIOUS);
+    assert(!strcmp(a->status,"第 4 / 4 处") && (size_t)a->edit->cursor==strlen(draft));
+    action(a,ACT_FIND); prompt(a,"Quill"); assert(!strcmp(a->status,"第 1 / 4 处"));
+    search_begin_replace(a,false); prompt(a,"Quill"); prompt(a,"Pen");
+    assert(!strncmp(ce_document_text(a->doc),"Pen quill Quills",strlen("Pen quill Quills")));
+    action(a,ACT_UNDO); assert(!strcmp(ce_document_text(a->doc),draft));
+    search_begin_replace(a,true); prompt(a,"Quill"); prompt(a,"Pen");
+    assert(!strcmp(ce_document_text(a->doc),"Pen quill Quills 中Pen🙂 _Quill Pen\nPen"));
+    action(a,ACT_UNDO); assert(!strcmp(ce_document_text(a->doc),draft));
+    assert(edit_replace(a,0,ce_document_length(a->doc),"猫猫猫")); sync_view(a);
+    a->edit->cursor=0; a->edit->highlight1=a->edit->highlight2=-1;
+    action(a,ACT_FIND); prompt(a,"猫猫");
+    assert(!strcmp(a->status,"第 1 / 2 处"));
+    action(a,ACT_FIND_NEXT); assert(!strcmp(a->status,"第 2 / 2 处") && a->edit->highlight1==(int)strlen("猫"));
+    action(a,ACT_FIND_NEXT); assert(!strcmp(a->status,"第 1 / 2 处"));
+}
 int main(int argc,char **argv) {
 #ifdef _MSC_VER
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);
@@ -77,8 +135,9 @@ int main(int argc,char **argv) {
     float x=a->search_area.x+40,y=a->search_area.y+300;
     finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_MOTION,x,y-120); finger(a,SDL_EVENT_FINGER_UP,x,y-120);
     assert(a->search_open && a->search_scroll>100 && !strcmp(a->active,"other.json"));
-    y=a->search_area.y+110;
+    y=a->search_rows.y+12;
     finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_UP,x,y);
     assert(!a->search_open && a->edit->highlight2>a->edit->highlight1 && a->edit->has_focus);
+    writing_search(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); return 0;
 }

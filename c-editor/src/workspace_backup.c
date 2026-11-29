@@ -76,10 +76,13 @@ static bool capture_dir(Capture *c,const Dir *d,const char *prefix,unsigned dept
     int fd=dup(d->fd);DIR *scan=fd>=0?fdopendir(fd):NULL;if(!scan){if(fd>=0)close(fd);return false;}struct dirent *item;errno=0;
     while((item=readdir(scan))){if(!strcmp(item->d_name,".")||!strcmp(item->d_name,"..")||excluded(item->d_name)||(depth==0&&control_name(item->d_name)))continue;struct stat st;if(fstatat(d->fd,item->d_name,&st,AT_SYMLINK_NOFOLLOW)||(!S_ISREG(st.st_mode)&&!S_ISDIR(st.st_mode))){ok=false;break;}if(!capture_one(c,d,prefix,item->d_name,S_ISDIR(st.st_mode),depth)){ok=false;break;}errno=0;}if(ok&&errno)ok=false;closedir(scan);
 #endif
-    return ok?true:fail(c->error,c->cap,"Cannot capture workspace; links and unreadable files are not supported");
+    if(!ok && c->error && c->cap && !*c->error)
+        fail(c->error,c->cap,"Cannot capture workspace; links and unreadable files are not supported");
+    return ok;
 }
 static const char marker[]="{\"format\":\"NoteLab workspace\",\"version\":1}";
 bool ce_workspace_backup(const char *root,unsigned char **bytes,size_t *size,char *error,size_t cap){
+    if(error && cap) *error=0;
     Dir d;if(!root||!bytes||!size||!dir_open(&d,root))return fail(error,cap,"Cannot open workspace for backup");
     Capture c={0};c.error=error;c.cap=cap;c.bytes=22+76+2*strlen("notelab-backup.json")+strlen(marker);
     bool ok=capture_dir(&c,&d,"workspace",0);dir_close(&d);

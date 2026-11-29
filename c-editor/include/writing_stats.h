@@ -1,5 +1,6 @@
 #ifndef CE_WRITING_STATS_H
 #define CE_WRITING_STATS_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
@@ -30,6 +31,12 @@ typedef struct CeWritingStats {
  * Malformed UTF-8 bytes, including a partial scalar at a selection boundary,
  * are skipped and separate words. All accesses stay within length bytes. */
 CeWritingStats ce_writing_stats(const char *text, size_t length);
+
+/* All byte offsets are relative to one bounded UTF-8 block. Consecutive
+ * terminators and closing quotes/brackets end the sentence together. The next
+ * sentence owns the intervening space. At block end select the last sentence. */
+bool ce_writing_sentence_range(const char *block, size_t length, size_t caret,
+                               size_t *start, size_t *end);
 
 typedef enum {
     CE_GOAL_UNIT_CHARS, CE_GOAL_UNIT_WORDS, CE_GOAL_UNIT_MINUTES

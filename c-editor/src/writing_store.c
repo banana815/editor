@@ -1,4 +1,5 @@
 #include "writing_store.h"
+#include "publish_styles.h"
 #include "writing_internal.h"
 #include "cJSON.h"
 #include "csl_json.h"
@@ -12,6 +13,8 @@
 #define CATALOG_LIMIT (16u*1024u*1024u)
 #define SESSIONS_LIMIT (1024u*1024u)
 #define PREFS_LIMIT (64u*1024u)
+#define FILTERS_LIMIT (256u*1024u)
+#define ORDER_LIMIT 1000000
 /* A 16 MiB article may need six bytes per escaped control character. Metadata
  * is an object, not another escaped string. Readers and writers share this cap. */
 #define ARCHIVE_LIMIT (6u*ARTICLE_LIMIT+CATALOG_LIMIT+1024u*1024u)
@@ -19,14 +22,45 @@
 static char *duplicate(const char *s) { size_t n=strlen(s)+1; char *p=malloc(n); if(p) memcpy(p,s,n); return p; }
 static bool fail(CeWritingStore *s,const char *error) { snprintf(s->error,sizeof s->error,"%s",error&&*error?error:"Writing storage failed"); return false; }
 static const char *str(const cJSON *o,const char *key) { cJSON *n=cJSON_GetObjectItemCaseSensitive(o,key); return cJSON_IsString(n)?n->valuestring:NULL; }
-static bool valid_label(const char *value,size_t maximum,bool folder) {
+static bool valid_label(const char *value,size_t maximum) {
     if(!value || strlen(value)>=maximum) return false;
-    for(const unsigned char *p=(const unsigned char *)value;*p;p++) if(*p<32 || *p==127 || (folder && (*p=='\\' || *p=='/'))) return false;
-    return !folder || (strcmp(value,".") && strcmp(value,".."));
+    for(const unsigned char *p=(const unsigned char *)value;*p;p++) if(*p<32 || *p==127) return false;
+    return true;
+}
+/* Empty is the ungrouped article / unrestricted filter. Named groups must be nonempty. */
+static bool valid_folder_path(const char *path) {
+    if(!valid_label(path,256) || strchr(path,'\\')) return false;
+    if(!*path) return true;
+    unsigned depth=0;
+    const char *segment=path;
+    for(;;) {
+        size_t length=strcspn(segment,"/");
+        if(++depth>8 || !length || (length==1 && *segment=='.') ||
+           (length==2 && !memcmp(segment,"..",2))) return false;
+        if(!segment[length]) return true;
+        segment+=length+1;
+    }
+}
+bool ce_writing_folder_matches(const char *article_folder,const char *filter_folder) {
+    if(!filter_folder || !*filter_folder) return true;
+    size_t n=strlen(filter_folder);
+    return article_folder && !strncmp(article_folder,filter_folder,n) && (!article_folder[n] || article_folder[n]=='/');
+}
+static bool integer_between(const cJSON *value,double min,double max) {
+    return cJSON_IsNumber(value) && isfinite(value->valuedouble) && value->valuedouble>=min &&
+        value->valuedouble<=max && floor(value->valuedouble)==value->valuedouble;
 }
 static bool integer(const cJSON *value,double maximum) {
-    return cJSON_IsNumber(value) && isfinite(value->valuedouble) && value->valuedouble>=0 &&
-        value->valuedouble<=maximum && floor(value->valuedouble)==value->valuedouble;
+    return integer_between(value,0,maximum);
+}
+static bool goal_decode(const cJSON *item,bool required,CeGroupGoal *out) {
+    const cJSON *goal=cJSON_GetObjectItemCaseSensitive(item,"goal"),*unit=cJSON_GetObjectItemCaseSensitive(item,"goalUnit"),
+        *mode=cJSON_GetObjectItemCaseSensitive(item,"goalMode"),*deadline=cJSON_GetObjectItemCaseSensitive(item,"goalDeadline");
+    if(!cJSON_IsObject(item) || ((required || goal) && !integer(goal,10000000)) || (unit && !integer(unit,2)) ||
+       (mode && !integer(mode,2)) || (deadline && !integer(deadline,(double)MAX_TIMESTAMP))) return false;
+    if(out) *out=(CeGroupGoal){goal?(size_t)goal->valuedouble:0,unit?(unsigned)unit->valuedouble:0,
+                               mode?(unsigned)mode->valuedouble:0,deadline?(int64_t)deadline->valuedouble:0};
+    return true;
 }
 static bool valid_synopsis(const char *text,size_t capacity) {
     if(strlen(text)>=capacity) return false;
@@ -37,37 +71,35 @@ static bool valid_synopsis(const char *text,size_t capacity) {
 static bool article_decode(const cJSON *item,CeArticleInfo *out) {
     if(!cJSON_IsObject(item)) return false;
     CeArticleInfo info={0};
+    CeGroupGoal goal;
     cJSON *folder=cJSON_GetObjectItemCaseSensitive(item,"folder"),*tags=cJSON_GetObjectItemCaseSensitive(item,"tags"),
-        *status=cJSON_GetObjectItemCaseSensitive(item,"status"),*goal=cJSON_GetObjectItemCaseSensitive(item,"goal"),
+        *status=cJSON_GetObjectItemCaseSensitive(item,"status"),*order=cJSON_GetObjectItemCaseSensitive(item,"order"),
         *pinned=cJSON_GetObjectItemCaseSensitive(item,"pinned"),*synopsis=cJSON_GetObjectItemCaseSensitive(item,"synopsis"),
-        *material=cJSON_GetObjectItemCaseSensitive(item,"material"),*unit=cJSON_GetObjectItemCaseSensitive(item,"goalUnit"),
-        *mode=cJSON_GetObjectItemCaseSensitive(item,"goalMode"),*deadline=cJSON_GetObjectItemCaseSensitive(item,"goalDeadline");
-    if((folder && (!cJSON_IsString(folder) || !valid_label(folder->valuestring,sizeof info.folder,true))) ||
-       (tags && (!cJSON_IsString(tags) || !valid_label(tags->valuestring,sizeof info.tags,false))) ||
-       (status && !integer(status,2)) || (goal && !integer(goal,10000000)) ||
+        *material=cJSON_GetObjectItemCaseSensitive(item,"material");
+    if((folder && (!cJSON_IsString(folder) || !valid_folder_path(folder->valuestring))) ||
+       (tags && (!cJSON_IsString(tags) || !valid_label(tags->valuestring,sizeof info.tags))) ||
+       (status && !integer(status,2)) || (order && !integer_between(order,-ORDER_LIMIT,ORDER_LIMIT)) ||
        (pinned && !cJSON_IsBool(pinned)) || (material && !cJSON_IsBool(material)) ||
        (synopsis && (!cJSON_IsString(synopsis) || !valid_synopsis(synopsis->valuestring,sizeof info.synopsis))) ||
-       (unit && !integer(unit,2)) || (mode && !integer(mode,2)) ||
-       (deadline && !integer(deadline,(double)MAX_TIMESTAMP))) return false;
+       !goal_decode(item,false,&goal)) return false;
     if(folder) snprintf(info.folder,sizeof info.folder,"%s",folder->valuestring);
     if(tags) snprintf(info.tags,sizeof info.tags,"%s",tags->valuestring);
     if(status) info.status=(unsigned)status->valuedouble;
-    if(goal) info.goal=(size_t)goal->valuedouble;
+    if(order) info.order=(int32_t)order->valuedouble;
     if(synopsis) snprintf(info.synopsis,sizeof info.synopsis,"%s",synopsis->valuestring);
     info.material=cJSON_IsTrue(material);
-    if(unit) info.goal_unit=(unsigned)unit->valuedouble;
-    if(mode) info.goal_mode=(unsigned)mode->valuedouble;
-    if(deadline) info.goal_deadline=(int64_t)deadline->valuedouble;
+    info.goal=goal.goal; info.goal_unit=goal.goal_unit; info.goal_mode=goal.goal_mode; info.goal_deadline=goal.goal_deadline;
     info.pinned=cJSON_IsTrue(pinned); if(out) *out=info; return true;
 }
 static bool catalog_valid(const cJSON *catalog) {
     cJSON *version=cJSON_GetObjectItemCaseSensitive(catalog,"version"),
         *articles=cJSON_GetObjectItemCaseSensitive(catalog,"articles"),
-        *folders=cJSON_GetObjectItemCaseSensitive(catalog,"folders"),*entry;
+        *folders=cJSON_GetObjectItemCaseSensitive(catalog,"folders"),*goals=cJSON_GetObjectItemCaseSensitive(catalog,"groupGoals"),*entry;
     if(!cJSON_IsObject(catalog) || !integer(version,1) || version->valuedouble!=1 ||
-       !cJSON_IsObject(articles) || !cJSON_IsArray(folders)) return false;
+       !cJSON_IsObject(articles) || !cJSON_IsArray(folders) || (goals && !cJSON_IsObject(goals))) return false;
     cJSON_ArrayForEach(entry,articles) if(!note_store_valid_name(entry->string) || !article_decode(entry,NULL)) return false;
-    cJSON_ArrayForEach(entry,folders) if(!cJSON_IsString(entry) || !*entry->valuestring || !valid_label(entry->valuestring,256,true)) return false;
+    cJSON_ArrayForEach(entry,folders) if(!cJSON_IsString(entry) || !*entry->valuestring || !valid_folder_path(entry->valuestring)) return false;
+    cJSON_ArrayForEach(entry,goals) if(!*entry->string || !valid_folder_path(entry->string) || !goal_decode(entry,true,NULL)) return false;
     return true;
 }
 static char *prepare_json(CeWritingStore *s,const cJSON *value,size_t limit) {
@@ -92,6 +124,7 @@ static bool save_catalog(CeWritingStore *s,cJSON *candidate) {
     if(!bytes) { cJSON_Delete(candidate); return fail(s,"Invalid or unallocatable article catalog; original preserved"); }
     return commit_catalog(s,candidate,bytes);
 }
+static bool ensure_folders(cJSON *catalog,const char *extra);
 bool ce_writing_store_open(CeWritingStore *s,const char *root) {
     if(!s || !root) return false;
     if(s->ready) return true;
@@ -109,7 +142,7 @@ bool ce_writing_store_open(CeWritingStore *s,const char *root) {
         if(!catalog || !cJSON_AddNumberToObject(catalog,"version",1) || !cJSON_AddObjectToObject(catalog,"articles") || !cJSON_AddArrayToObject(catalog,"folders")) { cJSON_Delete(catalog); catalog=NULL; }
     } else if(r==NOTE_OK) ce_csl_json_parse_strict(bytes,length,&catalog,s->error,sizeof s->error);
     note_store_free(bytes);
-    if(!catalog_valid(catalog)) {
+    if(!catalog_valid(catalog) || !ensure_folders(catalog,NULL)) {
         cJSON_Delete(catalog); ce_writing_store_close(s); return fail(s,"Article catalog is unreadable; original files preserved");
     }
     s->catalog=catalog; s->ready=true; return true;
@@ -129,47 +162,190 @@ bool ce_writing_article_get(CeWritingStore *s,const char *name,CeArticleInfo *ou
 static bool set_field(cJSON *item,const char *key,cJSON *value) {
     if(!value) return false;
     bool ok=cJSON_GetObjectItemCaseSensitive(item,key)?cJSON_ReplaceItemInObjectCaseSensitive(item,key,value):cJSON_AddItemToObject(item,key,value);
-    if(!ok) cJSON_Delete(value); return ok;
+    if(!ok) cJSON_Delete(value);
+    return ok;
 }
-static bool add_folder(cJSON *catalog,const char *folder) {
+static bool goal_valid(const CeGroupGoal *g) {
+    return g && g->goal<=10000000 && g->goal_unit<=2 && g->goal_mode<=2 &&
+        g->goal_deadline>=0 && g->goal_deadline<=MAX_TIMESTAMP;
+}
+static bool set_goal(cJSON *item,const CeGroupGoal *g) {
+    return set_field(item,"goal",cJSON_CreateNumber((double)g->goal)) &&
+        set_field(item,"goalUnit",cJSON_CreateNumber(g->goal_unit)) &&
+        set_field(item,"goalMode",cJSON_CreateNumber(g->goal_mode)) &&
+        set_field(item,"goalDeadline",cJSON_CreateNumber((double)g->goal_deadline));
+}
+static int compare_folder_paths(const void *left,const void *right) {
+    const unsigned char *a=(const unsigned char *)*(const char *const *)left;
+    const unsigned char *b=(const unsigned char *)*(const char *const *)right;
+    while(*a && *a==*b) { ++a; ++b; }
+    /* End of segment sorts before every legal label byte, including a space. */
+    return (*a=='/'?1:*a)-(*b=='/'?1:*b);
+}
+/* The sorted paths of folders, articles and goals share a single traversal.
+ * Only prefixes absent from the preceding path need to be emitted. Opening
+ * an unordered v1 catalog normalizes its in-memory view without writing it. */
+static bool ensure_folders(cJSON *catalog,const char *extra) {
     cJSON *folders=cJSON_GetObjectItemCaseSensitive(catalog,"folders"),*entry;
-    cJSON_ArrayForEach(entry,folders) if(cJSON_IsString(entry) && !strcmp(entry->valuestring,folder)) return true;
-    if(!*folder) return true;
-    cJSON *value=cJSON_CreateString(folder); if(!value) return false;
-    if(!cJSON_AddItemToArray(folders,value)) { cJSON_Delete(value); return false; } return true;
+    if(extra) {
+        if(!*extra) return true;
+        cJSON_ArrayForEach(entry,folders) if(!strcmp(entry->valuestring,extra)) return true;
+    }
+    const cJSON *articles=cJSON_GetObjectItemCaseSensitive(catalog,"articles"),*goals=cJSON_GetObjectItemCaseSensitive(catalog,"groupGoals");
+    size_t capacity=(size_t)cJSON_GetArraySize(folders)+cJSON_GetArraySize(articles)+cJSON_GetArraySize(goals)+1;
+    const char **paths=malloc(capacity*sizeof *paths);
+    if(!paths) return false;
+    size_t count=0;
+    cJSON_ArrayForEach(entry,folders) paths[count++]=entry->valuestring;
+    cJSON_ArrayForEach(entry,articles) {
+        const char *folder=str(entry,"folder");
+        if(folder && *folder) paths[count++]=folder;
+    }
+    cJSON_ArrayForEach(entry,goals) paths[count++]=entry->string;
+    if(extra) paths[count++]=extra;
+    qsort(paths,count,sizeof *paths,compare_folder_paths);
+    cJSON *sorted=cJSON_CreateArray();
+    bool ok=sorted!=NULL;
+    for(size_t i=0;ok && i<count;i++) {
+        const char *previous=i?paths[i-1]:"";
+        if(!strcmp(previous,paths[i])) continue;
+        char prefix[256];
+        memcpy(prefix,paths[i],strlen(paths[i])+1); /* All sources have passed valid_folder_path. */
+        for(char *p=prefix;;p++) {
+            if(*p && *p!='/') continue;
+            char end=*p; *p=0;
+            if(!ce_writing_folder_matches(previous,prefix)) {
+                cJSON *value=cJSON_CreateString(prefix);
+                if(!value || !cJSON_AddItemToArray(sorted,value)) { cJSON_Delete(value); ok=false; break; }
+            }
+            if(!end) break;
+            *p=end;
+        }
+    }
+    free(paths);
+    if(!ok) { cJSON_Delete(sorted); return false; }
+    return set_field(catalog,"folders",sorted);
 }
 bool ce_writing_article_set(CeWritingStore *s,const char *name,const CeArticleInfo *info) {
     if(!s || !s->ready) return false;
-    if(!note_store_valid_name(name) || !info || !memchr(info->folder,0,sizeof info->folder) ||
+    if(!info) return fail(s,"Missing article properties");
+    CeGroupGoal goal={info->goal,info->goal_unit,info->goal_mode,info->goal_deadline};
+    if(!note_store_valid_name(name) || !memchr(info->folder,0,sizeof info->folder) ||
        !memchr(info->tags,0,sizeof info->tags) || !memchr(info->synopsis,0,sizeof info->synopsis) ||
-       !valid_label(info->folder,sizeof info->folder,true) || !valid_label(info->tags,sizeof info->tags,false) ||
-       !valid_synopsis(info->synopsis,sizeof info->synopsis) || info->status>2 || info->goal>10000000 ||
-       info->goal_unit>2 || info->goal_mode>2 || info->goal_deadline<0 || info->goal_deadline>MAX_TIMESTAMP)
+       !valid_folder_path(info->folder) || !valid_label(info->tags,sizeof info->tags) ||
+       !valid_synopsis(info->synopsis,sizeof info->synopsis) || info->status>2 || !goal_valid(&goal) ||
+       info->order < -ORDER_LIMIT || info->order > ORDER_LIMIT)
         return fail(s,"Invalid article properties");
     cJSON *next=cJSON_Duplicate(s->catalog,true),*articles=next?cJSON_GetObjectItemCaseSensitive(next,"articles"):NULL;
     cJSON *item=articles?cJSON_GetObjectItemCaseSensitive(articles,name):NULL;
     if(!item && articles) item=cJSON_AddObjectToObject(articles,name);
     if(!cJSON_IsObject(item) || !set_field(item,"folder",cJSON_CreateString(info->folder)) ||
        !set_field(item,"tags",cJSON_CreateString(info->tags)) || !set_field(item,"status",cJSON_CreateNumber(info->status)) ||
-       !set_field(item,"goal",cJSON_CreateNumber((double)info->goal)) || !set_field(item,"pinned",cJSON_CreateBool(info->pinned)) ||
+       !set_goal(item,&goal) || !set_field(item,"pinned",cJSON_CreateBool(info->pinned)) ||
        !set_field(item,"synopsis",cJSON_CreateString(info->synopsis)) || !set_field(item,"material",cJSON_CreateBool(info->material)) ||
-       !set_field(item,"goalUnit",cJSON_CreateNumber(info->goal_unit)) || !set_field(item,"goalMode",cJSON_CreateNumber(info->goal_mode)) ||
-       !set_field(item,"goalDeadline",cJSON_CreateNumber((double)info->goal_deadline)) || !add_folder(next,info->folder)) {
+       !set_field(item,"order",cJSON_CreateNumber(info->order)) || !ensure_folders(next,info->folder)) {
         cJSON_Delete(next); return fail(s,"Cannot prepare article properties; original preserved");
     }
     return save_catalog(s,next);
 }
 bool ce_writing_folder_add(CeWritingStore *s,const char *folder) {
     if(!s || !s->ready) return false;
-    if(!valid_label(folder,256,true) || !*folder) return fail(s,"Enter a folder name without path separators");
+    if(!valid_folder_path(folder) || !*folder) return fail(s,"Enter a valid folder path of up to eight levels");
     cJSON *next=cJSON_Duplicate(s->catalog,true);
-    if(!next || !add_folder(next,folder)) { cJSON_Delete(next); return fail(s,"Cannot create folder"); }
+    if(!next || !ensure_folders(next,folder)) { cJSON_Delete(next); return fail(s,"Cannot create folder"); }
     return save_catalog(s,next);
 }
 size_t ce_writing_folder_count(const CeWritingStore *s) { return s&&s->ready?(size_t)cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(s->catalog,"folders")):0; }
 const char *ce_writing_folder_at(const CeWritingStore *s,size_t i) {
-    cJSON *item=s&&s->ready?cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(s->catalog,"folders"),(int)i):NULL;
+    cJSON *item=s&&s->ready&&i<=INT_MAX?cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(s->catalog,"folders"),(int)i):NULL;
     return cJSON_IsString(item)?item->valuestring:"";
+}
+bool ce_writing_group_goal_get(const CeWritingStore *s,const char *folder,CeGroupGoal *out) {
+    if(!s || !s->ready || !out || !valid_folder_path(folder) || !*folder) return false;
+    const cJSON *goals=cJSON_GetObjectItemCaseSensitive(s->catalog,"groupGoals");
+    return goal_decode(cJSON_GetObjectItemCaseSensitive(goals,folder),true,out);
+}
+bool ce_writing_group_goal_set(CeWritingStore *s,const char *folder,const CeGroupGoal *goal) {
+    if(!s || !s->ready) return false;
+    if(!valid_folder_path(folder) || !*folder || !goal_valid(goal)) return fail(s,"Invalid group goal");
+    cJSON *next=cJSON_Duplicate(s->catalog,true),*goals=cJSON_GetObjectItemCaseSensitive(next,"groupGoals");
+    if(!goals && next) goals=cJSON_AddObjectToObject(next,"groupGoals");
+    cJSON *item=cJSON_GetObjectItemCaseSensitive(goals,folder);
+    if(!item && goals) item=cJSON_AddObjectToObject(goals,folder);
+    if(!item || !set_goal(item,goal) || !ensure_folders(next,folder)) {
+        cJSON_Delete(next); return fail(s,"Cannot prepare group goal");
+    }
+    return save_catalog(s,next);
+}
+
+typedef struct { const char *name; int32_t order; cJSON *item; } ArticlePosition;
+static int compare_position_names(const void *left,const void *right) {
+    return strcmp(((const ArticlePosition *)left)->name,((const ArticlePosition *)right)->name);
+}
+static bool prepare_order(CeWritingStore *s,const char *const *names,size_t count,
+                          const char *sibling,const CeArticleInfo *parent,cJSON **out) {
+    if(!names || count>ORDER_LIMIT) return fail(s,"Invalid article order");
+    ArticlePosition *positions=malloc(count*sizeof *positions);
+    if(!positions) return fail(s,"Cannot allocate article order");
+    for(size_t i=0;i<count;i++) {
+        if(!note_store_valid_name(names[i])) { free(positions); return fail(s,"Invalid article name"); }
+        positions[i]=(ArticlePosition){names[i],(int32_t)(i+1),NULL};
+    }
+    qsort(positions,count,sizeof *positions,compare_position_names);
+    for(size_t i=1;i<count;i++) if(!strcmp(positions[i-1].name,positions[i].name)) {
+        free(positions); return fail(s,"Duplicate article in order");
+    }
+    if(sibling) {
+        ArticlePosition key={.name=sibling};
+        if(!bsearch(&key,positions,count,sizeof *positions,compare_position_names)) {
+            free(positions); return fail(s,"Missing split sheet in article order");
+        }
+    }
+    cJSON *next=cJSON_Duplicate(s->catalog,true),*articles=cJSON_GetObjectItemCaseSensitive(next,"articles"),*entry;
+    cJSON_ArrayForEach(entry,articles) {
+        ArticlePosition key={.name=entry->string};
+        ArticlePosition *pos=bsearch(&key,positions,count,sizeof *positions,compare_position_names);
+        if(pos) pos->item=entry;
+    }
+    bool ok=articles!=NULL;
+    for(size_t i=0;ok && i<count;i++) {
+        cJSON *item=positions[i].item;
+        if(sibling && !strcmp(positions[i].name,sibling)) {
+            /* A previously trashed name can still have a catalog row. Its
+             * metadata belongs to the recovery record, not to the new sheet. */
+            cJSON_DeleteItemFromObjectCaseSensitive(articles,sibling);
+            item=cJSON_AddObjectToObject(articles,sibling);
+            ok=item && cJSON_AddStringToObject(item,"folder",parent->folder) &&
+                cJSON_AddStringToObject(item,"tags",parent->tags) && cJSON_AddNumberToObject(item,"status",parent->status) &&
+                cJSON_AddBoolToObject(item,"material",parent->material) && cJSON_AddBoolToObject(item,"pinned",parent->pinned);
+            if(!ok) break;
+        }
+        if(!item) item=cJSON_AddObjectToObject(articles,positions[i].name);
+        ok=item && set_field(item,"order",cJSON_CreateNumber(positions[i].order));
+    }
+    free(positions);
+    if(!ok) { cJSON_Delete(next); return fail(s,"Cannot prepare article order"); }
+    *out=next; return true;
+}
+bool ce_writing_article_reorder(CeWritingStore *s,const char *const *names,size_t count) {
+    if(!s || !s->ready) return false;
+    cJSON *next=NULL;
+    return !count || (prepare_order(s,names,count,NULL,NULL,&next) && save_catalog(s,next));
+}
+NoteResult ce_writing_create_sibling(CeWritingStore *s,NoteStore *notes,const char *name,
+                                     const char *data,const CeArticleInfo *info,
+                                     const char *const *order,size_t count) {
+    if(!s || !s->ready || !notes || !data || !info || !count || !note_store_valid_name(name)) return NOTE_INVALID_NAME;
+    cJSON *next=NULL;
+    if(!prepare_order(s,order,count,name,info,&next)) return NOTE_IO_ERROR;
+    char *bytes=catalog_valid(next)?prepare_json(s,next,CATALOG_LIMIT):NULL;
+    if(!bytes) { cJSON_Delete(next); fail(s,"Cannot prepare split sheet catalog"); return NOTE_IO_ERROR; }
+    NoteResult r=note_store_create(notes,name,data,strlen(data));
+    if(r!=NOTE_OK) { cJSON_free(bytes); cJSON_Delete(next); fail(s,notes->error); return r; }
+    if(commit_catalog(s,next,bytes)) return NOTE_OK;
+    if(note_store_delete(notes,name)!=NOTE_OK)
+        snprintf(s->error,sizeof s->error,"Catalog write and rollback failed for split copy %.180s",name);
+    return NOTE_IO_ERROR;
 }
 
 static bool version_one(const cJSON *version) {
@@ -201,13 +377,17 @@ static bool write_sidecar(CeWritingStore *s,const char *name,size_t limit,const 
 
 CeWritingPrefs ce_writing_prefs_default(void) {
     return (CeWritingPrefs){.font_size=18,.line_height_pct=155,.column_width=720,
-                            .theme=CE_PAPER_THEME_WARM,.inline_markdown=true};
+                            .theme=CE_PAPER_THEME_WARM,.inline_markdown=true,
+                            .focus_scope=CE_FOCUS_SCOPE_OFF,.smart_typography=true};
 }
 
 static bool prefs_valid(const CeWritingPrefs *p) {
     return p && p->font_size>=14 && p->font_size<=26 && p->line_height_pct>=130 &&
         p->line_height_pct<=200 && p->column_width>=560 && p->column_width<=920 &&
-        p->theme<=CE_PAPER_THEME_MIDNIGHT;
+        p->theme<=CE_PAPER_THEME_MIDNIGHT && p->export_style<=CE_EXPORT_STYLE_PRINT &&
+        (unsigned)p->focus_scope<=CE_FOCUS_SCOPE_LINE &&
+        memchr(p->custom_style,0,sizeof p->custom_style) &&
+        (!*p->custom_style || ce_publish_style_valid_stem(p->custom_style,strlen(p->custom_style)));
 }
 
 static bool optional_unsigned(const cJSON *root,const char *key,unsigned *field) {
@@ -218,15 +398,196 @@ static bool optional_unsigned(const cJSON *root,const char *key,unsigned *field)
     return true;
 }
 
+static size_t tag_separator(const char *p) {
+    if(*p==',' || *p==';') return 1;
+    return !strncmp(p,"，",3) || !strncmp(p,"、",3) || !strncmp(p,"；",3) ? 3 : 0;
+}
+bool ce_writing_next_tag(const char **cursor,WritingTag *tag) {
+    while(*cursor && **cursor) {
+        const char *start=*cursor,*end=start;
+        size_t separator=0;
+        while(*end && !(separator=tag_separator(end))) ++end;
+        *cursor=end+separator;
+        while(start<end && *start==' ') ++start;
+        while(end>start && end[-1]==' ') --end;
+        if(end>start) { *tag=(WritingTag){start,(size_t)(end-start)}; return true; }
+    }
+    return false;
+}
+static bool normalized_tag(const char **cursor,WritingTag *tag) {
+    while(ce_writing_next_tag(cursor,tag)) {
+        while(tag->length && (*tag->text=='#' || *tag->text==' ')) { ++tag->text; --tag->length; }
+        if(tag->length) return true;
+    }
+    return false;
+}
+static unsigned char fold_ascii(unsigned char c) {
+    return c>='A' && c<='Z' ? (unsigned char)(c+('a'-'A')) : c;
+}
+static bool equal_folded(const char *left,const char *right,size_t length) {
+    for(size_t i=0;i<length;i++) if(fold_ascii((unsigned char)left[i])!=fold_ascii((unsigned char)right[i])) return false;
+    return true;
+}
+static bool has_tag(const char *article,WritingTag wanted) {
+    WritingTag tag;
+    while(normalized_tag(&article,&tag))
+        if(tag.length==wanted.length && equal_folded(tag.text,wanted.text,tag.length)) return true;
+    return false;
+}
+bool ce_writing_tags_match(const char *article_tags,const char *include_tags,const char *exclude_tags) {
+    WritingTag tag;
+    while(normalized_tag(&exclude_tags,&tag)) if(has_tag(article_tags,tag)) return false;
+    while(normalized_tag(&include_tags,&tag)) if(!has_tag(article_tags,tag)) return false;
+    return true;
+}
+static bool contains_keyword(const char *text,const char *keyword,size_t length) {
+    size_t n=strlen(text);
+    for(size_t i=0;i+length<=n;i++) if(equal_folded(text+i,keyword,length)) return true;
+    return false;
+}
+bool ce_writing_filter_matches(const CeSmartFilter *f,const char *filename,const CeArticleInfo *info) {
+    if(!f || !filename || !info || f->status>3 || f->material_mode>CE_MATERIAL_ONLY ||
+       (f->status && info->status!=f->status-1) || (f->material_mode==CE_MATERIAL_ONLY && !info->material) ||
+       (f->material_mode==CE_MATERIAL_EXCLUDE && info->material) || !ce_writing_folder_matches(info->folder,f->folder) ||
+       !ce_writing_tags_match(info->tags,f->include_tags,f->exclude_tags)) return false;
+    size_t length=strlen(f->keyword);
+    return !length || contains_keyword(filename,f->keyword,length) || contains_keyword(info->folder,f->keyword,length) ||
+        contains_keyword(info->tags,f->keyword,length) || contains_keyword(info->synopsis,f->keyword,length);
+}
+
+static bool filter_text(const cJSON *item,const char *key,char *out,size_t capacity) {
+    const cJSON *value=cJSON_GetObjectItemCaseSensitive(item,key);
+    if(!value) return true;
+    if(!cJSON_IsString(value) || !valid_label(value->valuestring,capacity)) return false;
+    memcpy(out,value->valuestring,strlen(value->valuestring)+1);
+    return true;
+}
+static bool filter_decode(const cJSON *item,CeSmartFilter *out) {
+    CeSmartFilter f={0};
+    if(!cJSON_IsObject(item) || !filter_text(item,"name",f.name,sizeof f.name) || !*f.name ||
+       !filter_text(item,"folder",f.folder,sizeof f.folder) || !valid_folder_path(f.folder) ||
+       !filter_text(item,"includeTags",f.include_tags,sizeof f.include_tags) ||
+       !filter_text(item,"excludeTags",f.exclude_tags,sizeof f.exclude_tags) ||
+       !filter_text(item,"keyword",f.keyword,sizeof f.keyword) ||
+       !optional_unsigned(item,"status",&f.status) || f.status>3 ||
+       !optional_unsigned(item,"materialMode",&f.material_mode) || f.material_mode>CE_MATERIAL_ONLY) return false;
+    if(out) *out=f;
+    return true;
+}
+static int compare_strings(const void *left,const void *right) {
+    return strcmp(*(const char *const *)left,*(const char *const *)right);
+}
+static bool filters_valid(const cJSON *root) {
+    const cJSON *filters=cJSON_GetObjectItemCaseSensitive(root,"filters"),*entry;
+    if(!cJSON_IsObject(root) || !version_one(cJSON_GetObjectItemCaseSensitive(root,"version")) || !cJSON_IsArray(filters)) return false;
+    size_t count=(size_t)cJSON_GetArraySize(filters),i=0;
+    const char **names=count>1?malloc(count*sizeof *names):NULL;
+    if(count>1 && !names) return false;
+    bool ok=true;
+    cJSON_ArrayForEach(entry,filters) {
+        if(!filter_decode(entry,NULL)) { ok=false; break; }
+        if(names) names[i++]=str(entry,"name");
+    }
+    if(ok && names) {
+        qsort(names,count,sizeof *names,compare_strings);
+        for(i=1;i<count;i++) if(!strcmp(names[i-1],names[i])) { ok=false; break; }
+    }
+    free(names);
+    return ok;
+}
+static bool read_filters(const CeWritingStore *s,cJSON **root) {
+    return s && s->ready && read_sidecar(s,"filters.json",FILTERS_LIMIT,root) && (!*root || filters_valid(*root));
+}
+bool ce_writing_filter_list(const CeWritingStore *s,CeSmartFilter **out,size_t *count) {
+    cJSON *root=NULL;
+    if(!count || !read_filters(s,&root)) { cJSON_Delete(root); return false; }
+    const cJSON *array=cJSON_GetObjectItemCaseSensitive(root,"filters"),*item;
+    size_t n=(size_t)cJSON_GetArraySize(array),i=0;
+    if(out) {
+        CeSmartFilter *list=n?malloc(n*sizeof *list):NULL;
+        if(n && !list) { cJSON_Delete(root); return false; }
+        cJSON_ArrayForEach(item,array) filter_decode(item,&list[i++]);
+        *out=list;
+    }
+    cJSON_Delete(root); *count=n; return true;
+}
+size_t ce_writing_filter_count(const CeWritingStore *s) {
+    size_t count=0;
+    ce_writing_filter_list(s,NULL,&count); return count;
+}
+bool ce_writing_filter_get(const CeWritingStore *s,size_t index,CeSmartFilter *out) {
+    cJSON *root=NULL;
+    bool ok=out && index<=INT_MAX && read_filters(s,&root) &&
+        filter_decode(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(root,"filters"),(int)index),out);
+    cJSON_Delete(root); return ok;
+}
+static cJSON *find_filter(cJSON *array,const char *name) {
+    cJSON *item;
+    cJSON_ArrayForEach(item,array) if(!strcmp(str(item,"name"),name)) return item;
+    return NULL;
+}
+static bool bounded_label(const char *text,size_t capacity) {
+    return memchr(text,0,capacity) && valid_label(text,capacity);
+}
+bool ce_writing_filter_save(CeWritingStore *s,const CeSmartFilter *f) {
+    if(!s || !s->ready) return false;
+    if(!f || !bounded_label(f->name,sizeof f->name) || !*f->name || !memchr(f->folder,0,sizeof f->folder) ||
+       !valid_folder_path(f->folder) || !bounded_label(f->include_tags,sizeof f->include_tags) ||
+       !bounded_label(f->exclude_tags,sizeof f->exclude_tags) || !bounded_label(f->keyword,sizeof f->keyword) ||
+       f->status>3 || f->material_mode>CE_MATERIAL_ONLY) return fail(s,"Invalid smart filter");
+    cJSON *root=NULL;
+    if(!read_filters(s,&root)) { cJSON_Delete(root); return fail(s,"Invalid smart filters file; original preserved"); }
+    cJSON *array=NULL;
+    if(root) array=cJSON_GetObjectItemCaseSensitive(root,"filters");
+    else {
+        root=cJSON_CreateObject();
+        if(root && cJSON_AddNumberToObject(root,"version",1)) array=cJSON_AddArrayToObject(root,"filters");
+    }
+    cJSON *item=find_filter(array,f->name);
+    if(!item && array) {
+        item=cJSON_CreateObject();
+        if(!item || !cJSON_AddItemToArray(array,item)) { cJSON_Delete(item); item=NULL; }
+    }
+    bool ok=item && set_field(item,"name",cJSON_CreateString(f->name)) && set_field(item,"folder",cJSON_CreateString(f->folder)) &&
+        set_field(item,"includeTags",cJSON_CreateString(f->include_tags)) && set_field(item,"excludeTags",cJSON_CreateString(f->exclude_tags)) &&
+        set_field(item,"status",cJSON_CreateNumber(f->status)) && set_field(item,"materialMode",cJSON_CreateNumber(f->material_mode)) &&
+        set_field(item,"keyword",cJSON_CreateString(f->keyword)) && filters_valid(root);
+    if(ok) ok=write_sidecar(s,"filters.json",FILTERS_LIMIT,root);
+    else fail(s,"Cannot prepare smart filter");
+    cJSON_Delete(root); return ok;
+}
+bool ce_writing_filter_delete(CeWritingStore *s,const char *name) {
+    if(!s || !s->ready) return false;
+    if(!valid_label(name,sizeof ((CeSmartFilter *)0)->name) || !*name) return fail(s,"Invalid smart filter name");
+    cJSON *root=NULL;
+    if(!read_filters(s,&root)) { cJSON_Delete(root); return fail(s,"Invalid smart filters file; original preserved"); }
+    cJSON *array=cJSON_GetObjectItemCaseSensitive(root,"filters"),*item=find_filter(array,name);
+    if(!item) { cJSON_Delete(root); return fail(s,"Smart filter not found"); }
+    cJSON_Delete(cJSON_DetachItemViaPointer(array,item));
+    bool ok=write_sidecar(s,"filters.json",FILTERS_LIMIT,root);
+    cJSON_Delete(root); return ok;
+}
+
 static bool prefs_decode(const cJSON *root,CeWritingPrefs *out) {
     CeWritingPrefs p=ce_writing_prefs_default();
     const cJSON *version=cJSON_GetObjectItemCaseSensitive(root,"version");
     const cJSON *markdown=cJSON_GetObjectItemCaseSensitive(root,"inlineMarkdown");
+    const cJSON *scope=cJSON_GetObjectItemCaseSensitive(root,"focusScope");
+    const cJSON *smart=cJSON_GetObjectItemCaseSensitive(root,"smartTypography");
+    const cJSON *custom=cJSON_GetObjectItemCaseSensitive(root,"customStyle");
+    if(custom) {
+        if(!cJSON_IsString(custom) || strlen(custom->valuestring)>=sizeof p.custom_style) return false;
+        memcpy(p.custom_style,custom->valuestring,strlen(custom->valuestring)+1);
+    }
     if(!cJSON_IsObject(root) || (version && !version_one(version)) || (markdown && !cJSON_IsBool(markdown)) ||
+       (scope && !integer(scope,CE_FOCUS_SCOPE_LINE)) || (smart && !cJSON_IsBool(smart)) ||
        !optional_unsigned(root,"fontSize",&p.font_size) || !optional_unsigned(root,"lineHeightPct",&p.line_height_pct) ||
-       !optional_unsigned(root,"columnWidth",&p.column_width) || !optional_unsigned(root,"theme",&p.theme) || !prefs_valid(&p))
+       !optional_unsigned(root,"columnWidth",&p.column_width) || !optional_unsigned(root,"theme",&p.theme) ||
+       !optional_unsigned(root,"exportStyle",&p.export_style) || !prefs_valid(&p))
         return false;
     if(markdown) p.inline_markdown=cJSON_IsTrue(markdown);
+    if(scope) p.focus_scope=(CeFocusScope)scope->valueint;
+    if(smart) p.smart_typography=cJSON_IsTrue(smart);
     if(out) *out=p;
     return true;
 }
@@ -253,7 +614,11 @@ bool ce_writing_prefs_set(CeWritingStore *s,const CeWritingPrefs *p) {
         set_field(root,"lineHeightPct",cJSON_CreateNumber(p->line_height_pct)) &&
         set_field(root,"columnWidth",cJSON_CreateNumber(p->column_width)) &&
         set_field(root,"theme",cJSON_CreateNumber(p->theme)) &&
-        set_field(root,"inlineMarkdown",cJSON_CreateBool(p->inline_markdown));
+        set_field(root,"exportStyle",cJSON_CreateNumber(p->export_style)) &&
+        set_field(root,"customStyle",cJSON_CreateString(p->custom_style)) &&
+        set_field(root,"inlineMarkdown",cJSON_CreateBool(p->inline_markdown)) &&
+        set_field(root,"focusScope",cJSON_CreateNumber(p->focus_scope)) &&
+        set_field(root,"smartTypography",cJSON_CreateBool(p->smart_typography));
     if(ok) ok=write_sidecar(s,"preferences.json",PREFS_LIMIT,root);
     else fail(s,"Cannot prepare writing preferences");
     cJSON_Delete(root);
@@ -312,6 +677,14 @@ bool ce_writing_deadline_format(int64_t seconds,char date[16]) {
     if(!date || seconds<0 || !utc_ordinal(seconds,&day)) return false;
     if(seconds) format_date(day,date); else date[0]=0;
     return true;
+}
+bool ce_writing_utc_timestamp(int64_t seconds,char out[21]) {
+    int day;
+    if(!out || !utc_ordinal(seconds,&day)) return false;
+    char date[16]; format_date(day,date);
+    int elapsed=(int)(seconds%86400);
+    if(elapsed<0) elapsed+=86400;
+    return snprintf(out,21,"%sT%02d:%02d:%02dZ",date,elapsed/3600,elapsed/60%60,elapsed%60)==20;
 }
 
 /* Each on-disk count must fit both the host size_t and an exact JSON integer. */
@@ -411,15 +784,44 @@ bool ce_writing_session_summary(const CeWritingStore *s,int64_t now_utc,CeWritin
     return true;
 }
 
+/* A backup can move between filesystems with different case rules. */
+static bool ascii_prefix(const char *text,const char *lowercase) {
+    while(*lowercase) {
+        unsigned char c=(unsigned char)*text++;
+        if(c>='A' && c<='Z') c=(unsigned char)(c+('a'-'A'));
+        if(c!=(unsigned char)*lowercase++) return false;
+    }
+    return true;
+}
+
 bool ce_writing_validate_sidecar(const char *relative,const char *bytes,size_t size,char *error,size_t capacity) {
+    static const char styles[]=".notelab-writing/styles/";
+    if(ascii_prefix(relative,styles)) {
+        const char *file=relative+sizeof styles-1,*ext=strrchr(file,'.');
+        if(ext && ascii_prefix(ext,".css") && !ext[4]) {
+            if(!ce_publish_style_valid_stem(file,(size_t)(ext-file))) {
+                if(error && capacity) snprintf(error,capacity,"Invalid stylesheet name in %s",relative);
+                return false;
+            }
+            char reason[128];
+            if(ce_publish_style_validate_css(bytes,size,reason,sizeof reason)) return true;
+            if(error && capacity) snprintf(error,capacity,"%s: %s",relative,reason);
+            return false;
+        }
+    }
     size_t limit;
     if(!strcmp(relative,".notelab-writing/catalog.json")) limit=CATALOG_LIMIT;
     else if(!strcmp(relative,".notelab-writing/sessions.json")) limit=SESSIONS_LIMIT;
     else if(!strcmp(relative,".notelab-writing/preferences.json")) limit=PREFS_LIMIT;
+    else if(!strcmp(relative,".notelab-writing/filters.json")) limit=FILTERS_LIMIT;
     else return true;
     cJSON *root=NULL;
     if(!ce_csl_json_parse_strict_with_limit(bytes,size,limit,&root,error,capacity)) return false;
-    bool ok=limit==CATALOG_LIMIT ? catalog_valid(root) : limit==SESSIONS_LIMIT ? history_decode(root,0,NULL) : prefs_decode(root,NULL);
+    bool ok;
+    if(limit==CATALOG_LIMIT) ok=catalog_valid(root);
+    else if(limit==SESSIONS_LIMIT) ok=history_decode(root,0,NULL);
+    else if(limit==FILTERS_LIMIT) ok=filters_valid(root);
+    else ok=prefs_decode(root,NULL);
     cJSON_Delete(root);
     if(!ok && error && capacity) snprintf(error,capacity,"Invalid writing data in %s",relative);
     return ok;
@@ -527,7 +929,7 @@ bool ce_writing_trash_restore(CeWritingStore *s,NoteStore *notes,const char *id,
     bool prepared=articles!=NULL;
     if(prepared && meta) prepared=set_field(articles,name,cJSON_Duplicate(meta,true));
     else if(prepared) cJSON_DeleteItemFromObjectCaseSensitive(articles,name);
-    if(prepared && meta) { const char *folder=str(meta,"folder"); if(folder) prepared=add_folder(next,folder); }
+    if(prepared && meta) { const char *folder=str(meta,"folder"); if(folder) prepared=ensure_folders(next,folder); }
     char *bytes=prepared && catalog_valid(next)?prepare_json(s,next,CATALOG_LIMIT):NULL;
     if(!bytes) { cJSON_Delete(next); cJSON_Delete(record); return fail(s,"Cannot prepare restored properties; original and recovery unchanged"); }
     NoteResult r=note_store_create(notes,name,data,strlen(data));

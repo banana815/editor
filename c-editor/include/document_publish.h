@@ -1,14 +1,18 @@
 #ifndef CE_DOCUMENT_PUBLISH_H
 #define CE_DOCUMENT_PUBLISH_H
 #include "document.h"
+#include "publish_styles.h"
 struct cJSON;
 typedef enum { CE_PUBLISH_MARKDOWN, CE_PUBLISH_HTML } CePublishFormat;
+/* Pure check of a NUL-terminated publication href. Never opens the target. */
+bool ce_publish_safe_link(const char *url);
 /* Atom HTML must come from newly evaluated authoritative sources, never from
  * imported render-cache attributes. Return malloc-owned safe HTML or fail.
  * The serializer itself never interprets or trusts citation render caches. */
 typedef char *(*CePublishAtomHtml)(void *context, const struct cJSON *atom,
                                  char *error, size_t capacity);
-/* Shared UTF-8 HTML wrapper and offline blog stylesheet; malloc-owned. */
+/* Legacy UTF-8 shell. Equivalent to ce_document_publish_html_page_styled
+ * with the blog preset, NULL title and NULL custom CSS. Caller frees it. */
 char *ce_document_publish_html_page(const char *body);
 typedef char *(*CePublishImageUrl)(void *context,const struct cJSON *image,char *error,size_t capacity);
 char *ce_document_publish_images(const CeDocument *,CePublishFormat,CePublishAtomHtml,void *,CePublishImageUrl,void *,char *,size_t);

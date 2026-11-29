@@ -80,13 +80,13 @@ static bool outline_reorder(App *a,size_t source,size_t target,bool after) {
     message(a,"章节及其正文已移动 · 撤销可完整还原"); return true;
 }
 static void outline_draw(App *a,SDL_Rect side,SDL_Color text) {
-    if(!outline_refresh(a)) { clipped_label(a,"无法更新大纲",(SDL_FRect){16,side.y+12,side.w-24,30},text); return; }
+    if(!outline_refresh(a)) { clipped_label(a,"无法更新大纲",(SDL_FRect){16,side.y+12.0f,side.w-24.0f,30},text); return; }
     OutlineView *v=&a->outline_view;
     for(size_t row=0;row<v->count;row++) {
         size_t index=v->visible[row]; const CeOutlineEntry *e=&v->index.entries[index];
         float y=a->sidebar_area.y+44+(float)row*40-a->sidebar_scroll;
         if(y+36<side.y || y>side.y+side.h) continue;
-        float indent=12+(e->level-1)*12;
+        float indent=(float)e->level*12.0f;
         if((size_t)SDL_max(0,a->edit->cursor)>=e->start && (size_t)SDL_max(0,a->edit->cursor)<e->section_end)
             fill(a,(SDL_FRect){6,y,a->sidebar_area.w-12,36},a->dark?(SDL_Color){43,66,62,255}:(SDL_Color){222,235,226,255});
         if(e->children) label(a,v->folded[index]?"+":"-",indent,y+6,text);
@@ -100,8 +100,8 @@ static void outline_draw(App *a,SDL_Rect side,SDL_Color text) {
             fill(a,(SDL_FRect){8,y+(v->after?37:0),a->sidebar_area.w-16,3},(SDL_Color){66,149,116,255});
     }
     if(!v->count) {
-        clipped_label(a,"用标题组织文章",(SDL_FRect){16,side.y+12,side.w-24,30},text);
-        clipped_label(a,"输入 # 空格创建标题",(SDL_FRect){16,side.y+48,side.w-24,30},text);
+        clipped_label(a,"用标题组织文章",(SDL_FRect){16,side.y+12.0f,side.w-24.0f,30},text);
+        clipped_label(a,"输入 # 空格创建标题",(SDL_FRect){16,side.y+48.0f,side.w-24.0f,30},text);
     }
 }
 static bool outline_event(App *a,SDL_Event *event) {
@@ -140,7 +140,7 @@ static bool outline_event(App *a,SDL_Event *event) {
     float position=event->button.y-a->sidebar_area.y-44+a->sidebar_scroll;
     if(event->button.y<a->sidebar_area.y+40 || position<0 || (size_t)(position/40)>=v->count) return true;
     size_t index=v->visible[(size_t)(position/40)]; const CeOutlineEntry *entry=&v->index.entries[index];
-    float indent=12+(entry->level-1)*12;
+    float indent=(float)entry->level*12.0f;
     if(entry->children && event->button.x>=indent && event->button.x<indent+22) {
         v->folded[index]=!v->folded[index]; outline_visible(a);
         a->sidebar_scroll=SDL_clamp(a->sidebar_scroll,0,SDL_max(0,(float)v->count*40-a->sidebar_area.h+44)); return true;

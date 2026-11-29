@@ -26,6 +26,10 @@ bool ce_citation_session_apply(CeCitationSession **session, CeDocument *live,
     const CeDocument *candidate, const CeZoteroLibrary *library,
     const CeCitationProfile *override_profile, bool force_processing,
     char *error, size_t capacity);
+bool ce_citation_session_apply_before_commit(CeCitationSession **session,CeDocument *live,
+    const CeDocument *candidate,const CeZoteroLibrary *library,
+    const CeCitationProfile *override_profile,bool force_processing,const CeDocumentCommitHook *hook,
+    char *error,size_t capacity);
 
 /* Produce a fresh complete JSON snapshot for save/export, with current prose
  * and derived citation data. The returned prepared object owns its contents. */

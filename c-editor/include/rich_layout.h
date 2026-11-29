@@ -94,6 +94,9 @@ bool ce_rich_layout_caret(const CeRichLayout *layout, size_t offset, SDL_FRect *
 /* trailing chooses the preceding visual line at a soft-wrap boundary. */
 bool ce_rich_layout_caret_affinity(const CeRichLayout *layout, size_t offset,
                                   bool trailing, SDL_FRect *rect);
+/* Full shaped row, including line spacing. Uses the same soft-wrap affinity
+ * as the caret. An empty line has zero width and a positive height. */
+bool ce_rich_layout_row_rect(const CeRichLayout *layout, size_t offset, bool trailing, SDL_FRect *rect);
 size_t ce_rich_layout_step(const CeRichLayout *layout, size_t offset, int direction);
 size_t ce_rich_layout_hit_test(const CeRichLayout *layout, float x, float y);
 void ce_rich_layout_selection_rects(const CeRichLayout *layout, size_t start, size_t end,

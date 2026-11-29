@@ -40,8 +40,10 @@ function commandEvent(key,modifiers={}) {
         preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}};
 }
 const markKeys=[['`',{}],['Dead',{code:'Backquote'}],['X',{shiftKey:true}],
-    ['m',{altKey:true}],['n',{altKey:true}],['µ',{altKey:true,code:'KeyM'}]];
+    ['m',{altKey:true}],['n',{altKey:true}],['µ',{altKey:true,code:'KeyM'}],
+    ['x',{altKey:true}],['≈',{altKey:true,code:'KeyX'}]];
 const panelKeys=[['D',{shiftKey:true}],['p',{}]];
+const splitKeys=[['s',{altKey:true}],['ß',{altKey:true,code:'KeyS'}]];
 for(const mode of [0,1,2]) {
     Module.editorDashboardKeys=mode;
     for(const key of ['F6','Tab']) {
@@ -54,7 +56,7 @@ Module.editorDashboardKeys=0;
 for(const focused of [canvas,input]) {
     document.activeElement=focused;
     for(const modifier of ['ctrlKey','metaKey']) {
-        for(const [key,mods] of [...markKeys,...panelKeys]) {
+        for(const [key,mods] of [...markKeys,...panelKeys,...splitKeys]) {
             const e=commandEvent(key,{[modifier]:true,...mods});
             window.dispatch('keydown',e);
             if(focused===input) input.dispatch('keydown',e);
@@ -101,6 +103,12 @@ for(const modifier of ['ctrlKey','metaKey']) {
             assert.ok(!e.prevented&&!e.stopped,'panel shortcut respects modifiers and IME');
         }
     }
+    for(const [key,mods] of splitKeys) {
+        for(const guard of [{shiftKey:true},{isComposing:true},{keyCode:229},{[modifier]:false},{altKey:false}]) {
+            const e=commandEvent(key,{[modifier]:true,...mods,...guard});window.dispatch('keydown',e);
+            assert.ok(!e.prevented&&!e.stopped,'split reference respects exact modifiers and IME');
+        }
+    }
 }
 for(const [key,mods] of markKeys) {
     for (const guard of [{ctrlKey:false},{isComposing:true},{keyCode:229}]) {
@@ -112,7 +120,7 @@ for(const [key,mods] of markKeys) {
     window.dispatch('keydown',unowned); assert.ok(!unowned.prevented&&!unowned.stopped);
 }
 input.dispatch('compositionstart');
-for(const [key,mods] of [...markKeys,...panelKeys]) {
+for(const [key,mods] of [...markKeys,...panelKeys,...splitKeys]) {
     const e=commandEvent(key,{ctrlKey:true,...mods});
     window.dispatch('keydown',e); assert.ok(!e.prevented&&!e.stopped);
 }
@@ -124,7 +132,7 @@ input.value='~~paste~~'; input.dispatch('input',{inputType:'insertFromPaste'});
 input.value='`live`'; input.dispatch('input',{inputType:'insertText'});
 assert.deepEqual(queued,[[5,'**字**'],[6,'~~paste~~'],[0,'`live`']]);
 document.activeElement=null;
-for(const [key,mods] of [...markKeys,...panelKeys]) {
+for(const [key,mods] of [...markKeys,...panelKeys,...splitKeys]) {
     const e=commandEvent(key,{metaKey:true,...mods});
     window.dispatch('keydown',e); assert.ok(!e.prevented&&!e.stopped);
 }
@@ -139,9 +147,14 @@ canvas.dispatch('pointerdown',{pointerType:'touch'});assert.equal(begins,1);
 canvas.dispatch('pointerup',{pointerType:'touch',clientX:30,clientY:30});assert.equal(input.focusCount,0,'swipe does not open keyboard');
 requested=true;canvas.dispatch('pointerup',{pointerType:'touch'});assert.equal(input.focusCount,1);
 requested=false;canvas.dispatch('pointerup',{pointerType:'mouse',clientX:30,clientY:30});assert.equal(input.focusCount,2,'mouse behavior remains');
+canvas.dispatch('pointerdown',{pointerType:'mouse'});requested=true;
+canvas.dispatch('pointerup',{pointerType:'mouse',clientX:700,clientY:30});
+assert.equal(input.focusCount,3,'a reference-panel mouse action restores the writing input');
+canvas.dispatch('pointerdown',{pointerType:'mouse'});canvas.dispatch('pointerup',{pointerType:'mouse',clientX:700,clientY:30});
+assert.equal(input.focusCount,3,'ordinary clicks outside the editor keep their own focus');
 for(const target of [2,0]) {
     Module.editorInputUpdate(target,20,20,500,400);
-    for(const [key,mods] of [...markKeys,...panelKeys]) {
+    for(const [key,mods] of [...markKeys,...panelKeys,...splitKeys]) {
         const e=commandEvent(key,{metaKey:true,...mods});
         window.dispatch('keydown',e); input.dispatch('keydown',e);
         assert.ok(!e.prevented&&!e.stopped,'mark shortcut is scoped to the document');

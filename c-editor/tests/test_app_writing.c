@@ -1,7 +1,16 @@
 #define SDL_MAIN_HANDLED 1
+#define EditBox_SetText writing_test_set_text
 #include "../src/app.c"
+#undef EditBox_SetText
 #undef main
 #include <assert.h>
+
+extern bool EditBox_SetText(EditBox *edit,const char *text);
+static const char *reject_view_text;
+bool writing_test_set_text(EditBox *edit,const char *text) {
+    if(reject_view_text && !strcmp(reject_view_text,text)) { reject_view_text=NULL; return false; }
+    return EditBox_SetText(edit,text);
+}
 
 static void reset_writing(App *a,const char *source,CeFormat format) {
     char error[512]; assert(ce_document_import(a->doc,source,format,error,sizeof error));
@@ -350,6 +359,151 @@ static void test_failed_inline_input(App *a) {
     assert(!strcmp(a->edit->text->text,"prefix **x* tail") && a->edit->cursor==11);
     assert(revision==ce_document_revision(a->doc) && !ce_document_can_undo(a->doc));
 }
+static void test_smart_typography(App *a) {
+    const struct { const char *key,*literal,*glyph; } rules[]={{"-","--","—"},{".","...","…"}};
+    assert(a->prefs.smart_typography);
+    for(size_t i=0;i<SDL_arraysize(rules);i++) {
+        reset_writing(a,"<p>字<strong>tail</strong></p>",CE_FORMAT_HTML);
+        a->edit->cursor=(int)strlen("字");
+        for(size_t j=0;j<strlen(rules[i].literal);j++) writing_input(a,rules[i].key);
+        char converted[64],literal[64];
+        snprintf(converted,sizeof converted,"字%stail",rules[i].glyph);
+        snprintf(literal,sizeof literal,"字%stail",rules[i].literal);
+        assert(!strcmp(ce_document_text(a->doc),converted) && !strcmp(a->edit->text->text,converted));
+        assert(a->edit->cursor==(int)strlen("字")+(int)strlen(rules[i].glyph));
+        assert(ce_document_style_at(a->doc,(size_t)a->edit->cursor).marks==CE_MARK_BOLD);
+        writing_input(a,"x"); action(a,ACT_UNDO);
+        assert(!strcmp(ce_document_text(a->doc),converted));
+        action(a,ACT_UNDO); assert(!strcmp(ce_document_text(a->doc),literal));
+        action(a,ACT_REDO); assert(!strcmp(ce_document_text(a->doc),converted));
+    }
+    reset_writing(a,"<p><code>x</code><strong>-</strong></p>",CE_FORMAT_HTML);
+    a->inline_markdown_enabled=false; a->edit->cursor=2; writing_input(a,"-");
+    assert(!strcmp(ce_document_text(a->doc),"x—") && ce_document_style_at(a->doc,1).marks==CE_MARK_BOLD);
+    action(a,ACT_UNDO); assert(!strcmp(ce_document_text(a->doc),"x--") && ce_document_style_at(a->doc,2).marks==CE_MARK_BOLD);
+    a->inline_markdown_enabled=true;
+
+    reset_writing(a,"…",CE_FORMAT_TEXT); EditBox_SelectAll(a->edit); writing_input(a,"...");
+    assert(!strcmp(ce_document_text(a->doc),"…") && a->edit->cursor==3 && a->edit->highlight1<0);
+    action(a,ACT_UNDO); assert(!strcmp(ce_document_text(a->doc),"..."));
+
+    reset_writing(a,"prior paragraph\n",CE_FORMAT_TEXT);
+    a->edit->cursor=(int)ce_document_length(a->doc);
+    for(int i=0;i<3;i++) writing_input(a,"-");
+    assert(!strcmp(ce_document_text(a->doc),"prior paragraph\n---"));
+    writing_key(a,SDLK_RETURN,0); expect_block(a,strlen("prior paragraph\n"),CE_BLOCK_RULE,0);
+    action(a,ACT_UNDO); assert(!strcmp(ce_document_text(a->doc),"prior paragraph\n---"));
+}
+static void test_smart_typography_exclusions(App *a) {
+    reset_writing(a,"x-",CE_FORMAT_TEXT); a->edit->cursor=2;
+    PlatformWebClipboardData paste={.plain="-"};
+    assert(browser_clipboard_paste(&paste,a) && !strcmp(ce_document_text(a->doc),"x--"));
+    paste.plain="..."; assert(browser_clipboard_paste(&paste,a) && !strcmp(ce_document_text(a->doc),"x--..."));
+
+    reset_writing(a,"x..",CE_FORMAT_TEXT); a->edit->cursor=3;
+    SDL_Event ime={0}; ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text="."; ime.edit.length=1;
+    assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && a->edit->composition_snapshot);
+    assert(!strcmp(ce_document_text(a->doc),"x..") && !ce_document_can_undo(a->doc));
+    writing_input(a,"."); assert(!strcmp(ce_document_text(a->doc),"x..."));
+
+    for(int fresh_key=0;fresh_key<=1;fresh_key++) {
+        reset_writing(a,"x-",CE_FORMAT_TEXT); a->edit->cursor=2;
+        ime.edit.text="候"; ime.edit.length=1;
+        assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && a->edit->composition_snapshot);
+        ime.edit.text=""; ime.edit.length=0;
+        assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && !a->edit->composition_snapshot);
+        if(fresh_key) writing_key(a,SDLK_MINUS,0);
+        writing_input(a,"-"); assert(!strcmp(ce_document_text(a->doc),fresh_key?"x—":"x--"));
+    }
+
+    const char *code[]={"<pre><code>x</code></pre>","<p><code>x</code></p>"};
+    for(size_t i=0;i<SDL_arraysize(code);i++) {
+        reset_writing(a,code[i],CE_FORMAT_HTML); a->edit->cursor=1;
+        writing_input(a,"-"); writing_input(a,"-");
+        writing_input(a,"."); writing_input(a,"."); writing_input(a,".");
+        assert(!strcmp(ce_document_text(a->doc),"x--..."));
+    }
+    /* Both an already-marked prefix and a just-enabled typing mark protect the run. */
+    reset_writing(a,"<p><code>x.</code>.</p>",CE_FORMAT_HTML);
+    a->edit->cursor=3; writing_input(a,"."); assert(!strcmp(ce_document_text(a->doc),"x..."));
+    reset_writing(a,"x-",CE_FORMAT_TEXT); a->edit->cursor=2; action(a,ACT_CODE);
+    writing_input(a,"-"); assert(!strcmp(ce_document_text(a->doc),"x--") && ce_document_style_at(a->doc,2).marks==CE_MARK_CODE);
+
+    reset_writing(a,"x",CE_FORMAT_TEXT); a->edit->cursor=1; a->prefs.smart_typography=false;
+    writing_input(a,"-"); writing_input(a,"-"); writing_input(a,"."); writing_input(a,"."); writing_input(a,".");
+    assert(!strcmp(ce_document_text(a->doc),"x--..."));
+    a->prefs.smart_typography=true;
+}
+static void test_failed_smart_input(App *a) {
+    reset_writing(a,"x- tail",CE_FORMAT_TEXT); a->edit->cursor=2;
+    uint64_t revision=ce_document_revision(a->doc);
+    char *before=ce_document_export_json(a->doc); assert(before);
+    reject_view_text="x— tail"; writing_input(a,"-");
+    assert(!reject_view_text && ce_document_revision(a->doc)==revision && !ce_document_can_undo(a->doc));
+    expect_snapshot(a,before); free(before);
+    assert(!strcmp(a->edit->text->text,"x- tail") && a->edit->cursor==2 && !ce_document_is_modified(a->doc));
+}
+static void expect_focus_pixels(App *a,CeFocusScope scope,const size_t *offsets,const bool *dimmed,size_t count) {
+    CeWritingPrefs prefs=a->prefs; prefs.focus_scope=scope;
+    writing_apply_prefs(a,prefs,a->writing_fonts);
+    assert(SDL_SetRenderLogicalPresentation(a->renderer,0,0,SDL_LOGICAL_PRESENTATION_DISABLED));
+    assert(SDL_SetRenderViewport(a->renderer,NULL));
+    SDL_SetRenderDrawColor(a->renderer,0,0,0,255); assert(SDL_RenderClear(a->renderer));
+    EditBox_Draw(a->edit);
+    SDL_Surface *pixels=SDL_RenderReadPixels(a->renderer,NULL); assert(pixels);
+    for(size_t i=0;i<count;i++) {
+        SDL_FRect glyph;
+        if(a->rich_valid) assert(ce_rich_layout_caret(a->rich,offsets[i],&glyph));
+        else {
+            TTF_SubString sub; assert(TTF_GetTextSubString(a->edit->text,(int)offsets[i],&sub));
+            SDL_RectToFRect(&sub.rect,&glyph);
+        }
+        Uint8 r,g,b,alpha;
+        int x=(int)(a->edit->rect.x+glyph.x+1),y=(int)(a->edit->rect.y+glyph.y+glyph.h/2);
+        assert(SDL_ReadSurfacePixel(pixels,x,y,&r,&g,&b,&alpha));
+        if((r>120)!=dimmed[i]) fprintf(stderr,"focus %d, byte %zu, pixel %d,%d: %u\n",(int)scope,offsets[i],x,y,(unsigned)r);
+        assert((r>120)==dimmed[i]);
+    }
+    SDL_DestroySurface(pixels);
+}
+static void test_focus_rendering(App *a) {
+    SDL_Texture *target=SDL_CreateTexture(a->renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_TARGET,400,320);
+    assert(target && SDL_SetRenderTarget(a->renderer,target));
+    const char *pages[]={"Above\nOld. Live words？！）」 Tail.\nBelow","Above\nOld. مرحبا？！）」 Tail.\nBelow"};
+    for(size_t i=0;i<SDL_arraysize(pages);i++) {
+        const char *page=pages[i];
+        reset_writing(a,page,CE_FORMAT_TEXT); EditBox_SetFocus(a->edit,false);
+        assert(TTF_SetTextColor(a->edit->text,0,0,0,255));
+        const char *tokens[]={"Above","Old.",i?"مرحبا":"Live","」","Tail.","Below"};
+        size_t offsets[SDL_arraysize(tokens)];
+        for(size_t j=0;j<SDL_arraysize(tokens);j++) offsets[j]=(size_t)(strstr(page,tokens[j])-page);
+        a->edit->cursor=(int)offsets[2];
+        const bool off[]={false,false,false,false,false,false},paragraph[]={true,false,false,false,false,true};
+        const bool sentence[]={true,true,false,false,true,true};
+        for(int width=320;width>=120;width-=200) {
+            a->edit->rect=a->editor_area=(SDL_FRect){4,4,(float)width,300};
+            assert(TTF_SetTextWrapWidth(a->edit->text,width));
+            expect_focus_pixels(a,CE_FOCUS_SCOPE_OFF,offsets,off,SDL_arraysize(offsets));
+            assert(a->rich_valid==(i==0));
+            expect_focus_pixels(a,CE_FOCUS_SCOPE_PARAGRAPH,offsets,paragraph,SDL_arraysize(offsets));
+            expect_focus_pixels(a,CE_FOCUS_SCOPE_SENTENCE,offsets,sentence,SDL_arraysize(offsets));
+        }
+    }
+    reset_writing(a,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",CE_FORMAT_TEXT);
+    EditBox_SetFocus(a->edit,false);
+    a->edit->rect=a->editor_area=(SDL_FRect){4,4,90,300};
+    assert(rich_prepare(a,a->edit)); SDL_FRect first; assert(ce_rich_layout_row_rect(a->rich,0,false,&first));
+    size_t wrap=ce_rich_layout_hit_test(a->rich,1000,first.y+first.h/2);
+    size_t positions[]={wrap-1,wrap,ce_document_length(a->doc)-1};
+    const bool leading[]={true,false,true},trailing[]={false,true,true};
+    a->edit->cursor=(int)wrap; a->edit->cursor_trailing=false;
+    expect_focus_pixels(a,CE_FOCUS_SCOPE_LINE,positions,leading,SDL_arraysize(positions));
+    a->edit->cursor_trailing=true;
+    expect_focus_pixels(a,CE_FOCUS_SCOPE_LINE,positions,trailing,SDL_arraysize(positions));
+    assert(SDL_SetRenderTarget(a->renderer,NULL)); SDL_DestroyTexture(target);
+    CeWritingPrefs prefs=a->prefs; prefs.focus_scope=CE_FOCUS_SCOPE_OFF;
+    writing_apply_prefs(a,prefs,a->writing_fonts); layout(a);
+}
 static void test_longform_input(App *a) {
     const char *markers[]={"-","*","+",">","23.","4)","0."};
     for(size_t i=0;i<SDL_arraysize(markers);i++) {
@@ -386,6 +540,89 @@ static void test_longform_input(App *a) {
     assert(a->edit->cursor==4); action(a,ACT_UNDO); expect_snapshot(a,before); free(before);
     reset_writing(a,"",CE_FORMAT_TEXT); writing_input(a,"- pasted"); expect_block(a,0,CE_BLOCK_PARAGRAPH,0);
 }
+static void test_tables(App *a) {
+    reset_writing(a,"beforeafter",CE_FORMAT_TEXT);
+    a->edit->cursor=6;
+    const char *with_table="before\n\xef\xbf\xbc\nafter";
+    reject_view_text=with_table;
+    action(a,ACT_TABLE);
+    assert(!reject_view_text && !ce_document_can_undo(a->doc) && !strcmp(ce_document_text(a->doc),"beforeafter"));
+    action(a,ACT_TABLE);
+    assert(!strcmp(ce_document_text(a->doc),with_table) && a->edit->cursor==7);
+    expect_block(a,7,CE_BLOCK_TABLE,0);
+    char *starter=ce_document_export_json(a->doc); assert(starter);
+    action(a,ACT_TABLE);
+    assert(a->prompt_mode==PROMPT_TABLE && strstr(a->prompt->text->text,"| --- | --- |"));
+    assert(EditBox_SetText(a->prompt,"invalid"));
+    writing_key(a,SDLK_RETURN,SDL_KMOD_CTRL);
+    assert(a->prompt_mode==PROMPT_TABLE); expect_snapshot(a,starter);
+    assert(EditBox_SetText(a->prompt,"| A | B | C |\n| :--- | :---: | ---: |\n| 1 | **two** | 3 |\n| x | y | z |"));
+    writing_key(a,SDLK_RETURN,SDL_KMOD_CTRL);
+    assert(a->prompt_mode==PROMPT_NONE && !strcmp(ce_document_text(a->doc),with_table));
+    char *updated=ce_document_table_source(a->doc,1);
+    assert(updated && strstr(updated,"**two**") && strstr(updated,"| x | y | z |"));
+    action(a,ACT_TABLE); assert(!strcmp(a->prompt->text->text,updated));
+    writing_key(a,SDLK_ESCAPE,0);
+    action(a,ACT_UNDO); expect_snapshot(a,starter);
+    action(a,ACT_UNDO);
+    assert(!strcmp(ce_document_text(a->doc),"beforeafter") && !ce_document_can_undo(a->doc));
+    free(starter); free(updated);
+    reset_writing(a,"<table data-source=\"archive\"><tr><th>X</th><th>Y</th></tr>"
+                    "<tr><td data-keep=\"1\"><span data-notelab-comment=\"1\">secret</span></td>"
+                    "<td>old</td></tr></table>",CE_FORMAT_HTML);
+    action(a,ACT_TABLE);
+    assert(a->prompt_mode==PROMPT_TABLE && strstr(a->prompt->text->text,"secret"));
+    char *changed=copy_string(a->prompt->text->text); assert(changed);
+    char *word=strstr(changed,"old"); assert(word); memcpy(word,"new",3);
+    assert(EditBox_SetText(a->prompt,changed)); free(changed);
+    writing_key(a,SDLK_RETURN,SDL_KMOD_GUI);
+    char *html=ce_document_export_html(a->doc);
+    assert(html && strstr(html,"data-source=\"archive\"") && strstr(html,"data-keep=\"1\"") &&
+           strstr(html,"data-notelab-comment=\"1\">secret") && strstr(html,">new<"));
+    free(html);
+}
+static void test_tasks(App *a) {
+    CeBlockInfo block;
+    /* Direct [ ] / [x] / [X] + space conversion and 1-step Undo back to literal text. */
+    const char *boxes[]={"[ ]","[x]","[X]"};
+    for(size_t i=0;i<SDL_arraysize(boxes);i++) {
+        reset_writing(a,boxes[i],CE_FORMAT_TEXT); a->edit->cursor=3;
+        char *before=ce_document_export_json(a->doc); assert(before);
+        writing_input(a," ");
+        assert(ce_document_block_at(a->doc,0,&block) && block.kind==CE_BLOCK_TASK && block.checked==(i>0));
+        assert(!*ce_document_text(a->doc));
+        action(a,ACT_UNDO); expect_snapshot(a,before); free(before);
+    }
+    /* Typing "- [ ] " char-by-char converts via typed_dash and Undos back to "- [ ]". */
+    reset_writing(a,"",CE_FORMAT_TEXT);
+    writing_input(a,"-"); writing_input(a," ");
+    expect_block(a,0,CE_BLOCK_BULLET,0);
+    writing_input(a,"["); writing_input(a," "); writing_input(a,"]"); writing_input(a," ");
+    assert(ce_document_block_at(a->doc,0,&block) && block.kind==CE_BLOCK_TASK && !block.checked);
+    assert(!*ce_document_text(a->doc));
+    action(a,ACT_UNDO);
+    expect_block(a,0,CE_BLOCK_PARAGRAPH,0);
+    assert(!strcmp(ce_document_text(a->doc),"- [ ]"));
+    /* Enter continues an unchecked task; second Enter exits to paragraph. */
+    reset_writing(a,"",CE_FORMAT_TEXT);
+    writing_input(a,"["); writing_input(a,"x"); writing_input(a,"]"); writing_input(a," ");
+    writing_input(a,"Done"); writing_key(a,SDLK_RETURN,0);
+    assert(ce_document_block_at(a->doc,5,&block) && block.kind==CE_BLOCK_TASK && !block.checked);
+    writing_key(a,SDLK_RETURN,0);
+    expect_block(a,5,CE_BLOCK_PARAGRAPH,0);
+    /* Ctrl/Cmd+Alt+X toggles paragraph -> task -> checked -> unchecked and respects IME guard. */
+    reset_writing(a,"Item",CE_FORMAT_TEXT); a->edit->cursor=2;
+    writing_key(a,SDLK_X,SDL_KMOD_CTRL|SDL_KMOD_ALT);
+    assert(ce_document_block_at(a->doc,0,&block) && block.kind==CE_BLOCK_TASK && !block.checked);
+    writing_key(a,SDLK_X,SDL_KMOD_GUI|SDL_KMOD_ALT);
+    assert(ce_document_block_at(a->doc,0,&block) && block.kind==CE_BLOCK_TASK && block.checked);
+    writing_key(a,SDLK_X,SDL_KMOD_CTRL|SDL_KMOD_ALT);
+    assert(ce_document_block_at(a->doc,0,&block) && block.kind==CE_BLOCK_TASK && !block.checked);
+    a->edit->composition_length=1;
+    writing_key(a,SDLK_X,SDL_KMOD_CTRL|SDL_KMOD_ALT);
+    assert(ce_document_block_at(a->doc,0,&block) && block.kind==CE_BLOCK_TASK && !block.checked);
+    a->edit->composition_length=0;
+}
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
     char *args[]={"writing-test","--notes",argv[1],"--font",argv[2]};
@@ -396,6 +633,9 @@ int main(int argc,char **argv) {
     test_failed_alignment_preserves_document(a);
     test_writing_mark_keys(a); test_footnote_prompt(a); test_inline_markdown(a);
     test_inline_exclusions(a); test_failed_inline_input(a);
+    test_smart_typography(a); test_smart_typography_exclusions(a); test_failed_smart_input(a);
+    test_focus_rendering(a);
     test_failed_heading_preserves_document(a); test_longform_input(a);
+    test_tables(a); test_tasks(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); puts("application writing commands passed"); return 0;
 }

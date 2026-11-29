@@ -12,6 +12,29 @@ static void check(const char *text, size_t length, size_t characters, size_t wor
     assert(result.reading_minutes == minutes);
 }
 
+static void test_sentence_ranges(void) {
+    const char *parts[]={"🙂One.", " Two!", " Three?", "四。", "五！", "六？", "七……」",
+                         " Eight;", "九；", " 「十！？”》\")", " unfinished 字"};
+    char block[256]="";
+    for(size_t i=0;i<sizeof parts/sizeof *parts;i++) strcat(block,parts[i]);
+    size_t length=strlen(block),offset=0,start,end;
+    for(size_t i=0;i<sizeof parts/sizeof *parts;i++) {
+        size_t next=offset+strlen(parts[i]);
+        for(size_t caret=offset;caret<next;caret++) {
+            assert(ce_writing_sentence_range(block,length,caret,&start,&end));
+            assert(start==offset && end==next);
+        }
+        offset=next;
+    }
+    assert(ce_writing_sentence_range(block,length,length,&start,&end));
+    assert(start==length-strlen(parts[10]) && end==length);
+    const char *bounded="末句。  next block";
+    length=strlen("末句。  ");
+    assert(ce_writing_sentence_range(bounded,length,length,&start,&end) && start==0 && end==length);
+    assert(ce_writing_sentence_range("",0,0,&start,&end) && start==0 && end==0);
+    assert(!ce_writing_sentence_range(block,1,2,&start,&end));
+}
+
 static void test_goals(void) {
     CeWritingStats stats={.characters=75,.words=12,.reading_minutes=1};
     CeGoalProgress p=ce_writing_goal_progress(&stats,0,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,0,0);
@@ -48,6 +71,7 @@ static void test_goals(void) {
 }
 
 int main(void) {
+    test_sentence_ranges();
     test_goals();
     check(NULL, 100, 0, 0, 0, 0);
     check("", 0, 0, 0, 0, 0);

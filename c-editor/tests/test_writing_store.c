@@ -1,5 +1,6 @@
 #include "writing_store.h"
-#include "cJSON.h"
+#include "../src/writing_internal.h"
+#include "fault_alloc.h"
 #include "csl_json.h"
 #include <assert.h>
 #include <limits.h>
@@ -21,19 +22,18 @@ static void unchanged(CeWritingStore *s,const char *name,const char *expected) {
 static void put(CeWritingStore *s,const char *name,const char *json) {
     assert(note_store_write_atomic(&s->catalog_store,name,json,strlen(json))==NOTE_OK);
 }
-static size_t allocation_calls,allocation_fail;
-static void *test_allocate(size_t size) { ++allocation_calls; return allocation_fail && allocation_calls>=allocation_fail?NULL:malloc(size); }
 static void test_restore_failures(CeWritingStore *store,NoteStore *notes,const char *id,const char *root) {
     assert(ce_writing_trash_restore(store,notes,id,"fault-restore.json"));
     assert(note_store_delete(notes,"fault-restore.json")==NOTE_OK);
-    cJSON_Hooks hooks={test_allocate,free}; allocation_calls=allocation_fail=0; cJSON_InitHooks(&hooks);
+    fault_begin(0);
     assert(ce_writing_trash_restore(store,notes,id,"fault-restore.json"));
-    size_t calls=allocation_calls; cJSON_InitHooks(NULL); assert(calls>20);
+    size_t calls=fault_end(); assert(calls>20);
     assert(note_store_delete(notes,"fault-restore.json")==NOTE_OK);
+    size_t live=fault_live,bytes=fault_bytes;
     for(size_t point=1;point<=calls;point++) {
-        allocation_calls=0; allocation_fail=point; cJSON_InitHooks(&hooks);
+        fault_begin(point);
         bool restored=ce_writing_trash_restore(store,notes,id,"fault-restore.json");
-        cJSON_InitHooks(NULL); allocation_fail=0;
+        fault_end(); assert(fault_live==live && fault_bytes==bytes);
         assert(!restored); char *data=NULL; size_t size=0;
         assert(note_store_read(notes,"fault-restore.json",&data,&size)==NOTE_NOT_FOUND);
     }
@@ -84,7 +84,8 @@ static void test_catalog_validation(CeWritingStore *store,const char *root) {
     const char *fields[]={"\"folder\":3","\"tags\":null","\"pinned\":1","\"goal\":1.5","\"status\":\"draft\"",
         "\"synopsis\":false","\"synopsis\":\"tab\\there\"","\"synopsis\":\"\\u007f\"","\"synopsis\":\"a\\u0000b\"",
         "\"material\":1","\"goalUnit\":3","\"goalMode\":-1","\"goalMode\":1.2","\"goalDeadline\":-1",
-        "\"goalDeadline\":9007199254740992"};
+        "\"goalDeadline\":9007199254740992","\"order\":-1000001","\"order\":1000001","\"order\":-1.5","\"order\":\"1\"",
+        "\"folder\":\"A/../B\""};
     for(size_t i=0;i<sizeof fields/sizeof *fields;i++) {
         char bad[256]; snprintf(bad,sizeof bad,"{\"version\":1,\"articles\":{\"bad.json\":{%s}},\"folders\":[]}",fields[i]);
         assert(note_store_save(&store->catalog_store,"catalog.json",bad,strlen(bad))==NOTE_OK); ce_writing_store_close(store);
@@ -99,18 +100,20 @@ static void test_catalog_validation(CeWritingStore *store,const char *root) {
 }
 static void test_invalid_article(CeWritingStore *s,const CeArticleInfo *good) {
     char *original=contents(s,"catalog.json");
-    for(int i=0;i<9;i++) {
+    for(int i=0;i<11;i++) {
         CeArticleInfo bad=*good;
         switch(i) {
         case 0: bad.goal_unit=3; break;
         case 1: bad.goal_mode=UINT_MAX; break;
         case 2: bad.goal_deadline=-1; break;
         case 3: bad.goal_deadline=INT64_C(9007199254740992); break;
-        case 4: strcpy(bad.synopsis,"a\rb"); break;
-        case 5: strcpy(bad.synopsis,"a\tb"); break;
-        case 6: strcpy(bad.synopsis,"\x7f"); break;
-        case 7: strcpy(bad.synopsis,"\xc0\xaf"); break;
-        default: memset(bad.synopsis,'x',sizeof bad.synopsis); break;
+        case 4: memcpy(bad.synopsis,"a\rb",sizeof "a\rb"); break;
+        case 5: memcpy(bad.synopsis,"a\tb",sizeof "a\tb"); break;
+        case 6: memcpy(bad.synopsis,"\x7f",sizeof "\x7f"); break;
+        case 7: memcpy(bad.synopsis,"\xc0\xaf",sizeof "\xc0\xaf"); break;
+        case 8: memset(bad.synopsis,'x',sizeof bad.synopsis); break;
+        case 9: bad.order=-1000001; break;
+        default: bad.order=1000001; break;
         }
         assert(!ce_writing_article_set(s,"文章.json",&bad));
     }
@@ -123,19 +126,29 @@ static void test_invalid_article(CeWritingStore *s,const CeArticleInfo *good) {
 static void test_preferences(CeWritingStore *s) {
     CeWritingPrefs p={0},read={0};
     assert(ce_writing_prefs_get(s,&p));
-    assert(p.font_size==18 && p.line_height_pct==155 && p.column_width==720 && p.theme==CE_PAPER_THEME_WARM && p.inline_markdown);
+    assert(p.font_size==18 && p.line_height_pct==155 && p.column_width==720 && p.theme==CE_PAPER_THEME_WARM && p.inline_markdown && !p.export_style);
+    assert(p.focus_scope==CE_FOCUS_SCOPE_OFF && p.smart_typography && !*p.custom_style);
     char *missing=NULL; size_t size=0;
     assert(note_store_read(&s->catalog_store,"preferences.json",&missing,&size)==NOTE_NOT_FOUND);
     put(s,"preferences.json","{\"version\":1,\"future\":{\"n\":4503599627370501},\"FontSize\":\"private\"}");
+    assert(ce_writing_prefs_get(s,&read) && !read.export_style && !*read.custom_style && read.focus_scope==CE_FOCUS_SCOPE_OFF && read.smart_typography);
     p=(CeWritingPrefs){14,130,560,CE_PAPER_THEME_WARM,false};
     assert(ce_writing_prefs_set(s,&p) && ce_writing_prefs_get(s,&read));
     assert(read.font_size==14 && read.line_height_pct==130 && read.column_width==560 && read.theme==0 && !read.inline_markdown);
-    p=(CeWritingPrefs){26,200,920,CE_PAPER_THEME_MIDNIGHT,true};
+    p=(CeWritingPrefs){26,200,920,CE_PAPER_THEME_MIDNIGHT,true,3};
+    memcpy(p.custom_style,"校样.一",sizeof "校样.一");
     assert(ce_writing_prefs_set(s,&p) && ce_writing_prefs_get(s,&read));
-    assert(read.font_size==26 && read.line_height_pct==200 && read.column_width==920 && read.theme==3 && read.inline_markdown);
+    assert(read.font_size==26 && read.line_height_pct==200 && read.column_width==920 && read.theme==3 && read.inline_markdown && read.export_style==3);
+    for(int i=0;i<=3;i++) {
+        p.focus_scope=(CeFocusScope)i; p.smart_typography=(i%2)==0;
+        assert(ce_writing_prefs_set(s,&p) && ce_writing_prefs_get(s,&read));
+        assert(read.focus_scope==p.focus_scope && read.smart_typography==p.smart_typography && !strcmp(read.custom_style,p.custom_style));
+    }
     char *original=contents(s,"preferences.json");
     assert(strstr(original,"\"future\":{\"n\":4503599627370501}") && strstr(original,"\"FontSize\":\"private\""));
-    for(int i=0;i<7;i++) {
+    assert(strstr(original,"\"exportStyle\":3") && strstr(original,"\"focusScope\":3") && strstr(original,"\"smartTypography\":false"));
+    assert(strstr(original,"\"customStyle\":\"校样.一\""));
+    for(int i=0;i<13;i++) {
         CeWritingPrefs bad=p;
         switch(i) {
         case 0: bad.font_size=13; break;
@@ -144,19 +157,38 @@ static void test_preferences(CeWritingStore *s) {
         case 3: bad.line_height_pct=201; break;
         case 4: bad.column_width=559; break;
         case 5: bad.column_width=921; break;
-        default: bad.theme=4; break;
+        case 6: bad.theme=4; break;
+        case 7: bad.export_style=4; break;
+        case 8: bad.focus_scope=(CeFocusScope)-1; break;
+        case 9: bad.focus_scope=(CeFocusScope)4; break;
+        case 10: memcpy(bad.custom_style,"../x",sizeof "../x"); break;
+        case 11: memcpy(bad.custom_style,"x\\y",sizeof "x\\y"); break;
+        default: memset(bad.custom_style,'x',sizeof bad.custom_style); break;
         }
         assert(!ce_writing_prefs_set(s,&bad));
     }
     unchanged(s,"preferences.json",original);
     const char *invalid[]={"{broken","{\"theme\":1,\"theme\":1}","{\"inlineMarkdown\":1}","{\"fontSize\":18.5}",
-        "{\"columnWidth\":559}","{\"theme\":4}","{\"version\":2}"};
+        "{\"columnWidth\":559}","{\"theme\":4}","{\"exportStyle\":-1}","{\"exportStyle\":4}","{\"exportStyle\":1.5}","{\"version\":2}",
+        "{\"focusScope\":-1}","{\"focusScope\":4}","{\"focusScope\":1.5}","{\"focusScope\":\"1\"}",
+        "{\"smartTypography\":1}","{\"smartTypography\":null}","{\"customStyle\":false}","{\"customStyle\":null}",
+        "{\"customStyle\":\"../x\"}","{\"customStyle\":\"a\\\\b\"}","{\"customStyle\":\"CON\"}"};
     for(size_t i=0;i<sizeof invalid/sizeof *invalid;i++) {
         put(s,"preferences.json",invalid[i]);
         assert(!ce_writing_prefs_get(s,&read) && read.font_size==26 && read.inline_markdown);
+        assert(read.focus_scope==CE_FOCUS_SCOPE_LINE && !read.smart_typography && !strcmp(read.custom_style,p.custom_style));
         assert(!ce_writing_prefs_set(s,&p));
         unchanged(s,"preferences.json",invalid[i]);
     }
+    put(s,"preferences.json","{\"focusScope\":2}");
+    assert(ce_writing_prefs_get(s,&read) && read.focus_scope==CE_FOCUS_SCOPE_SENTENCE && read.smart_typography);
+    put(s,"preferences.json","{\"smartTypography\":false}");
+    assert(ce_writing_prefs_get(s,&read) && read.focus_scope==CE_FOCUS_SCOPE_OFF && !read.smart_typography);
+    memset(p.custom_style,'s',sizeof p.custom_style-1); p.custom_style[sizeof p.custom_style-1]=0;
+    assert(ce_writing_prefs_set(s,&p) && ce_writing_prefs_get(s,&read) && !strcmp(read.custom_style,p.custom_style));
+    char too_long[160]; snprintf(too_long,sizeof too_long,"{\"customStyle\":\"%sx\"}",p.custom_style);
+    put(s,"preferences.json",too_long);
+    assert(!ce_writing_prefs_get(s,&read) && !strcmp(read.custom_style,p.custom_style));
     put(s,"preferences.json",original); free(original);
 }
 
@@ -232,7 +264,7 @@ static void test_sidecar_limit(CeWritingStore *s,bool history) {
 }
 static bool update_metadata(CeWritingStore *s,unsigned kind) {
     if(kind==0) {
-        CeArticleInfo info={0}; strcpy(info.synopsis,"修订\nsynopsis"); info.goal_unit=1;
+        CeArticleInfo info={.synopsis="修订\nsynopsis",.goal_unit=1};
         return ce_writing_article_set(s,"faults.json",&info);
     }
     if(kind==1) return ce_writing_session_record(s,0,3,1);
@@ -241,25 +273,236 @@ static bool update_metadata(CeWritingStore *s,unsigned kind) {
 }
 static void test_metadata_allocations(CeWritingStore *s) {
     const char *names[]={"catalog.json","sessions.json","preferences.json"};
-    cJSON_Hooks hooks={test_allocate,free};
     for(unsigned kind=0;kind<3;kind++) {
         /* Count the update path with an existing entry, then fail each
          * allocation in turn, including final serialization/validation. */
         assert(update_metadata(s,kind));
-        allocation_calls=allocation_fail=0; cJSON_InitHooks(&hooks);
+        fault_begin(0);
         assert(update_metadata(s,kind));
-        size_t calls=allocation_calls; cJSON_InitHooks(NULL); assert(calls>10);
+        size_t calls=fault_end(); assert(calls>10);
         char *original=contents(s,names[kind]);
+        size_t live=fault_live,bytes=fault_bytes;
         for(size_t point=1;point<=calls;point++) {
-            allocation_calls=0; allocation_fail=point; cJSON_InitHooks(&hooks);
+            fault_begin(point);
             bool ok=update_metadata(s,kind);
-            cJSON_InitHooks(NULL); allocation_fail=0; assert(!ok);
+            fault_end(); assert(!ok && fault_live==live && fault_bytes==bytes);
             unchanged(s,names[kind],original);
         }
         free(original);
     }
 }
+static void test_tag_and_filter_matching(void) {
+    const char *tags=" #Draft ，中文、 C Language ;Résumé； #灯塔, , # ";
+    assert(ce_writing_tags_match(tags,"#中文;DRAFT，c language、灯塔；Résumé","未用"));
+    assert(ce_writing_tags_match(tags,"draft,draft","C,稿"));
+    assert(!ce_writing_tags_match(tags,"中文,缺失",""));
+    assert(!ce_writing_tags_match(tags,"","其他；#c LANGUAGE"));
+    assert(!ce_writing_tags_match(tags,"Draft","draft"));
+    assert(!ce_writing_tags_match(tags,"lang","") && !ce_writing_tags_match(tags,"RÉSUMÉ",""));
+    assert(ce_writing_tags_match(NULL," ;#，",NULL) && !ce_writing_tags_match("", "x",""));
+    assert(ce_writing_folder_matches("A/B/C","A/B") && ce_writing_folder_matches("A/B","A/B"));
+    assert(ce_writing_folder_matches("A/B","") && ce_writing_folder_matches("",""));
+    assert(!ce_writing_folder_matches("A/Beta","A/B") && !ce_writing_folder_matches("A","A/B") && !ce_writing_folder_matches("","A"));
+
+    CeArticleInfo info={.folder="书稿/第一部",.tags="Research，Résumé、#中文",.synopsis="The Lighthouse 灯塔",.status=1};
+    CeSmartFilter f={.folder="书稿",.include_tags="research;中文",.exclude_tags="spoiler",.status=2,.material_mode=CE_MATERIAL_EXCLUDE};
+    const char *keywords[]={"","CHAPTER","第一","SEAR","LIGHT","灯塔"};
+    for(size_t i=0;i<sizeof keywords/sizeof *keywords;i++) {
+        assert(strlen(keywords[i])<sizeof f.keyword); memcpy(f.keyword,keywords[i],strlen(keywords[i])+1); assert(ce_writing_filter_matches(&f,"first-chapter.md",&info));
+    }
+    memcpy(f.keyword,"RÉSUMÉ",sizeof "RÉSUMÉ"); assert(!ce_writing_filter_matches(&f,"first-chapter.md",&info)); *f.keyword=0;
+    f.material_mode=CE_MATERIAL_ONLY; assert(!ce_writing_filter_matches(&f,"a.md",&info));
+    info.material=true; assert(ce_writing_filter_matches(&f,"a.md",&info));
+    f.material_mode=CE_MATERIAL_EXCLUDE; assert(!ce_writing_filter_matches(&f,"a.md",&info));
+    f.material_mode=CE_MATERIAL_ANY; f.status=3; assert(!ce_writing_filter_matches(&f,"a.md",&info));
+    info.status=2; assert(ce_writing_filter_matches(&f,"a.md",&info));
+    f.status=1; assert(!ce_writing_filter_matches(&f,"a.md",&info)); info.status=0; assert(ce_writing_filter_matches(&f,"a.md",&info));
+    f.status=0; memcpy(f.folder,"书",sizeof "书"); assert(!ce_writing_filter_matches(&f,"a.md",&info));
+    *f.folder=0; memcpy(f.exclude_tags,"#中文",sizeof "#中文"); assert(!ce_writing_filter_matches(&f,"a.md",&info));
+    *f.exclude_tags=0; memcpy(f.include_tags,"research,absent",sizeof "research,absent"); assert(!ce_writing_filter_matches(&f,"a.md",&info));
+}
+static void test_groups_and_order(CeWritingStore *s,const char *root) {
+    CeArticleInfo sheet={0};
+    assert(ce_writing_article_get(s,"b.md",&sheet) && !sheet.order && sheet.pinned);
+    assert(ce_writing_folder_add(s,"A/B!/leaf") && ce_writing_folder_add(s,"A/B/C"));
+    memcpy(sheet.folder,"书稿/第一部/第一章",sizeof "书稿/第一部/第一章"); sheet.order=1000000;
+    assert(ce_writing_article_set(s,"b.md",&sheet) && ce_writing_folder_add(s,sheet.folder));
+    const char *ordered[]={"A","A/B","A/B/C","A/B!","A/B!/leaf","A B","A!","Z","书稿","书稿/第一部","书稿/第一部/第一章"};
+    assert(ce_writing_folder_count(s)==sizeof ordered/sizeof *ordered);
+    for(size_t i=0;i<sizeof ordered/sizeof *ordered;i++) assert(!strcmp(ordered[i],ce_writing_folder_at(s,i)));
+    assert(ce_writing_folder_add(s,"1/2/3/4/5/6/7/8"));
+    char limit[257]; memset(limit,'x',255); limit[255]=0; assert(ce_writing_folder_add(s,limit));
+    limit[255]='x'; limit[256]=0;
+    char *original=contents(s,"catalog.json");
+    size_t groups=ce_writing_folder_count(s);
+    const char *bad[]={"A/../B",".","..","./A","A/.","A/..","A\\B","/A","A/","A//B","1/2/3/4/5/6/7/8/9","A/\nB","A\177",limit};
+    for(size_t i=0;i<sizeof bad/sizeof *bad;i++) {
+        assert(!ce_writing_folder_add(s,bad[i]));
+        if(strlen(bad[i])<sizeof sheet.folder) {
+            assert(strlen(bad[i])<sizeof sheet.folder); memcpy(sheet.folder,bad[i],strlen(bad[i])+1); assert(!ce_writing_article_set(s,"b.md",&sheet));
+        }
+    }
+    assert(!ce_writing_folder_add(s,"") && ce_writing_folder_count(s)==groups);
+    unchanged(s,"catalog.json",original); free(original);
+    assert(ce_writing_article_get(s,"b.md",&sheet) && !strcmp(sheet.folder,"书稿/第一部/第一章") && sheet.order==1000000);
+
+    CeGroupGoal goal={1,1,2,INT64_C(9007199254740991)},read={0};
+    assert(ce_writing_group_goal_get(s,"A",&read) && read.goal==2 && !read.goal_unit);
+    assert(!ce_writing_group_goal_get(s,"A/B",&read) && read.goal==2);
+    assert(ce_writing_group_goal_set(s,"A",&goal) && ce_writing_group_goal_set(s,"新稿/序章",&goal));
+    ce_writing_store_close(s); assert(ce_writing_store_open(s,root));
+    assert(ce_writing_group_goal_get(s,"新稿/序章",&read) && read.goal==1 && read.goal_unit==1 && read.goal_mode==2 && read.goal_deadline==goal.goal_deadline);
+    assert(ce_writing_folder_count(s)==groups+2);
+    original=contents(s,"catalog.json"); assert(strstr(original,"\"goalExtra\":{\"x\":true}"));
+    assert(!ce_writing_group_goal_set(s,"",&goal) && !ce_writing_group_goal_set(s,"A//B",&goal));
+    for(int i=0;i<5;i++) {
+        CeGroupGoal invalid=goal;
+        if(i==0) invalid.goal=10000001;
+        if(i==1) invalid.goal_unit=3;
+        if(i==2) invalid.goal_mode=3;
+        if(i==3) invalid.goal_deadline=-1;
+        if(i==4) invalid.goal_deadline=INT64_MAX;
+        assert(!ce_writing_group_goal_set(s,"新稿/序章",&invalid));
+    }
+    unchanged(s,"catalog.json",original); free(original);
+    const char *bad_goals[]={"null","[]","{\"A/..\":{\"goal\":1}}","{\"\":{\"goal\":2}}","{\"A\":true}","{\"A\":{}}",
+        "{\"A\":{\"goal\":1.5}}","{\"A\":{\"goal\":1,\"goalUnit\":3}}","{\"A\":{\"goal\":1,\"goalMode\":false}}",
+        "{\"A\":{\"goal\":1,\"goalDeadline\":-1}}"};
+    for(size_t i=0;i<sizeof bad_goals/sizeof *bad_goals;i++) {
+        char json[256]; snprintf(json,sizeof json,"{\"version\":1,\"folders\":[],\"articles\":{},\"groupGoals\":%s}",bad_goals[i]);
+        assert(!ce_writing_validate_sidecar(".notelab-writing/catalog.json",json,strlen(json),NULL,0));
+    }
+
+    const char *names[]={"b.md","新.md","a.md"};
+    assert(ce_writing_article_reorder(s,names,3));
+    ce_writing_store_close(s); assert(ce_writing_store_open(s,root));
+    for(size_t i=0;i<3;i++) assert(ce_writing_article_get(s,names[i],&sheet) && sheet.order==(int32_t)i+1);
+    assert(ce_writing_article_get(s,"hidden.md",&sheet) && sheet.order==-1000000);
+    assert(ce_writing_article_get(s,"b.md",&sheet) && sheet.pinned && !strcmp(sheet.folder,"书稿/第一部/第一章"));
+    original=contents(s,"catalog.json");
+    assert(strstr(original,"\"future\":4503599627370501") && strstr(original,"\"extension\":[true,1]"));
+    const char *dup[]={"a.md","b.md","a.md"},*invalid[]={"a.md","/outside.md"};
+    assert(!ce_writing_article_reorder(s,dup,3) && !ce_writing_article_reorder(s,invalid,2));
+    assert(!ce_writing_article_reorder(s,NULL,1) && !ce_writing_article_reorder(s,names,1000001));
+    assert(ce_writing_article_reorder(s,NULL,0));
+    /* A failed replacement must also keep the live catalog's order. */
+    note_store_destroy(&s->catalog_store);
+    assert(!ce_writing_article_reorder(s,&names[1],2));
+    assert(ce_writing_article_get(s,"新.md",&sheet) && sheet.order==2);
+    char path[1200]; snprintf(path,sizeof path,"%s/.notelab-writing",root);
+    assert(note_store_init(&s->catalog_store,path)==NOTE_OK);
+    unchanged(s,"catalog.json",original); free(original);
+}
+
+static void test_smart_filters(CeWritingStore *s) {
+    CeSmartFilter f={.name="审稿",.folder="书稿/第一部",.include_tags="#中文;Red",.exclude_tags="Archived",
+                     .status=2,.material_mode=CE_MATERIAL_EXCLUDE,.keyword="灯塔"},read={.name="sentinel"};
+    assert(!ce_writing_filter_count(s) && !ce_writing_filter_get(s,0,&read) && !strcmp(read.name,"sentinel"));
+    char *missing=NULL; size_t size=0;
+    assert(note_store_read(&s->catalog_store,"filters.json",&missing,&size)==NOTE_NOT_FOUND);
+    assert(ce_writing_filter_save(s,&f) && ce_writing_filter_count(s)==1 && ce_writing_filter_get(s,0,&read));
+    assert(!strcmp(read.name,f.name) && !strcmp(read.folder,f.folder) && !strcmp(read.include_tags,f.include_tags) &&
+           !strcmp(read.exclude_tags,f.exclude_tags) && read.status==2 && read.material_mode==1 && !strcmp(read.keyword,f.keyword));
+    put(s,"filters.json","{\"version\":1,\"extra\":{\"n\":4503599627370501},\"filters\":[{\"name\":\"审稿\",\"Future\":[1,2],\"Status\":\"private\"}]}");
+    assert(ce_writing_filter_get(s,0,&read) && !*read.folder && !read.status && !read.material_mode && !*read.keyword);
+    assert(ce_writing_filter_save(s,&f));
+    CeSmartFilter other={.name="素材",.material_mode=CE_MATERIAL_ONLY};
+    assert(ce_writing_filter_save(s,&other) && ce_writing_filter_count(s)==2);
+    memcpy(f.keyword,"Beacon",sizeof "Beacon"); f.status=3; assert(ce_writing_filter_save(s,&f) && ce_writing_filter_count(s)==2);
+    assert(ce_writing_filter_get(s,0,&read) && !strcmp(read.keyword,"Beacon") && read.status==3);
+    assert(ce_writing_filter_get(s,1,&read) && !strcmp(read.name,"素材") && read.material_mode==2);
+    assert(!ce_writing_filter_get(s,SIZE_MAX,&read) && !ce_writing_filter_get(s,2,&read) && !strcmp(read.name,"素材"));
+    assert(ce_writing_filter_delete(s,"素材") && !ce_writing_filter_delete(s,"素材") && ce_writing_filter_count(s)==1);
+    char *original=contents(s,"filters.json");
+    assert(strstr(original,"\"extra\":{\"n\":4503599627370501}") && strstr(original,"\"Future\":[1,2]") && strstr(original,"\"Status\":\"private\""));
+    for(int i=0;i<8;i++) {
+        CeSmartFilter bad=f;
+        switch(i) {
+        case 0: *bad.name=0; break;
+        case 1: memset(bad.name,'n',sizeof bad.name); break;
+        case 2: memcpy(bad.folder,"A/..",sizeof "A/.."); break;
+        case 3: bad.status=4; break;
+        case 4: bad.material_mode=3; break;
+        case 5: memcpy(bad.include_tags,"bad\nlabel",sizeof "bad\nlabel"); break;
+        case 6: memset(bad.exclude_tags,'x',sizeof bad.exclude_tags); break;
+        default: memcpy(bad.keyword,"\xc0\xaf",sizeof "\xc0\xaf"); break;
+        }
+        assert(!ce_writing_filter_save(s,&bad));
+    }
+    unchanged(s,"filters.json",original);
+    const char *invalid[]={"{bad","[]","{\"version\":2,\"filters\":[]}","{\"filters\":[]}","{\"version\":1,\"filters\":{}}",
+        "{\"version\":1,\"filters\":[{\"name\":\"x\"},{\"name\":\"x\"}]}","{\"version\":1,\"filters\":[{}]}",
+        "{\"version\":1,\"filters\":[{\"name\":\"x\",\"folder\":\"A//B\"}]}",
+        "{\"version\":1,\"filters\":[{\"name\":\"x\",\"status\":0,\"status\":0}]}",
+        "{\"version\":1,\"filters\":[{\"name\":\"x\",\"status\":2.5}]}","{\"version\":1,\"filters\":[{\"name\":\"x\",\"materialMode\":3}]}",
+        "{\"version\":1,\"filters\":[{\"name\":\"x\",\"keyword\":\"\\u0000\"}]}","{\"version\":1,\"filters\":[{\"name\":\"x\",\"includeTags\":[]}]}",
+        "{\"version\":1,\"filters\":[{\"name\":\"x\",\"excludeTags\":false}]}"};
+    for(size_t i=0;i<sizeof invalid/sizeof *invalid;i++) {
+        put(s,"filters.json",invalid[i]);
+        assert(!ce_writing_filter_count(s) && !ce_writing_filter_get(s,0,&read) && !strcmp(read.name,"素材"));
+        assert(!ce_writing_filter_save(s,&f) && !ce_writing_filter_delete(s,f.name));
+        unchanged(s,"filters.json",invalid[i]);
+    }
+    const char *prefix="{\"version\":1,\"filters\":[{\"name\":\"old\"}],\"padding\":\"";
+    size_t limit=256u*1024u,start=strlen(prefix);
+    char *padded=malloc(limit+2); assert(padded); memcpy(padded,prefix,start);
+    memset(padded+start,'x',limit-start-2); memcpy(padded+limit-2,"\"}",3); put(s,"filters.json",padded);
+    assert(ce_writing_filter_count(s)==1 && !ce_writing_filter_save(s,&f)); unchanged(s,"filters.json",padded);
+    padded[limit]=' '; padded[limit+1]=0; put(s,"filters.json",padded);
+    assert(!ce_writing_filter_count(s) && !ce_writing_filter_save(s,&f) && !ce_writing_filter_delete(s,"old"));
+    unchanged(s,"filters.json",padded); free(padded);
+    put(s,"filters.json",original); free(original);
+    assert(ce_writing_filter_delete(s,"审稿") && !ce_writing_filter_count(s));
+    original=contents(s,"filters.json"); assert(strstr(original,"\"extra\":{\"n\":4503599627370501}")); free(original);
+}
+static bool organization_edit(CeWritingStore *s,unsigned kind) {
+    if(kind==0) { CeGroupGoal goal={500,2,1,1234}; return ce_writing_group_goal_set(s,"Fault/Test",&goal); }
+    if(kind==1) { const char *names[]={"b.md","new.md"}; return ce_writing_article_reorder(s,names,2); }
+    CeSmartFilter f={.name="existing",.keyword="changed"};
+    return kind==2?ce_writing_filter_save(s,&f):ce_writing_filter_delete(s,f.name);
+}
+static void test_organization_allocations(CeWritingStore *s,const char *root) {
+    put(s,"filters.json","{\"version\":1,\"filters\":[{\"name\":\"existing\",\"extra\":1}]}");
+    for(unsigned kind=0;kind<4;kind++) {
+        const char *file=kind<2?"catalog.json":"filters.json";
+        char *original=contents(s,file);
+        fault_begin(0);
+        assert(organization_edit(s,kind));
+        size_t calls=fault_end(); assert(calls>10);
+        put(s,file,original);
+        ce_writing_store_close(s); assert(ce_writing_store_open(s,root));
+        size_t live=fault_live,bytes=fault_bytes;
+        for(size_t i=1;i<=calls;i++) {
+            fault_begin(i);
+            bool ok=organization_edit(s,kind);
+            fault_end(); assert(!ok && fault_live==live && fault_bytes==bytes);
+            unchanged(s,file,original);
+        }
+        CeGroupGoal goal; CeArticleInfo sheet; CeSmartFilter f;
+        assert(!ce_writing_group_goal_get(s,"Fault/Test",&goal));
+        assert(ce_writing_article_get(s,"b.md",&sheet) && !sheet.order);
+        assert(ce_writing_filter_get(s,0,&f) && !*f.keyword);
+        free(original);
+    }
+    assert(note_store_delete(&s->catalog_store,"filters.json")==NOTE_OK);
+}
+static void test_organization(const char *base) {
+    test_tag_and_filter_matching();
+    char root[1024],path[1200]; snprintf(root,sizeof root,"%s/organization",base);
+    snprintf(path,sizeof path,"%s/.notelab-writing",root);
+    NoteStore files={0}; assert(note_store_init(&files,path)==NOTE_OK); clear(&files);
+    const char *seed="{\"version\":1,\"folders\":[\"Z\",\"A!\",\"A\",\"A\",\"A B\"],\"extension\":[true,1],"
+        "\"articles\":{\"b.md\":{\"pinned\":true,\"future\":4503599627370501},\"hidden.md\":{\"order\":-1000000}},"
+        "\"groupGoals\":{\"A\":{\"goal\":2,\"goalExtra\":{\"x\":true}}}}";
+    assert(note_store_create(&files,"catalog.json",seed,strlen(seed))==NOTE_OK); note_store_destroy(&files);
+    CeWritingStore s={0}; assert(ce_writing_store_open(&s,root)); unchanged(&s,"catalog.json",seed);
+    test_organization_allocations(&s,root);
+    test_groups_and_order(&s,root);
+    test_smart_filters(&s);
+    ce_writing_store_close(&s);
+}
 int main(int argc,char **argv) {
+    fault_install_json_hooks();
 #ifdef _MSC_VER
     _set_error_mode(_OUT_TO_STDERR);
     _set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
@@ -268,6 +511,7 @@ int main(int argc,char **argv) {
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE); _CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
 #endif
     assert(argc==2); NoteStore notes={0}; assert(note_store_init(&notes,argv[1])==NOTE_OK);
+    test_organization(argv[1]);
     /* Reset our CTest sidecars before opening, even after an interrupted
      * corruption or fault-injection test. */
     char path[1024]; snprintf(path,sizeof path,"%s/.notelab-writing",argv[1]);
@@ -279,10 +523,10 @@ int main(int argc,char **argv) {
     note_store_destroy(&fixture);
     CeWritingStore store={0}; assert(ce_writing_store_open(&store,argv[1]));
     clear(&notes); clear(&store.versions); clear(&store.trash);
-    CeArticleInfo info={0},read={0}; strcpy(info.folder,"博客文章"); strcpy(info.tags,"写作, C语言"); info.pinned=true; info.status=1; info.goal=1200;
+    CeArticleInfo info={.folder="博客文章",.tags="写作, C语言",.pinned=true,.status=1,.goal=1200},read={0};
     assert(ce_writing_article_get(&store,"文章.json",&read) && read.goal==6 && read.pinned);
     assert(!*read.synopsis && !read.material && !read.goal_unit && !read.goal_mode && !read.goal_deadline);
-    strcpy(info.synopsis,"大纲 · café\nSecond line 🙂"); info.material=true;
+    memcpy(info.synopsis,"大纲 · café\nSecond line 🙂",sizeof "大纲 · café\nSecond line 🙂"); info.material=true;
     info.goal_unit=2; info.goal_mode=1; info.goal_deadline=INT64_C(9007199254740991);
     assert(ce_writing_article_set(&store,"文章.json",&info)); assert(ce_writing_article_get(&store,"文章.json",&read));
     assert(!strcmp(info.folder,read.folder)&&read.pinned&&read.status==1&&read.goal==1200);
@@ -306,7 +550,7 @@ int main(int argc,char **argv) {
     test_sessions(&store);
     test_sidecar_limit(&store,false); test_sidecar_limit(&store,true);
     test_metadata_allocations(&store);
-    strcpy(info.folder,"../bad");assert(!ce_writing_article_set(&store,"文章.json",&info));assert(ce_writing_article_get(&store,"文章.json",&read)&&read.goal==2400);
+    memcpy(info.folder,"../bad",sizeof "../bad");assert(!ce_writing_article_set(&store,"文章.json",&info));assert(ce_writing_article_get(&store,"文章.json",&read)&&read.goal==2400);
     const char *first="<p>original 中文🙂</p>",*second="<p>revised</p>";
     assert(note_store_create(&notes,"文章.json",first,strlen(first))==NOTE_OK);
     assert(ce_writing_snapshot(&store,"文章.json",first,10));assert(ce_writing_snapshot(&store,"文章.json",first,11));assert(ce_writing_snapshot(&store,"文章.json",second,20));
@@ -327,5 +571,7 @@ int main(int argc,char **argv) {
     assert(!ce_writing_store_open(&store,argv[1]));
     /* Restore only the intentionally corrupted fixture for repeatable runs. */
     assert(note_store_init(&fixture,path)==NOTE_OK);assert(note_store_delete(&fixture,"catalog.json")==NOTE_OK);note_store_destroy(&fixture);
-    ce_writing_store_close(&store);note_store_destroy(&notes);puts("Writing catalog, snapshots, trash and failure preservation passed");return 0;
+    ce_writing_store_close(&store); note_store_destroy(&notes);
+    assert(!fault_live && !fault_bytes); cJSON_InitHooks(NULL);
+    puts("Writing catalog, snapshots, trash and failure preservation passed"); return 0;
 }

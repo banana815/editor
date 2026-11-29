@@ -40,9 +40,10 @@ static bool recovery_validate_document(RecoveryActivation *p,const char *data) {
 static bool recovery_prepare(RecoveryActivation *p,const char *root) {
     App *a=p->app;p->root=copy_string(root);p->document=ce_document_new();ce_library_panel_init(&p->library);
     if(!p->root||!p->document||note_store_init(&p->notes,root)!=NOTE_OK||!ce_writing_store_open(&p->writing,root)||!ce_image_store_open(&p->images,root)||note_store_list(&p->notes,&p->files)!=NOTE_OK)return false;
-    CeWritingHistorySummary history;
-    if(!ce_writing_prefs_get(&p->writing,&p->prefs) || !ce_writing_session_summary(&p->writing,(int64_t)time(NULL),&history)) {
-        SDL_strlcpy(a->edit_error,"恢复副本的写作偏好或写作记录无效",sizeof a->edit_error);
+    CeWritingHistorySummary history; size_t filter_count;
+    if(!ce_writing_prefs_get(&p->writing,&p->prefs) || !ce_writing_session_summary(&p->writing,(int64_t)time(NULL),&history) ||
+       !ce_writing_filter_list(&p->writing,NULL,&filter_count)) {
+        SDL_strlcpy(a->edit_error,"恢复副本的写作偏好、写作记录或智能筛选无效",sizeof a->edit_error);
         return false;
     }
     for(size_t i=0;i<p->files.count;i++){char *data=NULL;size_t size=0;bool ok=note_store_read(&p->notes,p->files.names[i],&data,&size)==NOTE_OK&&size<=INT_MAX&&!memchr(data,0,size)&&recovery_validate_document(p,data);free(data);if(!ok)return false;}
@@ -51,8 +52,8 @@ static bool recovery_prepare(RecoveryActivation *p,const char *root) {
     char *path=NULL;if(SDL_asprintf(&path,"%s/.notelab-library",root)<0)return false;bool opened=note_store_init(&p->library_store,path)==NOTE_OK;SDL_free(path);if(!opened)return false;
     char *json=NULL;size_t size=0;NoteResult read=note_store_read(&p->library_store,"library.json",&json,&size);
     if(read!=NOTE_NOT_FOUND){CeZoteroLibrary library={0};bool ok=read==NOTE_OK&&!memchr(json,0,size)&&ce_zotero_cache_import(json,&library,a->edit_error,sizeof a->edit_error)&&ce_library_panel_replace(&p->library,&library);free(json);ce_zotero_library_free(&library);if(!ok)return false;}
-    p->visible=calloc(p->files.count?p->files.count:1,sizeof *p->visible);if(!p->visible)return false;size_t count=0;
-    for(int pass=0;pass<2;pass++)for(size_t i=0;i<p->files.count;i++){CeArticleInfo info;if(!ce_writing_article_get(&p->writing,p->files.names[i],&info))return false;if(info.pinned==(pass==0))p->visible[count++]=i;}
+    size_t count=0;
+    if(!manager_collect_files(&p->writing,&p->files,NULL,NULL,NULL,&p->visible,&count)) return false;
     if(p->files.count){p->active=copy_string(p->files.names[p->visible[0]]);char *data=NULL;if(!p->active||note_store_read(&p->notes,p->active,&data,&size)!=NOTE_OK)return false;
         bool ok=ce_document_import(p->document,data,CE_FORMAT_AUTO,a->edit_error,sizeof a->edit_error);free(data);if(!ok)return false;
         char *original=ce_document_export_json(p->document);if(!original)return false;
@@ -77,7 +78,7 @@ static void recovery_activation_saved(bool success,const char *error,void *conte
         if(!ce_workspace_activate(a->base_notes_root,p->old_relative,problem,sizeof problem)){a->recovery.busy=false;a->persistence_error=true;message(a,"恢复持久化失败，且无法回写原资料库选择；当前文章仍保留，请保持应用打开并重新备份");recovery_activation_free(p);return;}
         message(a,error);platform_persist(recovery_rollback_saved,p);return;
     }
-    preview_reset(a);editing_break(a);manager_preview_clear(a);ce_writing_archive_list_free(&a->manager_archives);search_results_clear(a);outline_clear(a);citation_context_clear(a);
+    split_ref_reset(a);preview_reset(a);editing_break(a);manager_view_clear(a);ce_writing_archive_list_free(&a->manager_archives);search_results_clear(a);outline_clear(a);citation_context_clear(a);
     clipboard_request_free(a->clipboard_event);a->clipboard_event=NULL;++a->prompt_generation;
     /* Async clipboard requests own their allocations until completion; the
      * citation revision increment below invalidates them before any commit. */
@@ -92,11 +93,11 @@ static void recovery_activation_saved(bool success,const char *error,void *conte
     ce_document_free(a->doc);a->doc=p->document;p->document=NULL;ce_citation_session_free(a->citation_session);a->citation_session=p->session;p->session=NULL;
     a->citation_style=ce_citation_session_profile(a->citation_session);a->citation_normalized_pending=p->normalized;SDL_strlcpy(a->citation_warning,p->citation_warning,sizeof a->citation_warning);++a->citation_revision;
     EditBox_Destroy(a->edit);a->edit=p->edit;p->edit=NULL;free(a->active);a->active=p->active;p->active=NULL;free(a->notes_root);a->notes_root=p->root;p->root=NULL;
-    a->article_info=p->article;*a->folder_filter=*a->tag_filter=0;a->status_filter=0;a->history_at=0;a->scroll=a->sidebar_scroll=0;
+    a->article_info=p->article;a->sidebar_filter=(CeSmartFilter){0};a->history_at=0;a->scroll=a->sidebar_scroll=0;
     a->library_unsaved=a->library_restore_failed=a->persistence_error=false;*a->library_warning=0;a->typing_mask=0;a->rich_dirty=true;a->rich_valid=false;a->stats_valid=a->full_stats_valid=false;
     writing_apply_prefs(a,p->prefs,p->fonts); a->durable_prefs=p->prefs;
     writing_fonts_assign(&a->durable_fonts,p->fonts); a->prefs_rollback_pending=false;
-    a->dashboard_open=a->dashboard.marks_valid=a->dashboard.history_loaded=false;
+    a->dashboard_open=a->dashboard.marks_valid=a->dashboard.revision_cached=a->dashboard.history_loaded=false;
     reset_session_baseline(a);
     a->touch_menu_visible=false;a->edited_at=SDL_GetTicks();platform_web_input_cancel();images_attach(a,a->rich);EditBox_SetFocus(a->edit,a->active!=NULL);update_title(a);a->recovery.busy=false;
     message(a,"已切换到恢复的资料库副本，原资料库完整保留");recovery_activation_free(p);

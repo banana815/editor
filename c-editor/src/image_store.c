@@ -9,15 +9,19 @@ static bool fail(CeImageStore *s,const char *message) { snprintf(s->error,sizeof
 const char *ce_image_asset_name(const char *uri) {
     return uri && !strncmp(uri,"notelab-asset:",14) && note_store_valid_asset_name(uri+14)?uri+14:NULL;
 }
-bool ce_image_store_open(CeImageStore *s,const char *root) {
+static bool open_assets(CeImageStore *s,const char *root,bool create) {
     if(!s || !root || s->files.internal) return false;
     size_t n=strlen(root); char *path=malloc(n+40); if(!path) return fail(s,"内存不足");
     snprintf(path,n+40,"%s/.notelab-writing",root);
-    NoteStore parent={0}; NoteResult r=note_store_init(&parent,path); note_store_destroy(&parent);
-    if(r==NOTE_OK) { strcat(path,"/assets"); r=note_store_init(&s->files,path); }
+    NoteResult (*open_dir)(NoteStore *,const char *)=create?note_store_init:note_store_open_existing;
+    NoteStore parent={0}; NoteResult r=open_dir(&parent,path);
+    if(r==NOTE_OK) r=note_store_open_child(&s->files,&parent,"assets",create);
+    note_store_destroy(&parent);
     free(path); if(r!=NOTE_OK) return fail(s,"无法打开图片资源目录");
     s->revision++; *s->error=0; return true;
 }
+bool ce_image_store_open(CeImageStore *s,const char *root) { return open_assets(s,root,true); }
+bool ce_image_store_open_existing(CeImageStore *s,const char *root) { return open_assets(s,root,false); }
 void ce_image_store_close(CeImageStore *s) { if(s) { note_store_destroy(&s->files); memset(s,0,sizeof *s); } }
 static bool digest(const void *bytes,size_t size,char hex[65]) {
     CeCitationDigest d; ce_citation_digest_init(&d);

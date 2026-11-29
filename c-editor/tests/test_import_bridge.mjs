@@ -55,7 +55,7 @@ assert.deepEqual(results, [{ status: 1, name: '文献🙂.json', data: [0, 65, 0
 begin(0); assert.ok(!input.accept.includes('sqlite'));
 input.oncancel(); assert.equal(results[0].status, 2);
 begin(3);
-for (const extension of ['.json','.html','.htm','.md','.txt']) assert.ok(input.accept.includes(extension));
+for (const extension of ['.json','.html','.htm','.md','.markdown','.txt']) assert.ok(input.accept.split(',').includes(extension));
 assert.ok(!input.accept.includes('sqlite'));
 select('旧笔记.html',value); reader.result = value.buffer; reader.onload(); assert.equal(results[0].status,1);
 begin(); focus(); assert.equal(results.length, 0); timers[0](); assert.equal(results[0].status, 2);

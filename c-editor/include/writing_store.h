@@ -13,13 +13,35 @@ typedef struct {
     bool material;
     unsigned goal_unit, goal_mode; /* CeGoalUnit and CeGoalMode */
     int64_t goal_deadline;
+    int32_t order; /* -1000000..1000000, zero in legacy catalogs */
 } CeArticleInfo;
+typedef struct {
+    size_t goal;
+    unsigned goal_unit, goal_mode;
+    int64_t goal_deadline;
+} CeGroupGoal;
+typedef enum {
+    CE_MATERIAL_ANY, CE_MATERIAL_EXCLUDE, CE_MATERIAL_ONLY
+} CeMaterialFilter;
+typedef struct {
+    char name[128], folder[256], include_tags[256], exclude_tags[256];
+    unsigned status; /* 0 any, 1 draft, 2 revision, 3 published */
+    unsigned material_mode; /* CeMaterialFilter */
+    char keyword[128];
+} CeSmartFilter;
 typedef enum {
     CE_PAPER_THEME_WARM, CE_PAPER_THEME_PARCHMENT, CE_PAPER_THEME_SAGE, CE_PAPER_THEME_MIDNIGHT
 } CePaperTheme;
+typedef enum {
+    CE_FOCUS_SCOPE_OFF, CE_FOCUS_SCOPE_PARAGRAPH, CE_FOCUS_SCOPE_SENTENCE, CE_FOCUS_SCOPE_LINE
+} CeFocusScope;
 typedef struct {
     unsigned font_size, line_height_pct, column_width, theme;
     bool inline_markdown;
+    unsigned export_style; /* CeExportStyle; zero in legacy preferences */
+    CeFocusScope focus_scope;
+    bool smart_typography;
+    char custom_style[128]; /* Optional portable CSS stem, empty for the built-in preset alone. */
 } CeWritingPrefs;
 typedef struct { char date[16]; size_t chars, words; unsigned sessions; } CeWritingDay;
 typedef struct {
@@ -47,6 +69,8 @@ bool ce_writing_store_open(CeWritingStore *store,const char *notes_root);
 void ce_writing_store_close(CeWritingStore *store);
 bool ce_writing_article_get(CeWritingStore *store,const char *name,CeArticleInfo *out);
 bool ce_writing_article_set(CeWritingStore *store,const char *name,const CeArticleInfo *info);
+/* Only listed sheets receive new positions. A sheet without metadata may be listed. */
+bool ce_writing_article_reorder(CeWritingStore *store,const char *const *names,size_t count);
 /* UTC calendar deadlines. An empty string and timestamp zero clear the date. */
 bool ce_writing_deadline_parse(const char *date,int64_t *out);
 bool ce_writing_deadline_format(int64_t seconds,char date[16]);
@@ -60,6 +84,19 @@ bool ce_writing_session_summary(const CeWritingStore *store,int64_t now_utc,CeWr
 bool ce_writing_folder_add(CeWritingStore *store,const char *folder);
 size_t ce_writing_folder_count(const CeWritingStore *store);
 const char *ce_writing_folder_at(const CeWritingStore *store,size_t index);
+bool ce_writing_folder_matches(const char *article_folder,const char *filter_folder);
+/* An absent goal returns false and leaves out untouched. Setting one ensures the group exists. */
+bool ce_writing_group_goal_get(const CeWritingStore *store,const char *folder,CeGroupGoal *out);
+bool ce_writing_group_goal_set(CeWritingStore *store,const char *folder,const CeGroupGoal *goal);
+/* All include tokens and no exclude token must match a complete article tag. */
+bool ce_writing_tags_match(const char *article_tags,const char *include_tags,const char *exclude_tags);
+/* filters.json v1 holds a "filters" array, upserted by exact name. An absent
+ * sidecar is an empty list. A failed lookup leaves out untouched. */
+size_t ce_writing_filter_count(const CeWritingStore *store);
+bool ce_writing_filter_get(const CeWritingStore *store,size_t index,CeSmartFilter *out);
+bool ce_writing_filter_save(CeWritingStore *store,const CeSmartFilter *filter);
+bool ce_writing_filter_delete(CeWritingStore *store,const char *name);
+bool ce_writing_filter_matches(const CeSmartFilter *filter,const char *filename,const CeArticleInfo *info);
 bool ce_writing_archive_list(CeWritingStore *store,bool trash,const char *name,CeArchiveList *out);
 void ce_writing_archive_list_free(CeArchiveList *list);
 /* Caller gets exact original bytes and name; preview/restore must validate the

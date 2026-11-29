@@ -157,7 +157,7 @@ EM_JS(void, platform_import_js_begin, (PlatformImport *job, int kind, size_t lim
         input.accept = kind === 4 ? '.png,.jpg,.jpeg,.bmp,image/png,image/jpeg,image/bmp'
             : kind === 5 ? '.zip,application/zip' : kind === 0 ? '.json,.csljson,application/json'
             : kind === 1 ? '.sqlite,.db,application/x-sqlite3'
-            : kind === 3 ? '.json,.html,.htm,.md,.txt,application/json,text/html,text/plain'
+            : kind === 3 ? '.json,.html,.htm,.md,.markdown,.txt,application/json,text/html,text/markdown,text/plain'
             : '.json,.csljson,.sqlite,.db,application/json,application/x-sqlite3';
         input.style.display = 'none';
         input.onchange = selected;
@@ -176,7 +176,7 @@ static const SDL_DialogFileFilter zotero_filters[] = {
 static const SDL_DialogFileFilter image_filters[] = {{"Images", "png;jpg;jpeg;bmp"}};
 static const SDL_DialogFileFilter backup_filters[] = {{"Workspace backup", "zip"}};
 static const SDL_DialogFileFilter document_filters[] = {
-    {"Notes (JSON / HTML / text)", "json;html;htm;md;txt"}, {"All files", "*"}
+    {"Notes (Markdown / JSON / HTML / text)", "json;html;htm;md;markdown;txt"}, {"All files", "*"}
 };
 typedef struct { PlatformImport *job; char *path; } ReadJob;
 #ifdef __ANDROID__

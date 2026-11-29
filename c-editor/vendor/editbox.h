@@ -32,6 +32,9 @@ typedef struct EditBoxLayout {
     int (*step)(void *, int, int);
     void (*selection)(void *, int, int, EditBoxRectCallback, void *);
     bool (*draw)(void *, float, float, int, int);
+    /* Optional painting between the text and caret, for a collapsed selection
+     * with no IME preedit. rich identifies the layout used for this frame. */
+    void (*draw_focus)(void *, float, float, bool rich);
 } EditBoxLayout;
 
 typedef struct EditBox {

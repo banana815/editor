@@ -8,7 +8,10 @@ extern "C" {
 #endif
 
 typedef struct CeDocument CeDocument;
-typedef enum { CE_FORMAT_AUTO, CE_FORMAT_TEXT, CE_FORMAT_HTML, CE_FORMAT_JSON } CeFormat;
+typedef enum { CE_FORMAT_AUTO, CE_FORMAT_TEXT, CE_FORMAT_HTML, CE_FORMAT_JSON, CE_FORMAT_MARKDOWN } CeFormat;
+#define CE_MARKDOWN_MAX_BYTES (16u * 1024u * 1024u)
+#define CE_MARKDOWN_MAX_VALUES 250000u
+#define CE_MARKDOWN_MAX_DEPTH 64u
 typedef enum {
     CE_BLOCK_PARAGRAPH,
     CE_BLOCK_HEADING,
@@ -17,8 +20,11 @@ typedef enum {
     CE_BLOCK_CITATION,
     CE_BLOCK_ENDNOTES,
     CE_BLOCK_UNKNOWN,
-    CE_BLOCK_QUOTE, CE_BLOCK_CODE, CE_BLOCK_RULE, CE_BLOCK_IMAGE
+    CE_BLOCK_QUOTE, CE_BLOCK_CODE, CE_BLOCK_RULE, CE_BLOCK_IMAGE, CE_BLOCK_TABLE,
+    CE_BLOCK_TASK
 } CeBlockKind;
+#define CE_TABLE_MAX_ROWS 200u
+#define CE_TABLE_MAX_COLS 32u
 typedef enum {
     CE_MARK_BOLD = 1,
     CE_MARK_ITALIC = 2,
@@ -44,6 +50,7 @@ typedef struct {
     CeBlockKind kind;
     unsigned level, depth;
     const char *alignment;
+    bool checked; /* Only task paragraphs reflect their item's checked state. */
 } CeBlockInfo;
 typedef struct {
     size_t start, end;
@@ -60,6 +67,16 @@ bool ce_document_import(CeDocument *doc, const char *data, CeFormat format, char
 /* Apply a validated document JSON transformation as one undoable edit. Unlike
  * import, this preserves the savepoint and existing undo history. */
 bool ce_document_apply_json(CeDocument *doc, const char *json);
+/* Optional workspace write at the transaction boundary. A no-op cannot
+ * authorize a workspace write. New indexes and an undo record are ready
+ * before write runs. Returning false retains all live
+ * content and history. A successful write is followed by a no-fail swap. */
+typedef struct {
+    /* Exporters may set diagnostics on prepared. Its content is read-only. */
+    bool (*write)(void *context,CeDocument *prepared,char *error,size_t capacity);
+    void *context;
+} CeDocumentCommitHook;
+bool ce_document_apply_json_before_commit(CeDocument *doc,const char *json,const CeDocumentCommitHook *hook);
 const char *ce_document_text(const CeDocument *doc);
 size_t ce_document_length(const CeDocument *doc);
 const char *ce_document_error(const CeDocument *doc);
@@ -103,7 +120,11 @@ bool ce_document_set_alignment(CeDocument *doc, size_t start, size_t end,
  * retaining descendant content in order. Ranges are half-open. */
 bool ce_document_set_block(CeDocument *doc, size_t start, size_t end, CeBlockKind kind,
                            unsigned level);
+/* Invert each selected task item once. When the range contains only body
+ * paragraphs, turn them into unchecked tasks. One edit, with half-open bounds. */
+bool ce_document_toggle_task(CeDocument *doc, size_t start, size_t end);
 /* Convert a single editable block to quote/code/rule, or set a list start.
+ * For a task item, a nonzero list_start sets its checked state.
  * New writing transformations prepare a private tree and commit atomically.
  * Rule conversion requires empty text. language is ASCII [A-Za-z0-9_+-]. */
 bool ce_document_set_writing_block(CeDocument *doc, size_t offset, CeBlockKind kind,
@@ -111,11 +132,17 @@ bool ce_document_set_writing_block(CeDocument *doc, size_t offset, CeBlockKind k
 /* Exit code or quote into a following paragraph. Empty quoted paragraphs are
  * lifted only when their wrapper has no metadata that would be discarded. */
 bool ce_document_exit_writing_block(CeDocument *doc, size_t offset, size_t *new_offset);
-/* Replace an image atom's JSON at its exact container position as one atomic
- * undoable change. Other block types are rejected. */
+/* Replace an image or table at its exact container position, keeping its kind. */
 bool ce_document_replace_block_json(CeDocument *doc, size_t index, const char *node_json);
+/* Tables occupy one U+FFFC. Row zero of a new table contains header cells.
+ * Each call is one transaction. Cell coordinates are zero-based. */
+bool ce_document_insert_table(CeDocument *doc, size_t offset, size_t rows, size_t cols);
+bool ce_document_table_set_cell(CeDocument *doc, size_t block_index, size_t row, size_t col,
+                                const char *utf8);
 size_t ce_document_block_count(const CeDocument *doc);
 bool ce_document_block_info(const CeDocument *doc, size_t index, CeBlockInfo *out);
+/* Borrowed image alternative text. Missing alt is empty. Other blocks return NULL. */
+const char *ce_document_image_alt(const CeDocument *doc, size_t index);
 bool ce_document_block_at(const CeDocument *doc, size_t offset, CeBlockInfo *out);
 size_t ce_document_span_count(const CeDocument *doc);
 bool ce_document_span(const CeDocument *doc, size_t index, CeStyleSpan *out);

@@ -51,13 +51,24 @@ static void test_geometry(CeRichLayout *l,const CeRichTheme *theme) {
 static void test_wrap_and_empty(CeRichLayout *l,const CeRichTheme *theme) {
     CeDocument *d=load("",CE_FORMAT_TEXT); update(l,d,200,theme);
     SDL_FRect p; assert(ce_rich_layout_caret(l,0,&p)); assert(p.h>0);
+    SDL_FRect row,next,edge;
+    assert(ce_rich_layout_row_rect(l,0,true,&row) && row.w==0 && row.y==p.y && row.h==p.h);
+    assert(!ce_rich_layout_row_rect(l,1,false,&row) && !ce_rich_layout_row_rect(NULL,0,false,&row));
     assert(ce_rich_layout_hit_test(l,1000,1000)==0);
     ce_document_free(d);
     char text[10001]; memset(text,'x',sizeof text-1); text[sizeof text-1]=0;
     d=load(text,CE_FORMAT_TEXT); update(l,d,100,theme);
+    assert(ce_rich_layout_row_rect(l,0,false,&row) && row.w>0);
+    size_t wrap=ce_rich_layout_hit_test(l,1000,row.y+row.h/2);
+    assert(wrap>0 && wrap<strlen(text));
+    assert(ce_rich_layout_row_rect(l,wrap,true,&edge) && edge.x==row.x && edge.y==row.y && edge.w==row.w);
+    assert(ce_rich_layout_row_rect(l,wrap,false,&next) && next.y==row.y+row.h);
+    assert(ce_rich_layout_caret_affinity(l,wrap,true,&p) && p.x==edge.x+edge.w && p.y==edge.y);
+    assert(ce_rich_layout_caret(l,wrap,&p) && p.x==next.x && p.y==next.y);
     assert(ce_rich_layout_caret(l,5000,&p));
     assert(p.y>0 && isfinite(p.y) && p.x<110);
     assert(ce_rich_layout_caret(l,10000,&p));
+    assert(ce_rich_layout_row_rect(l,10000,false,&row) && row.y==p.y && row.h==p.h);
     assert(p.y+p.h<=ce_rich_layout_height(l));
     assert(ce_rich_layout_hit_test(l,1000,1e9f)==10000);
     ce_document_free(d);
@@ -66,6 +77,11 @@ static void test_wrap_and_empty(CeRichLayout *l,const CeRichTheme *theme) {
     SDL_FRect a,b;
     assert(ce_rich_layout_caret(l,0,&a) && ce_rich_layout_caret(l,2,&b) && b.y>a.y);
     assert(ce_rich_layout_caret(l,4,&a) && a.y>b.y);
+    assert(ce_rich_layout_row_rect(l,4,true,&row) && row.w==0 && row.y==a.y);
+    const char *text_start=ce_document_text(d),*cjk=strstr(text_start,"中文"); assert(cjk);
+    size_t offset=(size_t)(cjk-text_start);
+    assert(ce_rich_layout_row_rect(l,offset,true,&next) && next.w>0 && next.y>=row.y+row.h);
+    assert(ce_rich_layout_row_rect(l,offset+1,false,&edge) && edge.x==next.x && edge.y==next.y);
     ce_document_free(d);
 }
 static void test_lists_atoms_alignment(CeRichLayout *l,const CeRichTheme *theme) {
@@ -250,6 +266,30 @@ static void test_paper_typography(CeRichLayout *l,SDL_Renderer *renderer) {
     assert(ce_rich_layout_hit_test(l,after.x+.1f,after.y+after.h/2)==2);
     ce_document_free(d);
 }
+static void test_table(CeRichLayout *l,SDL_Renderer *renderer) {
+    CeDocument *d=load("| Left | Right |\n| --- | ---: |\n"
+                       "| a **long** cell with words to wrap | 中文 |",CE_FORMAT_MARKDOWN);
+    for (int dark=0;dark<=1;++dark) {
+        CeRichTheme theme=ce_rich_theme_default(dark!=0);
+        update(l,d,120,&theme);
+        float narrow=ce_rich_layout_height(l);
+        update(l,d,320,&theme);
+        SDL_FRect grid;
+        assert(ce_rich_layout_row_rect(l,0,false,&grid) && grid.w==320 && grid.h>40);
+        assert(ce_rich_layout_height(l)<narrow && ce_rich_layout_step(l,0,1)==3);
+        assert(ce_rich_layout_step(l,3,-1)==0 && ce_rich_layout_hit_test(l,319,grid.h-2)==3);
+        size_t rects=0;
+        ce_rich_layout_selection_rects(l,0,3,count_rect,&rects); assert(rects==1);
+        assert(SDL_SetRenderDrawColor(renderer,255,255,255,255) && SDL_RenderClear(renderer));
+        assert(ce_rich_layout_draw(l,0,0,NULL,0,0));
+        SDL_Surface *s=SDL_RenderReadPixels(renderer,NULL); assert(s);
+        Uint8 r,g,b,a;
+        assert(SDL_ReadSurfacePixel(s,2,2,&r,&g,&b,&a) && r==theme.atom_background.r && g==theme.atom_background.g);
+        assert(SDL_ReadSurfacePixel(s,0,4,&r,&g,&b,&a) && r==theme.atom_border.r && b==theme.atom_border.b);
+        SDL_DestroySurface(s);
+    }
+    ce_document_free(d);
+}
 int main(int argc,char **argv) {
 #ifdef _MSC_VER
     _set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
@@ -265,6 +305,7 @@ int main(int argc,char **argv) {
     TTF_Font *emoji=argc==3?TTF_OpenFont(argv[2],20):NULL;
     if(argc==3) { assert(emoji); ce_rich_layout_set_fallback(layout,emoji); test_emoji(layout,emoji,&theme); }
     test_geometry(layout,&theme);
+    test_table(layout,renderer);
     test_wrap_and_empty(layout,&theme);
     test_lists_atoms_alignment(layout,&theme);
     assert(ce_rich_layout_draw(layout,0,0,NULL,0,0));

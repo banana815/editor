@@ -2,7 +2,7 @@
  * Compiling the same implementation here avoids linker-specific --wrap tricks
  * and does not add process-global allocator configuration to the product. */
 #include "document.h"
-#include "cJSON.h"
+#include "fault_alloc.h"
 #include <assert.h>
 #include <ctype.h>
 #include <stdint.h>
@@ -10,44 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef union FaultAllocation {
-    long double alignment;
-    void *pointer;
-    size_t size;
-    unsigned char padding[32];
-} FaultAllocation;
-static size_t fault_calls, fault_at, fault_rejected, fault_live, fault_bytes, fault_reallocs;
-static bool reject_allocation(void) {
-    ++fault_calls;
-    if (fault_at && fault_calls >= fault_at) { ++fault_rejected; return true; }
-    return false;
-}
-static void *fault_malloc(size_t size) {
-    if (reject_allocation() || size > SIZE_MAX - sizeof(FaultAllocation)) return NULL;
-    FaultAllocation *p = malloc(sizeof *p + size);
-    if (!p) return NULL;
-    p->size = size; ++fault_live; fault_bytes += size; return p + 1;
-}
-static void fault_free(void *memory) {
-    if (!memory) return;
-    FaultAllocation *p = (FaultAllocation *)memory - 1;
-    assert(fault_live && fault_bytes >= p->size);
-    --fault_live; fault_bytes -= p->size; free(p);
-}
-static void *fault_calloc(size_t count, size_t size) {
-    if (count && size > SIZE_MAX / count) return NULL;
-    void *p = fault_malloc(count * size); if (p) memset(p, 0, count * size); return p;
-}
-static void *fault_realloc(void *memory, size_t size) {
-    ++fault_reallocs;
-    if (!memory) return fault_malloc(size);
-    if (!size) { fault_free(memory); return NULL; }
-    if (reject_allocation() || size > SIZE_MAX - sizeof(FaultAllocation)) return NULL;
-    FaultAllocation *old = (FaultAllocation *)memory - 1;
-    size_t before = old->size;
-    FaultAllocation *p = realloc(old, sizeof *old + size); if (!p) return NULL;
-    p->size = size; fault_bytes = fault_bytes - before + size; return p + 1;
-}
 #define malloc fault_malloc
 #define calloc fault_calloc
 #define realloc fault_realloc
@@ -58,7 +20,7 @@ static void *fault_realloc(void *memory, size_t size) {
 #undef realloc
 #undef free
 
-typedef enum Operation { APPLY, APPLY_EMPTY, UNDO, REDO, IMPORT_METADATA, ALIGN, FOOTNOTE, IMPORT_MARKS } Operation;
+typedef enum Operation { APPLY, APPLY_EMPTY, UNDO, REDO, IMPORT_METADATA, ALIGN, FOOTNOTE, IMPORT_MARKS, IMPORT_MARKDOWN } Operation;
 static const char *metadata_html =
     "<div data-type=\"notelabDocument\" data-citation-profile=\"apa\" data-citation-locale=\"zh-CN\">"
     "<div data-type=\"zoteroCitationBlock\" citationid=\"c1\" data-library-id=\"9007199254740993\" "
@@ -107,6 +69,8 @@ static bool invoke(CeDocument *d, Operation operation) {
         case FOOTNOTE: return ce_document_style(d,1,6,CE_MARK_FOOTNOTE,"note",true);
         case IMPORT_MARKS: return ce_document_import(d,"<p><code><del><span data-notelab-comment=\"1\">"
             "<span data-notelab-footnote=\"unicode 字\">A<br>B</span></span></del></code></p>",CE_FORMAT_HTML,NULL,0);
+        case IMPORT_MARKDOWN: return ce_document_import(d,"# New\n\n- **anchor**[^n]\n\n[^n]: note",
+                                                       CE_FORMAT_MARKDOWN,NULL,0);
     }
     return false;
 }
@@ -205,7 +169,7 @@ int main(void) {
     sweep(APPLY,false);sweep(APPLY_EMPTY,false);sweep(UNDO,false);sweep(REDO,false);sweep(UNDO,true);
     sweep(IMPORT_METADATA,false);sweep_metadata_export();sweep_exact_json_export();
     sweep(ALIGN,false);
-    sweep(FOOTNOTE,false); sweep(IMPORT_MARKS,false);
+    sweep(FOOTNOTE,false); sweep(IMPORT_MARKS,false); sweep(IMPORT_MARKDOWN,false);
     cJSON_InitHooks(NULL);
     puts("document apply/undo/redo retain content, borrowed indexes, histories and savepoint under persistent OOM");return 0;
 }

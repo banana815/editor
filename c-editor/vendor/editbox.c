@@ -613,8 +613,9 @@ void EditBox_Draw(EditBox *edit)
     bool rich = HasLayout(edit);
     int marker = 0, length = 0;
     bool selected = GetHighlightExtents(edit, &marker, &length);
+    bool drawn = true;
     if (rich) {
-        edit->layout->draw(edit->layout_userdata,x,y,marker,marker+length);
+        drawn = edit->layout->draw(edit->layout_userdata,x,y,marker,marker+length);
     } else if (selected) {
         TTF_SubString **highlights = TTF_GetTextSubStringsForRange(edit->text, marker, length, NULL);
         if (highlights) {
@@ -632,6 +633,9 @@ void EditBox_Draw(EditBox *edit)
     }
 
     if (!rich) DrawText(edit, edit->text, x, y);
+    if (drawn && !selected && !edit->composition_length && !edit->composition_snapshot &&
+        edit->layout && edit->layout->draw_focus)
+        edit->layout->draw_focus(edit->layout_userdata, x, y, rich);
 
     if (edit->has_focus) {
         /* Draw the cursor */

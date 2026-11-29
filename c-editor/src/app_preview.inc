@@ -43,8 +43,8 @@ static SDL_Surface *preview_image_surface(void *context,const cJSON *node,char *
 static bool preview_prepare(App *a) {
     BlogPreview *p=&a->preview;
     if(!p->open || !a->active) return false;
-    float width=p->mobile?390:720;
-    if(publish_has_images(a) && !images_ready(a)) { p->valid=false; p->model=NULL; SDL_strlcpy(p->error,a->images.store.error,sizeof p->error); return false; }
+    float width=p->mobile?390.0f:720.0f;
+    if(publish_has_images(a->doc) && !images_ready(a)) { p->valid=false; p->model=NULL; SDL_strlcpy(p->error,a->images.store.error,sizeof p->error); return false; }
     float font_size=TTF_GetFontSize(a->font);
     uint64_t revision=ce_document_revision(a->doc);
     if(p->model==a->doc && p->revision==revision && p->citation_revision==a->citation_revision && p->width==width &&
@@ -61,7 +61,7 @@ static bool preview_prepare(App *a) {
        !ce_citation_session_snapshot(session,a->doc,&a->library.library,&snapshot,p->error,sizeof p->error)) goto done;
     document=ce_document_new();
     if(!document || !ce_document_import(document,ce_citation_prepared_json(snapshot),CE_FORMAT_JSON,p->error,sizeof p->error)) goto done;
-    if(publish_has_images(a) && !images_ready(a)) { SDL_strlcpy(p->error,a->images.store.error,sizeof p->error); goto done; }
+    if(publish_has_images(a->doc) && !images_ready(a)) { SDL_strlcpy(p->error,a->images.store.error,sizeof p->error); goto done; }
     /* The actual publication serializer must accept the whole snapshot before
      * it is presented as publishable. Unsupported data is never hidden. */
     if(!ce_document_prepare_publish_preview(document,publish_atom_html,snapshot,
@@ -96,6 +96,7 @@ static void preview_toggle(App *a) {
     else {
         if(!a->active || a->edit->composition_length || a->edit->composition_snapshot) { message(a,"请先打开文章并完成输入，再预览发布效果"); return; }
         if(a->manager_open) manager_close(a); if(a->search_open) search_close(a); if(a->library_open) library_close(a);
+        split_ref_reset(a);
         a->dashboard_open=false; a->dashboard.navigating=false;
         a->preview.open=true; a->preview.scroll=0; a->preview.model=NULL;
         a->touch_menu_visible=false; message(a,"发布预览 · 桌面 / 手机排版 · 点击链接查看地址");
@@ -142,7 +143,7 @@ static void preview_draw(App *a) {
         clipped_label(a,"无法发布这篇文章",(SDL_FRect){p->area.x+16,p->area.y+50,p->area.w-32,28},ink(a));
         clipped_label(a,p->error,(SDL_FRect){p->area.x+16,p->area.y+90,p->area.w-32,32},ink(a)); return;
     }
-    char summary[160]; SDL_snprintf(summary,sizeof summary,"%s %dpx · 图片 %zu · 链接 %zu · 代码 %zu",p->mobile?"手机":"桌面",p->mobile?390:720,p->images,p->links,p->code);
+    char summary[160]; SDL_snprintf(summary,sizeof summary,"%s %dpx · 图片 %zu · 链接 %zu · 代码 %zu",p->mobile?"手机":"桌面",p->mobile?390.0f:720.0f,p->images,p->links,p->code);
     clipped_label(a,summary,(SDL_FRect){p->area.x+12,p->area.y+48,p->area.w-24,27},ink(a));
     preview_scroll(a,0);
     float logical_height=p->scale>0?SDL_ceilf(p->viewport.h/p->scale):0;

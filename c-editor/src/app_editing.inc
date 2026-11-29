@@ -1,5 +1,5 @@
 static void show_prompt(App *a,Prompt kind);
-static void editing_break(App *a) { a->undo_typing=false; a->link_click_pending=false; }
+static void editing_break(App *a) { a->undo_typing=false; a->link_click_pending=false; a->typed_dash=0; }
 
 static void editing_event(App *a,const SDL_Event *event) {
     if(event->type==SDL_EVENT_KEY_DOWN || event->type==SDL_EVENT_TEXT_INPUT)

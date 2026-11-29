@@ -1,4 +1,6 @@
 #include "rich_layout.h"
+#include "document_internal.h"
+#include "css_color.h"
 #include "writing_store.h"
 #include "citation_cache.h"
 #include "bibliography_archive.h"
@@ -19,8 +21,10 @@ typedef struct {
     SDL_Color background;
     bool highlighted, atom;
     bool underline, strike, comment;
+    bool checkbox, checked;
     SDL_Color foreground;
     float underline_y, strike_y;
+    float cell_left, cell_width;
 } Fragment;
 typedef struct { size_t start, end; SDL_FRect rect; size_t row; } Cluster;
 typedef struct { size_t start, end; SDL_FRect rect; } Row;
@@ -29,7 +33,7 @@ typedef struct {
     float width, shift;
     bool strike, comment;
 } Unit;
-typedef struct { char *marker, *label; const cJSON *citation, *image; } BlockLabel;
+typedef struct { char *marker, *label; const cJSON *citation, *image, *table; } BlockLabel;
 #define FONT_COUNT 128
 #define CITATION_MAX_WORK ((size_t)1048576)
 #define CITATION_MAX_FRAGMENTS ((size_t)131072)
@@ -48,6 +52,8 @@ struct CeRichLayout {
     char *snapshot;
     size_t text_length, generation;
     size_t citation_work;
+    size_t table_work;
+    bool shaping_table;
     size_t texture_bytes;
     uint64_t citation_revision;
     bool controlled_citations, citation_source;
@@ -107,12 +113,6 @@ CeRichTheme ce_rich_theme_for_paper(unsigned theme) {
     };
     return colors[theme < SDL_arraysize(colors) ? theme : CE_PAPER_THEME_WARM];
 }
-static int hex(unsigned char c) {
-    if (c>='0' && c<='9') return c-'0';
-    if (c>='a' && c<='f') return c-'a'+10;
-    if (c>='A' && c<='F') return c-'A'+10;
-    return -1;
-}
 static SDL_Color css_color(const char *s, SDL_Color fallback) {
     if (!s || !*s) return fallback;
     if (!strcmp(s,"red")) return (SDL_Color){220,45,45,255};
@@ -123,33 +123,8 @@ static SDL_Color css_color(const char *s, SDL_Color fallback) {
     if (!strcmp(s,"transparent")) return (SDL_Color){0,0,0,0};
     if (!strcmp(s,"green")) return (SDL_Color){0,128,0,255};
     if (!strcmp(s,"gray") || !strcmp(s,"grey")) return (SDL_Color){128,128,128,255};
-    if (!strncmp(s,"rgb(",4) || !strncmp(s,"rgba(",5)) {
-        bool alpha=s[3]=='a'; const char *p=s+(alpha?5:4); unsigned char channels[4]={0,0,0,255};
-        for(int i=0;i<(alpha?4:3);i++) {
-            char *end; double value=strtod(p,&end);
-            if(end==p || !isfinite(value)) return fallback;
-            p=end;
-            while(*p==' ' || *p=='\t') p++;
-            if(*p=='%') { value*=i==3?0.01:2.55; p++; }
-            if(i==3) value*=255;
-            if(value<0 || value>255) return fallback;
-            channels[i]=(unsigned char)floor(value+0.5);
-            while(*p==' ' || *p=='\t') p++;
-            if(i+1<(alpha?4:3)) { if(*p++!=',') return fallback; }
-            else if(*p++!=')') return fallback;
-        }
-        while(*p==' ' || *p=='\t') p++;
-        if(*p) return fallback;
-        return (SDL_Color){channels[0],channels[1],channels[2],channels[3]};
-    }
-    size_t n=strlen(s);
-    if (*s!='#' || (n!=4 && n!=7 && n!=9)) return fallback;
-    unsigned char v[4]={0,0,0,255};
-    for (size_t i=0;i<(n==9 ? 4u:3u);i++) {
-        int a=hex((unsigned char)s[1+(n==4 ? i:2*i)]),b=n==4 ? a:hex((unsigned char)s[2+2*i]);
-        if (a<0 || b<0) return fallback;
-        v[i]=(unsigned char)(a*16+b);
-    }
+    unsigned char v[4];
+    if (!ce_css_color_channels(s,v)) return fallback;
     return (SDL_Color){v[0],v[1],v[2],v[3]};
 }
 static void clear(CeRichLayout *l) {
@@ -229,6 +204,9 @@ static TTF_Text *make_text(CeRichLayout *l, unsigned key,const char *s,size_t n,
 }
 static bool fragment(CeRichLayout *l,TTF_Text *t,SDL_FRect r,bool hi,SDL_Color bg,bool atom) {
     SDL_Texture *texture=NULL;
+    if (l->shaping_table && l->fragment_count>=CITATION_MAX_FRAGMENTS) {
+        TTF_DestroyText(t); return error(l,"Table fragment limit exceeded");
+    }
     if(t && (TTF_GetFontStyle(TTF_GetTextFont(t))&TTF_STYLE_ITALIC)) {
         /* SDL_ttf 3.2.2's renderer atlas produces corrupted synthetic italic
          * glyphs on the software renderer. The surface path has the same
@@ -288,7 +266,19 @@ static bool emoji_cluster(const char *text,size_t length) {
     }
     return emoji;
 }
-static bool build_units(CeRichLayout *l,const CeDocument *doc,const CeBlockInfo *b,const char *s,
+/* Cell runs have private byte offsets, used only while shaping a paragraph. */
+typedef struct { const cJSON *next; size_t end; CeStyle style; bool header; } CellStyles;
+static CeStyle cell_style(CellStyles *c,size_t at) {
+    while (c->next && at>=c->end) {
+        const cJSON *n=c->next;
+        c->end+=!strcmp(jstr(n,"type"),"hardBreak") ? 1 : strlen(jstr(n,"text"));
+        c->style=ce_document_node_style(n,NULL);
+        if (c->header) c->style.marks|=CE_MARK_BOLD;
+        c->next=n->next;
+    }
+    return c->style;
+}
+static bool build_units(CeRichLayout *l,const CeDocument *doc,CellStyles *cell,const CeBlockInfo *b,const char *s,
                          size_t start,size_t end,Unit **out,size_t *count) {
     *out=NULL; *count=0; size_t cap=0;
     unsigned heading=b->kind==CE_BLOCK_HEADING ? (b->level>6?6:b->level):0;
@@ -300,7 +290,7 @@ static bool build_units(CeRichLayout *l,const CeDocument *doc,const CeBlockInfo 
         if(!TTF_GetTextSubString(shape,(int)(at-start),&sub) || sub.length<=0) goto bad;
         size_t next=start+(size_t)sub.offset+(size_t)sub.length;
         if(next<=at || next>end) goto bad;
-        CeStyle st=ce_document_style_at(doc,at);
+        CeStyle st=cell ? cell_style(cell,at) : ce_document_style_at(doc,at);
         unsigned flags=((st.marks&CE_MARK_BOLD)||heading?1:0)|((st.marks&CE_MARK_ITALIC)?2:0)|
             ((st.marks&(CE_MARK_UNDERLINE|CE_MARK_LINK|CE_MARK_FOOTNOTE))?4:0);
         SDL_Color color=st.marks&(CE_MARK_LINK|CE_MARK_FOOTNOTE)?l->theme.link:l->theme.text;
@@ -396,6 +386,8 @@ static bool text_line(CeRichLayout *l,const char *s,Unit *u,size_t first,size_t 
     }
     float natural=max_ascent+max_descent;
     float height=ceilf(natural*l->line_height);
+    if (l->shaping_table && (!isfinite(height) || *y>CITATION_MAX_HEIGHT-height))
+        return error(l,"Table height limit exceeded");
     float shift=0;
     if(!strcmp(alignment,"center")) shift=fmaxf(0,(available-x)/2);
     else if(!strcmp(alignment,"right")) shift=fmaxf(0,available-x);
@@ -426,10 +418,9 @@ static bool text_line(CeRichLayout *l,const char *s,Unit *u,size_t first,size_t 
     return true;
 }
 static bool layout_segment(CeRichLayout *l,const CeDocument *doc,const CeBlockInfo *b,const char *s,
-                            size_t start,size_t end,float indent,float *y) {
+                            size_t start,size_t end,float indent,float available,float *y,CellStyles *cell) {
     Unit *units=NULL; size_t count=0;
-    if(!build_units(l,doc,b,s,start,end,&units,&count)) return false;
-    float available=fmaxf(l->font_size,l->width-indent);
+    if(!build_units(l,doc,cell,b,s,start,end,&units,&count)) return false;
     if(!count) {
         unsigned heading=b->kind==CE_BLOCK_HEADING ? (b->level>6?6:b->level):0;
         bool ok=text_line(l,s,NULL,0,0,indent,available,b->alignment,false,y,start,heading*8+(heading?1:0));
@@ -504,7 +495,7 @@ static bool collect_labels(const cJSON *n,BlockLabel *labels,size_t cap,size_t *
     const char *type=jstr(n,"type"); cJSON *content=jfield(n,"content");
     bool text=!strcmp(type,"paragraph") || !strcmp(type,"heading") || !strcmp(type,"codeBlock");
     bool atom=!strcmp(type,"zoteroCitationBlock") || !strcmp(type,"zoteroEndnoteSection") ||
-              !strcmp(type,"image") || !strcmp(type,"horizontalRule") ||
+              !strcmp(type,"image") || !strcmp(type,"horizontalRule") || !strcmp(type,"table") ||
               (!content && strcmp(type,"doc"));
     if(text || atom) {
         if(*index>=cap) return false;
@@ -512,20 +503,22 @@ static bool collect_labels(const cJSON *n,BlockLabel *labels,size_t cap,size_t *
         if(marker && used && !*used) { label->marker=dupstr(marker); *used=true; if(!label->marker) return false; }
         if(atom) {
             if(!strcmp(type,"image")) label->image=n;
+            else if(!strcmp(type,"table")) label->table=n;
             else if(!strcmp(type,"horizontalRule")) { /* drawn as a rule */ }
             else if(controlled && (!strcmp(type,"zoteroCitationBlock") || !strcmp(type,"zoteroEndnoteSection"))) label->citation=n;
             else { label->label=atom_label(n); if(!label->label) return false; }
         }
         return true;
     }
-    bool ordered=!strcmp(type,"orderedList"),bullet=!strcmp(type,"bulletList");
-    if(ordered || bullet) {
+    bool ordered=!strcmp(type,"orderedList"),task=!strcmp(type,"taskList");
+    if(ordered || task || !strcmp(type,"bulletList")) {
         cJSON *start=jfield(jfield(n,"attrs"),"start");
         double number=cJSON_IsNumber(start)?start->valuedouble:1;
         cJSON *item;
         cJSON_ArrayForEach(item,content) {
             char prefix[64]; bool item_used=false;
             if(ordered) snprintf(prefix,sizeof prefix,"%.0f.",number++);
+            else if(task) snprintf(prefix,sizeof prefix,"%s",cJSON_IsTrue(jfield(jfield(item,"attrs"),"checked"))?"☑":"☐");
             else snprintf(prefix,sizeof prefix,"\xe2\x80\xa2");
             if(!collect_labels(item,labels,cap,index,prefix,&item_used,depth+1,controlled)) return false;
         }
@@ -548,6 +541,78 @@ static bool layout_atom(CeRichLayout *l,const CeBlockInfo *b,const char *label,f
     if(!fragment(l,text,rect,false,l->theme.atom_background,true) ||
        !cluster(l,b->start,b->end,rect,l->row_count) || !row(l,b->start,b->end,rect)) return false;
     *y+=rect.h; return true;
+}
+static bool table_paragraph(CeRichLayout *l,const cJSON *p,bool header,const char *align,
+                            float x,float width,float *y) {
+    const cJSON *runs=jfield(p,"content"),*run;
+    size_t n=0;
+    if (l->table_work==CITATION_MAX_WORK) return error(l,"Table shaping budget exceeded");
+    ++l->table_work;
+    cJSON_ArrayForEach(run,runs) {
+        size_t bytes=!strcmp(jstr(run,"type"),"hardBreak") ? 1 : strlen(jstr(run,"text"));
+        if (bytes+1>CITATION_MAX_WORK-l->table_work) return error(l,"Table shaping budget exceeded");
+        l->table_work+=bytes+1;
+        n+=bytes;
+    }
+    char *text=malloc(n+1);
+    if (!text) return false;
+    size_t pos=0;
+    cJSON_ArrayForEach(run,runs) {
+        const char *s=!strcmp(jstr(run,"type"),"hardBreak") ? "\n" : jstr(run,"text");
+        size_t len=strlen(s);
+        memcpy(text+pos,s,len); pos+=len;
+    }
+    text[pos]=0;
+    bool ok=ce_rich_layout_supports_text(text);
+    if (!ok) error(l,"Table contains unsupported bidirectional text");
+    const char *override=jstr(jfield(p,"attrs"),"textAlign");
+    CeBlockInfo b={.kind=CE_BLOCK_PARAGRAPH,.alignment=*override ? override : align};
+    CellStyles styles={.next=runs ? runs->child : NULL,.header=header};
+    for (size_t start=0;ok && start<=n;) {
+        size_t end=start+strcspn(text+start,"\r\n");
+        size_t clusters=l->cluster_count, rows=l->row_count;
+        ok=layout_segment(l,NULL,&b,text,start,end,x,width,y,&styles);
+        /* Keep the shaped fragments. Only the outer table owns hit geometry. */
+        l->cluster_count=clusters; l->row_count=rows;
+        if (end==n) break;
+        start=end+1+(text[end]=='\r' && text[end+1]=='\n');
+    }
+    free(text);
+    return ok;
+}
+static bool layout_table(CeRichLayout *l,const CeBlockInfo *b,const cJSON *table,float indent,float *y) {
+    const cJSON *rows=jfield(table,"content"),*tr,*td,*p;
+    float top=*y, width=l->width-indent;
+    int cols=cJSON_GetArraySize(jfield(rows->child,"content"));
+    float column=width/(float)cols, pad=fminf(6,column*.12f);
+    l->shaping_table=true;
+    cJSON_ArrayForEach(tr,rows) {
+        size_t borders[CE_TABLE_MAX_COLS],col=0;
+        float height=0;
+        cJSON_ArrayForEach(td,jfield(tr,"content")) {
+            float x=indent+(float)col*column, bottom=*y+4;
+            bool header=!strcmp(jstr(td,"type"),"tableHeader");
+            borders[col++]=l->fragment_count;
+            SDL_Color fill=header ? l->theme.atom_background : (SDL_Color){0};
+            if (!fragment(l,NULL,(SDL_FRect){x,*y,column,0},false,fill,true)) return false;
+            size_t first=l->fragment_count;
+            cJSON_ArrayForEach(p,jfield(td,"content"))
+                if (!table_paragraph(l,p,header,jstr(jfield(td,"attrs"),"textAlign"),
+                                     x+pad,fmaxf(1,column-2*pad),&bottom)) return false;
+            /* On a narrow screen a single glyph can exceed an entire column. */
+            for (size_t i=first;i<l->fragment_count;++i) {
+                Fragment *f=&l->fragments[i];
+                if (f->rect.x+f->rect.w>x+column-pad) { f->cell_left=x; f->cell_width=column; }
+            }
+            height=fmaxf(height,bottom-*y+4);
+        }
+        if (*y>CITATION_MAX_HEIGHT-height) return error(l,"Table height limit exceeded");
+        for (size_t i=0;i<col;++i) l->fragments[borders[i]].rect.h=height;
+        *y+=height;
+    }
+    SDL_FRect rect={indent,top,width,*y-top};
+    l->shaping_table=false;
+    return cluster(l,b->start,b->end,rect,l->row_count) && row(l,b->start,b->end,rect);
 }
 static bool layout_image(CeRichLayout *l,const CeBlockInfo *b,const cJSON *image,float indent,float *y) {
     char problem[256]="图片不可用";
@@ -999,6 +1064,7 @@ static bool update_layout(CeRichLayout *l,const CeDocument *doc,float width,cons
         float top=y;
         size_t first_row=next.row_count;
         if(labels[i].image) ok=layout_image(&next,&b,labels[i].image,indent,&y);
+        else if(labels[i].table) ok=layout_table(&next,&b,labels[i].table,indent,&y);
         else if(b.kind==CE_BLOCK_RULE) {
             SDL_FRect r={indent,y,fmaxf(1,width-indent),size};
             ok=fragment(&next,NULL,(SDL_FRect){indent,y+size*.5f,r.w,2},true,theme->atom_border,false) &&
@@ -1011,14 +1077,26 @@ static bool update_layout(CeRichLayout *l,const CeDocument *doc,float width,cons
             do {
                 size_t end=start;
                 while(end<b.end && text[end]!='\n') end++;
-                if(!layout_segment(&next,doc,&b,text,start,end,indent,&y)) { ok=false; break; }
+                if(!layout_segment(&next,doc,&b,text,start,end,indent,fmaxf(size,width-indent),&y,NULL)) { ok=false; break; }
                 if(end==b.end) break;
                 Row *r=&next.rows[next.row_count-1];
                 if(!cluster(&next,end,end+1,(SDL_FRect){r->rect.x+r->rect.w,r->rect.y,2,r->rect.h},next.row_count-1)) { ok=false; break; }
                 start=end+1;
             } while(start<=b.end);
         }
-        if(ok && labels[i].marker) {
+        if(ok && labels[i].marker && (!strcmp(labels[i].marker,"☐") || !strcmp(labels[i].marker,"☑"))) {
+            /* Draw both states in the same gutter, including with fonts that
+             * have no ballot-box glyph. The marker has no document offset. */
+            float side=floorf(fminf(size*.72f,indent)), gap=fminf(size*.25f,indent-side);
+            if(side>=2) {
+                SDL_FRect r={roundf(indent-gap-side),roundf(top+(next.rows[first_row].rect.h-side)*.5f),side,side};
+                ok=fragment(&next,NULL,r,false,theme->text,false);
+                if(ok) {
+                    Fragment *f=&next.fragments[next.fragment_count-1];
+                    f->checkbox=true; f->checked=!strcmp(labels[i].marker,"☑");
+                }
+            }
+        } else if(ok && labels[i].marker) {
             TTF_Text *marker=make_text(&next,0,labels[i].marker,strlen(labels[i].marker),theme->text);
             int w=0,h=0;
             if(!marker || !TTF_GetTextSize(marker,&w,&h)) { TTF_DestroyText(marker); ok=false; }
@@ -1054,20 +1132,33 @@ bool ce_rich_layout_update_citations(CeRichLayout *l,const CeDocument *doc,float
                                      const CeRichTheme *theme,const CeRichCitationSource *source) {
     return update_layout(l,doc,width,theme,true,source);
 }
-bool ce_rich_layout_caret_affinity(const CeRichLayout *l,size_t offset,bool trailing,SDL_FRect *rect) {
-    if(!l || !rect || !l->row_count || offset>l->text_length) return false;
-    if(trailing) for(size_t i=0;i<l->row_count;i++) {
-        const Row *r=&l->rows[i];
-        if(r->end==offset && r->start<offset) { *rect=(SDL_FRect){r->rect.x+r->rect.w,r->rect.y,1.5f,r->rect.h}; return true; }
+static const Row *row_at_offset(const CeRichLayout *l,size_t offset,bool trailing) {
+    if(!l || !l->row_count || offset>l->text_length) return NULL;
+    size_t low=0,high=l->row_count;
+    while(low+1<high) {
+        size_t mid=low+(high-low)/2;
+        if(l->rows[mid].start<=offset) low=mid;
+        else high=mid;
     }
-    for(size_t i=0;i<l->cluster_count;i++) {
+    if(trailing && low && l->rows[low].start==offset && l->rows[low-1].end==offset) --low;
+    return &l->rows[low];
+}
+bool ce_rich_layout_row_rect(const CeRichLayout *l,size_t offset,bool trailing,SDL_FRect *rect) {
+    const Row *r=row_at_offset(l,offset,trailing);
+    if(!r || !rect) return false;
+    *rect=r->rect;
+    return true;
+}
+bool ce_rich_layout_caret_affinity(const CeRichLayout *l,size_t offset,bool trailing,SDL_FRect *rect) {
+    const Row *r=row_at_offset(l,offset,trailing);
+    if(!r || !rect) return false;
+    if(offset<r->end) for(size_t i=0;i<l->cluster_count;i++) {
         const Cluster *c=&l->clusters[i];
         if(offset==c->start || (offset>c->start && offset<c->end)) {
             *rect=(SDL_FRect){c->rect.x,c->rect.y,1.5f,c->rect.h}; return true;
         }
     }
-    const Row *last=&l->rows[l->row_count-1];
-    *rect=(SDL_FRect){last->rect.x+last->rect.w,last->rect.y,1.5f,last->rect.h}; return true;
+    *rect=(SDL_FRect){r->rect.x+r->rect.w,r->rect.y,1.5f,r->rect.h}; return true;
 }
 bool ce_rich_layout_caret(const CeRichLayout *l,size_t offset,SDL_FRect *rect) {
     return ce_rich_layout_caret_affinity(l,offset,false,rect);
@@ -1137,6 +1228,7 @@ bool ce_rich_layout_draw(CeRichLayout *l,float x,float y,const SDL_FRect *viewpo
         Fragment *f=&l->fragments[i];
         if(!f->highlighted && !f->atom) continue;
         SDL_FRect r=f->rect; r.x+=x; r.y+=y;
+        if (f->cell_width) r.w=fmaxf(0,fminf(r.w,x+f->cell_left+f->cell_width-r.x));
         SDL_Color color=f->background;
         SDL_SetRenderDrawColor(renderer,color.r,color.g,color.b,color.a);
         if(f->comment) {
@@ -1161,10 +1253,33 @@ bool ce_rich_layout_draw(CeRichLayout *l,float x,float y,const SDL_FRect *viewpo
     DrawSelection selection={renderer,x,y,true};
     ce_rich_layout_selection_rects(l,a,b,draw_selection,&selection);
     ok=ok && selection.ok;
+    SDL_Rect page_clip;
+    bool page_clipped=SDL_RenderClipEnabled(renderer);
+    SDL_GetRenderClipRect(renderer,&page_clip);
     for(size_t i=0;ok && i<l->fragment_count;i++) {
         Fragment *f=&l->fragments[i];
+        if(f->checkbox) {
+            SDL_FRect r=f->rect; r.x+=x; r.y+=y;
+            SDL_Color ink=l->theme.text;
+            SDL_SetRenderDrawColor(renderer,ink.r,ink.g,ink.b,ink.a);
+            ok=SDL_RenderRect(renderer,&r);
+            if(ok && f->checked) {
+                SDL_FPoint tick[]={{r.x+r.w*.18f,r.y+r.h*.50f},{r.x+r.w*.42f,r.y+r.h*.74f},
+                                   {r.x+r.w*.83f,r.y+r.h*.23f}};
+                ok=SDL_RenderLines(renderer,tick,3);
+            }
+            continue;
+        }
         if(!f->text && !f->texture) continue;
         if(viewport && (y+f->rect.y+f->rect.h<viewport->y || y+f->rect.y>viewport->y+viewport->h)) continue;
+        if (f->cell_width) {
+            int left=(int)ceilf(x+f->cell_left);
+            SDL_Rect clip={left,(int)floorf(y+f->rect.y),(int)floorf(x+f->cell_left+f->cell_width)-left,
+                           (int)ceilf(f->rect.h)+1};
+            if (clip.w<=0) continue;
+            if (page_clipped && !SDL_GetRectIntersection(&clip,&page_clip,&clip)) continue;
+            if (!SDL_SetRenderClipRect(renderer,&clip)) { ok=false; break; }
+        }
         float padding=f->atom?8:0;
         if(f->texture) {
             SDL_FRect destination={x+f->rect.x+padding,y+f->rect.y+padding,f->rect.w,f->rect.h};
@@ -1182,6 +1297,7 @@ bool ce_rich_layout_draw(CeRichLayout *l,float x,float y,const SDL_FRect *viewpo
             SDL_FRect line={x+f->rect.x,y+f->rect.y+f->strike_y,f->rect.w,fmaxf(1,l->font_size*.055f)};
             ok=SDL_RenderFillRect(renderer,&line);
         }
+        if (f->cell_width && !SDL_SetRenderClipRect(renderer,page_clipped ? &page_clip : NULL)) ok=false;
     }
     SDL_SetRenderClipRect(renderer,clipped?&old_clip:NULL);
     SDL_SetRenderDrawBlendMode(renderer,old_blend);

@@ -51,17 +51,19 @@ static char export_delegate_key;
 @end
 
 void platform_export_ios_begin(SDL_Window *window, PlatformExport *job,
-                               const char *filename, const void *json,size_t size) {
+                               const char *filename, const void *data,size_t size,PlatformExportKind kind) {
     UIWindow *native_window = window ? (__bridge UIWindow *)SDL_GetPointerProperty(
         SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, NULL) : nil;
     NSString *name = filename ? [NSString stringWithUTF8String:filename] : nil;
-    if (!native_window || !name.length || ![name isEqualToString:name.lastPathComponent] ||
+    const char *extension = platform_export_extension(kind);
+    if (!native_window || !extension || !name.length || ![name isEqualToString:name.lastPathComponent] ||
         [name isEqualToString:@"."] || [name isEqualToString:@".."] ||
-        [name rangeOfString:@"\\"].location != NSNotFound || !json) {
+        [name rangeOfString:@"\\"].location != NSNotFound ||
+        [name.pathExtension caseInsensitiveCompare:[NSString stringWithUTF8String:extension]] != NSOrderedSame || !data) {
         platform_export_ios_complete(job, PLATFORM_EXPORT_FAILED, "无法创建 iOS 导出文件");
         return;
     }
-    NSData *snapshot = [NSData dataWithBytes:json length:size];
+    NSData *snapshot = [NSData dataWithBytes:data length:size];
     if (!snapshot) {
         platform_export_ios_complete(job, PLATFORM_EXPORT_FAILED, "内存不足，未导出");
         return;

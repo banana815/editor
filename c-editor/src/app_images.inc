@@ -19,7 +19,11 @@ static SDL_Surface *images_resolve(void *context,const cJSON *node,char *error,s
         SDL_Surface *cached=a->images.cache[i].surface; a->images.cache[i].used=++a->images.cache_tick;
         return SDL_CreateSurfaceFrom(cached->w,cached->h,cached->format,cached->pixels,cached->pitch);
     }
-    if(!images_ready(a) || !cJSON_IsString(src) || !ce_image_store_read(&a->images.store,src->valuestring,&bytes,&size)) {
+    if(!cJSON_IsString(src) || !ce_image_asset_name(src->valuestring)) {
+        SDL_strlcpy(error,"图片不是本地受管资源",capacity); return NULL;
+    }
+    if(!a->images.ready) a->images.ready=ce_image_store_open_existing(&a->images.store,a->notes_root);
+    if(!a->images.ready || !ce_image_store_read(&a->images.store,src->valuestring,&bytes,&size)) {
         snprintf(error,capacity,"%s",*a->images.store.error?a->images.store.error:"图片资源无效"); return NULL;
     }
     bool ok=ce_image_decode(bytes,size,&info,&pixels,error,capacity); free(bytes); if(!ok) return NULL;
@@ -93,6 +97,7 @@ static bool images_drop(App *a,const char *path) {
     if(read) ok=images_receive(a,bytes,(size_t)size); else { images_pending_clear(a); message(a,"读取图片失败"); }
     free(bytes); return ok;
 }
+#ifndef __EMSCRIPTEN__
 static bool images_paste_native(App *a) {
     void *bytes=NULL; size_t size=0; int result=platform_image_clipboard(&bytes,&size);
     if(!result) return false;
@@ -100,6 +105,7 @@ static bool images_paste_native(App *a) {
     if(images_begin(a)) images_receive(a,bytes,size);
     SDL_free(bytes); return true;
 }
+#endif
 static void images_property_prompt(App *a,unsigned field) {
     if(!a->active || field>2 || a->edit->composition_length) return;
     size_t offset=(size_t)a->edit->cursor,index=0; CeBlockInfo block; bool found=false;
@@ -137,18 +143,33 @@ static bool images_prompt_accept(App *a,const char *value) {
 }
 #ifdef __EMSCRIPTEN__
 static App *images_web_app;
-EMSCRIPTEN_KEEPALIVE int images_web_begin(void) { return images_web_app && images_begin(images_web_app); }
+/* A drop has normalized canvas coordinates. A clipboard paste targets the
+ * focused editor and supplies -1 for both coordinates. */
+EMSCRIPTEN_KEEPALIVE int images_web_begin(double x,double y) {
+    App *a=images_web_app;
+    if(!a) return 0;
+    if(x>=0 && y>=0) {
+        int w,h;
+        if(!SDL_GetWindowSize(a->window,&w,&h) || split_ref_at_window(a,(float)(x*w),(float)(y*h))) return 0;
+    }
+    return images_begin(a);
+}
 EMSCRIPTEN_KEEPALIVE void *images_web_alloc(size_t size) { return size<=CE_IMAGE_MAX_BYTES?malloc(size):NULL; }
 EMSCRIPTEN_KEEPALIVE void images_web_finish(void *bytes,size_t size) {
     if(images_web_app) { if(bytes) images_receive(images_web_app,bytes,size); else { images_pending_clear(images_web_app); message(images_web_app,"无法读取图片文件"); } }
     free(bytes);
 }
-EM_JS(void,images_web_install,(),{
+EM_JS(void,images_web_install,(void),{
     if(Module.noteLabImagePaste) return;
-    function load(file) {
+    function load(file,drop) {
         if(!file || !['image/png','image/jpeg','image/bmp','image/x-ms-bmp'].includes(file.type)) return false;
         _platform_web_input_pointer_finish();
-        if(!_images_web_begin()) return false;
+        var x=-1,y=-1;
+        if(drop) {
+            var rect=canvas.getBoundingClientRect();
+            x=(drop.clientX-rect.left)/rect.width; y=(drop.clientY-rect.top)/rect.height;
+        }
+        if(!_images_web_begin(x,y)) return !!drop;
         if(file.size>16777216) { _images_web_finish(0,0); return true; }
         file.arrayBuffer().then(function(buffer) {
             var bytes=new Uint8Array(buffer),ptr=_images_web_alloc(bytes.length);
@@ -163,9 +184,9 @@ EM_JS(void,images_web_install,(),{
     var canvas=Module.canvas;
     canvas.addEventListener('dragover',function(event){if(event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();});
     canvas.addEventListener('drop',function(event){
-        if(event.dataTransfer && event.dataTransfer.files.length && load(event.dataTransfer.files[0])) { event.preventDefault();event.stopPropagation(); }
+        if(event.dataTransfer && event.dataTransfer.files.length && load(event.dataTransfer.files[0],event)) { event.preventDefault();event.stopPropagation(); }
     },true);
-});
+})
 static void images_web_init(App *a) { images_web_app=a; images_web_install(); }
 #else
 static void images_web_init(App *a) { (void)a; }

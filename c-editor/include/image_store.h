@@ -5,6 +5,8 @@
 #include <stdint.h>
 typedef struct { NoteStore files; uint64_t revision; char error[256]; } CeImageStore;
 bool ce_image_store_open(CeImageStore *,const char *notes_root);
+/* Rendering a sheet can read existing assets without creating a workspace. */
+bool ce_image_store_open_existing(CeImageStore *,const char *notes_root);
 void ce_image_store_close(CeImageStore *);
 /* Validates and deduplicates content. Never overwrites an existing asset.
  * A later failed document insertion may leave an unused immutable asset. */

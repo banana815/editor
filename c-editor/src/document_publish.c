@@ -1,4 +1,6 @@
-#include "document_publish.h"
+#include "publish_internal.h"
+#include "document_table.h"
+#include "document_internal.h"
 #include "cJSON.h"
 #include "csl_json.h"
 #include <ctype.h>
@@ -7,8 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define LIMIT ((size_t)16*1024*1024)
-typedef struct { char *data; size_t size, capacity; bool failed; } PublishBuffer;
 typedef struct { cJSON *reference; const char *note; } Footnote;
 typedef struct {
     CePublishAtomHtml atom; void *context; CePublishImageUrl image; void *image_context;
@@ -16,24 +16,15 @@ typedef struct {
     CePublishFormat format;
     Footnote *notes;
     size_t count, allocated, next_reference;
+    CePublishHeading heading;
+    void *heading_context;
+    size_t heading_count;
+    bool has_content;
 } Publisher;
 static bool publish_fail(Publisher *p,const char *message) {
     if(p->error && p->capacity) snprintf(p->error,p->capacity,"%s",message);
     return false;
 }
-static bool putn(PublishBuffer *b,const char *s,size_t n) {
-    if(b->failed || n>LIMIT-b->size) { b->failed=true; return false; }
-    size_t needed=b->size+n+1;
-    if(needed>b->capacity) {
-        size_t cap=b->capacity?b->capacity:128;
-        while(cap<needed) cap=cap>LIMIT/2?LIMIT+1:cap*2;
-        char *next=realloc(b->data,cap);
-        if(!next) { b->failed=true; return false; }
-        b->data=next; b->capacity=cap;
-    }
-    memcpy(b->data+b->size,s,n); b->size+=n; b->data[b->size]=0; return true;
-}
-static bool puts_b(PublishBuffer *b,const char *s) { return putn(b,s,strlen(s)); }
 static const cJSON *item(const cJSON *n,const char *key) { return cJSON_GetObjectItemCaseSensitive(n,key); }
 static const char *value(const cJSON *n,const char *key) {
     const cJSON *v=item(n,key); return cJSON_IsString(v)?v->valuestring:"";
@@ -49,6 +40,12 @@ static cJSON *publish_text(const char *text) {
     cJSON_Delete(n);
     return NULL;
 }
+/* Transfer ownership on success and release an unattached child on failure. */
+static bool append_node(cJSON *array,cJSON *node) {
+    if (cJSON_AddItemToArray(array,node)) return true;
+    cJSON_Delete(node);
+    return false;
+}
 static bool add_reference(Publisher *p, cJSON *out, const char *note) {
     if (p->count == p->allocated) {
         size_t capacity = p->allocated ? 2*p->allocated : 8;
@@ -60,8 +57,7 @@ static bool add_reference(Publisher *p, cJSON *out, const char *note) {
     char label[32];
     snprintf(label,sizeof label,"[%zu]",p->count+1);
     cJSON *ref=publish_text(label);
-    if (!ref) return false;
-    cJSON_AddItemToArray(out,ref);
+    if (!append_node(out,ref)) return false;
     p->notes[p->count++]=(Footnote){ref,note};
     return true;
 }
@@ -82,7 +78,7 @@ static bool number_footnotes(Publisher *p, cJSON *block, cJSON *content) {
         const char *next=note ? note->valuestring : "";
         if (*pending && strcmp(pending,next) && !add_reference(p,out,pending)) goto failed;
         pending=next;
-        cJSON_AddItemToArray(out,cJSON_DetachItemViaPointer(content,n));
+        if (!append_node(out,cJSON_DetachItemViaPointer(content,n))) goto failed;
     }
     if (*pending && !add_reference(p,out,pending)) goto failed;
     if (cJSON_ReplaceItemInObjectCaseSensitive(block,"content",out)) return true;
@@ -94,24 +90,32 @@ failed:
  * contents were comments, preserving intentionally blank paragraphs. */
 static bool prepare_annotations(Publisher *p, cJSON *n, unsigned depth, bool *omit) {
     if (depth>64) return publish_fail(p,"文档层级过深，无法发布");
-    *omit=find_mark(n,"notelabComment")!=NULL;
-    if (*omit) return true;
     const char *t=value(n,"type");
+    bool cell=!strcmp(t,"tableCell") || !strcmp(t,"tableHeader");
+    *omit=find_mark(n,"notelabComment")!=NULL;
+    if (*omit && !cell) return true;
+    bool hidden_cell=*omit;
     bool inlines=!strcmp(t,"paragraph") || !strcmp(t,"heading") || !strcmp(t,"codeBlock");
-    if (!inlines && strcmp(t,"doc") && strcmp(t,"blockquote") && strcmp(t,"listItem") &&
-        strcmp(t,"orderedList") && strcmp(t,"bulletList")) return true;
+    if (!inlines && !cell && strcmp(t,"table") && strcmp(t,"tableRow") &&
+        strcmp(t,"doc") && strcmp(t,"blockquote") && strcmp(t,"listItem") &&
+        strcmp(t,"orderedList") && strcmp(t,"bulletList") && strcmp(t,"taskList") && strcmp(t,"taskItem")) return true;
     cJSON *content=cJSON_GetObjectItemCaseSensitive(n,"content");
     bool removed=false, footnotes=false;
     for (cJSON *child=content ? content->child : NULL,*next; child; child=next) {
         next=child->next;
-        bool hidden=false;
-        if (!prepare_annotations(p,child,depth+1,&hidden)) return false;
+        bool hidden=hidden_cell;
+        if (!hidden && !prepare_annotations(p,child,depth+1,&hidden)) return false;
         if (hidden) {
             cJSON_Delete(cJSON_DetachItemViaPointer(content,child));
             removed=true;
         } else if (inlines && find_mark(child,"notelabFootnote")) footnotes=true;
     }
     *omit=removed && !content->child;
+    if (cell && *omit) {
+        cJSON *blank=cJSON_CreateObject();
+        if (!append_node(content,blank) || !cJSON_AddStringToObject(blank,"type","paragraph")) return false;
+        *omit=false;
+    }
     return !footnotes || number_footnotes(p,n,content);
 }
 static bool is_reference(const Publisher *p,const cJSON *node) {
@@ -126,25 +130,37 @@ static bool render_reference(Publisher *p,PublishBuffer *b) {
     return puts_b(b,ref);
 }
 static bool escape(PublishBuffer *b,const char *s,bool markdown) {
+    const char *begin=s;
+    size_t last=b->table_cell && markdown ? strlen(s) : 0;
+    while (last && (s[last-1]==' ' || s[last-1]=='\t')) --last;
+    bool leading=true;
     for(;*s;s++) {
-        if(*s=='&') puts_b(b,"&amp;");
+        bool space=*s==' ' || *s=='\t';
+        if (b->table_cell && markdown && space && (leading || (size_t)(s-begin)>=last))
+            puts_b(b,*s==' ' ? "&#32;" : "&#9;");
+        else if(*s=='&') puts_b(b,"&amp;");
         else if(*s=='<') puts_b(b,"&lt;");
         else if(*s=='>') puts_b(b,"&gt;");
         else if(*s=='\"') puts_b(b,"&quot;");
-        else if(*s=='\n') puts_b(b,markdown?"  \n":"<br>");
+        else if(*s=='\n') puts_b(b,markdown?"  \n":b->xhtml?"<br/>":"<br>");
         else {
-            if(markdown && strchr("\\`*_{}[]()#+-.!|~=",*s)) puts_b(b,"\\");
+            if(markdown && (strchr("\\`*_{}[]()#+-.!|~=",*s) || (*s=='%' && s[1]=='%'))) puts_b(b,"\\");
             putn(b,s,1);
         }
+        if (!space) leading=false;
     }
     return !b->failed;
 }
 static bool prefix_ci(const char *s,const char *prefix) {
-    while(*prefix) if(!*s || tolower((unsigned char)*s++)!=*prefix++) return false;
+    while(*prefix) {
+        unsigned char c=(unsigned char)*s++;
+        if(c>='A' && c<='Z') c=(unsigned char)(c+'a'-'A');
+        if(c!=(unsigned char)*prefix++) return false;
+    }
     return true;
 }
-static bool safe_link(const char *s) {
-    if(!*s) return false;
+bool ce_publish_safe_link(const char *s) {
+    if(!s || !*s) return false;
     for(const unsigned char *v=(const unsigned char *)s;*v;v++)
         if(*v<0x20 || *v==0x7f || *v=='\\') return false;
     if(prefix_ci(s,"https://") || prefix_ci(s,"http://") || prefix_ci(s,"mailto:")) return true;
@@ -165,9 +181,10 @@ static bool safe_color(const char *s) {
 static bool html_node(Publisher *,PublishBuffer *,const cJSON *,unsigned);
 static bool valid_block_child(Publisher *p,const cJSON *parent,const cJSON *child) {
     const char *type=value(parent,"type"),*ct=value(child,"type");
+    if(!strcmp(type,"taskList")) return !strcmp(ct,"taskItem") || publish_fail(p,"待办列表结构无效");
     if(!strcmp(type,"bulletList") || !strcmp(type,"orderedList"))
         return !strcmp(ct,"listItem") || publish_fail(p,"列表结构无效");
-    if(!strcmp(ct,"listItem") || !strcmp(ct,"doc") || !strcmp(ct,"text") || !strcmp(ct,"hardBreak"))
+    if(!strcmp(ct,"listItem") || !strcmp(ct,"taskItem") || !strcmp(ct,"doc") || !strcmp(ct,"text") || !strcmp(ct,"hardBreak"))
         return publish_fail(p,"文档块结构无效，请使用 JSON 保留原文");
     return true;
 }
@@ -181,7 +198,15 @@ static bool markdown_code(PublishBuffer *b,const char *text) {
         (text[0]==' ' && text[length-1]==' ' && strspn(text," ")!=length));
     for (size_t i=0;i<=longest;i++) puts_b(b,"`");
     if (pad) puts_b(b," ");
-    puts_b(b,text);
+    if (!b->table_cell) puts_b(b,text);
+    else {
+        size_t slashes=0;
+        for (const char *s=text; *s; ++s) {
+            if (*s=='|') for (size_t i=0;i<=slashes;++i) puts_b(b,"\\");
+            putn(b,s,1);
+            slashes=*s=='\\' ? slashes+1 : 0;
+        }
+    }
     if (pad) puts_b(b," ");
     for (size_t i=0;i<=longest;i++) puts_b(b,"`");
     return !b->failed;
@@ -189,24 +214,33 @@ static bool markdown_code(PublishBuffer *b,const char *text) {
 static bool inline_node(Publisher *p,PublishBuffer *b,const cJSON *node,const char *text,bool markdown,unsigned depth) {
     const char *type=value(node,"type");
     if(depth>64) return publish_fail(p,"文档层级过深，无法发布");
-    if(!strcmp(type,"hardBreak")) return puts_b(b,markdown?"  \n":"<br>");
+    if(!strcmp(type,"hardBreak")) return puts_b(b,markdown?"  \n":b->xhtml?"<br/>":"<br>");
     if(strcmp(type,"text") || !cJSON_IsString(item(node,"text")))
         return publish_fail(p,"包含不支持的行内内容，请使用 JSON 保留原文");
+    if(b->xhtml && text[strspn(text," \t\r\n")]) p->has_content=true;
     const cJSON *marks=item(node,"marks"),*mark;
     if(marks && !cJSON_IsArray(marks)) return publish_fail(p,"无效的文本格式");
     bool html_marks=false,code=false;
+    const char *href=NULL;
     size_t styles=0;
     cJSON_ArrayForEach(mark,marks) {
         const char *mt=value(mark,"type");
         if(!strcmp(mt,"notelabFootnote")) continue;
         styles++;
         if(!strcmp(mt,"code")) code=true;
+        else if(!strcmp(mt,"link")) {
+            if(href) html_marks=true;
+            href=value(item(mark,"attrs"),"href");
+            if(!ce_publish_safe_link(href)) return publish_fail(p,"包含不支持或不安全的链接，请先修改链接");
+        }
         else if(strcmp(mt,"bold") && strcmp(mt,"italic") && strcmp(mt,"strike")) html_marks=true;
     }
     if(markdown && code && styles==1 && *text && !strpbrk(text,"\r\n"))
         return markdown_code(b,text);
     size_t len=strlen(text);
     bool md_marks=markdown && !code && !html_marks && len && !isspace((unsigned char)text[0]) && !isspace((unsigned char)text[len-1]);
+    bool md_link=markdown && href && !html_marks && !code && len;
+    if(md_link) puts_b(b,"[");
     cJSON_ArrayForEach(mark,marks) {
         const char *mt=value(mark,"type"); const cJSON *a=item(mark,"attrs");
         if(!strcmp(mt,"notelabFootnote")) continue;
@@ -224,21 +258,30 @@ static bool inline_node(Publisher *p,PublishBuffer *b,const cJSON *node,const ch
                 escape(b,color,false); puts_b(b,"\">");
             }
         } else if(!strcmp(mt,"link")) {
-            const char *href=value(a,"href");
-            if(!safe_link(href)) return publish_fail(p,"包含不支持或不安全的链接，请先修改链接");
-            puts_b(b,"<a href=\""); escape(b,href,false); puts_b(b,"\">");
+            if(!md_link) { puts_b(b,"<a href=\""); escape(b,value(a,"href"),false); puts_b(b,"\">"); }
         } else return publish_fail(p,"包含不支持的文本格式，请使用 JSON 保留原文");
     }
     escape(b,text,markdown && !code);
     for (mark=marks && marks->child ? marks->child->prev : NULL;mark;) {
         const char *mt=value(mark,"type");
-        if (strcmp(mt,"notelabFootnote"))
+        if (strcmp(mt,"notelabFootnote") && !(md_link && !strcmp(mt,"link")))
             puts_b(b,!strcmp(mt,"bold")?(md_marks?"**":"</strong>"):
                 !strcmp(mt,"italic")?(md_marks?"*":"</em>"):
                 !strcmp(mt,"strike")?(md_marks?"~~":"</del>"):
                 !strcmp(mt,"code")?"</code>":!strcmp(mt,"underline")?"</u>":
                 !strcmp(mt,"highlight")?"</mark>":!strcmp(mt,"link")?"</a>":"</span>");
         mark=mark==marks->child ? NULL : mark->prev;
+    }
+    if(md_link) {
+        bool angle=strpbrk(href," ()")!=NULL;
+        puts_b(b,angle?"](<":"](");
+        if (b->table_cell && strchr(href,'|')) {
+            for (const char *s=href;*s;++s) {
+                if (*s=='|') puts_b(b,"\\");
+                escape(b,(char[2]){*s,0},false);
+            }
+        } else escape(b,href,false);
+        puts_b(b,angle?">)":")");
     }
     return !b->failed;
 }
@@ -270,11 +313,52 @@ static bool inline_children(Publisher *p,PublishBuffer *b,const cJSON *node,bool
     }
     return !b->failed;
 }
+/* The callback returns safe HTML. Convert its HTML void-element syntax and
+ * nonbreaking spaces, retaining quoted attributes and literal escaped markup.
+ * The complete chapter is subsequently checked by a namespace-aware parser. */
+static bool xhtml_atom(PublishBuffer *b,const char *s) {
+    while(*s && !b->failed) {
+        size_t n=strcspn(s,"<&");
+        putn(b,s,n); s+=n;
+        if(!*s) break;
+        if(*s=='&') {
+            if(!strncmp(s,"&nbsp;",6)) { puts_b(b,"&#160;"); s+=6; }
+            else putn(b,s++,1);
+            continue;
+        }
+        if(!strncmp(s,"<!--",4)) {
+            const char *end=strstr(s+4,"-->");
+            if(!end) return false;
+            s=end+3; continue;
+        }
+        const char *end=s+1;
+        char quote=0;
+        for(;*end;end++) {
+            if(quote) { if(*end==quote) quote=0; }
+            else if(*end=='\'' || *end=='"') quote=*end;
+            else if(*end=='>') break;
+        }
+        if(!*end || s[1]=='!' || s[1]=='?') return false;
+        size_t name=strcspn(s+1," \t\r\n/>");
+        static const char *const void_tags[]={"area","base","br","col","embed","hr","img","input",
+                                             "link","meta","param","source","track","wbr"};
+        bool empty=false;
+        for(size_t i=0;i<sizeof void_tags/sizeof *void_tags;i++)
+            if(name==strlen(void_tags[i]) && !memcmp(s+1,void_tags[i],name)) { empty=true; break; }
+        putn(b,s,(size_t)(end-s));
+        if(empty && end[-1]!='/') puts_b(b,"/");
+        puts_b(b,">"); s=end+1;
+    }
+    return !b->failed;
+}
 static bool atom(Publisher *p,PublishBuffer *b,const cJSON *node) {
     if(!p->atom) return publish_fail(p,"引用尚未重新计算，无法发布；请检查文献来源");
     char *html=p->atom(p->context,node,p->error,p->capacity);
     if(!html) return false;
-    bool ok=puts_b(b,html); free(html); return ok;
+    if(*html) p->has_content=true;
+    bool ok=b->xhtml?xhtml_atom(b,html):puts_b(b,html);
+    free(html);
+    return ok || publish_fail(p,"引用内容无法转换为有效的出版标记");
 }
 static bool image_node(Publisher *p,PublishBuffer *b,const cJSON *node) {
     const cJSON *attrs=item(node,"attrs"),*width=item(attrs,"width");
@@ -288,12 +372,13 @@ static bool image_node(Publisher *p,PublishBuffer *b,const cJSON *node) {
     /* Resolver owns trusted generated data/relative URLs. Arbitrary imported
        image URLs never reach this point without explicit resolution. */
     bool safe=!strncmp(url,"data:image/png;base64,",22) || !strncmp(url,"data:image/jpeg;base64,",23) ||
-        !strncmp(url,"data:image/bmp;base64,",22) || (!strncmp(url,"assets/",7) && safe_link(url));
+        !strncmp(url,"data:image/bmp;base64,",22) || (!strncmp(url,"assets/",7) && ce_publish_safe_link(url));
     if(!safe) { free(url); return publish_fail(p,"图片发布地址无效"); }
-    puts_b(b,"<figure><img src=\""); escape(b,url,false); free(url); puts_b(b,"\" alt=\""); escape(b,alt,false);
+    p->has_content=true;
+    puts_b(b,"<figure><img src=\""); xml_escape(b,url); free(url); puts_b(b,"\" alt=\""); xml_escape(b,alt);
     puts_b(b,"\" style=\"max-width:100%;height:auto\"");
     if(width && width->valueint) { char n[40]; snprintf(n,sizeof n," width=\"%d\"",width->valueint); puts_b(b,n); }
-    puts_b(b,">");
+    puts_b(b,b->xhtml?"/>":">");
     if(*caption) { puts_b(b,"<figcaption>"); escape(b,caption,false); puts_b(b,"</figcaption>"); }
     return puts_b(b,"</figure>\n");
 }
@@ -308,6 +393,7 @@ static bool code_text(Publisher *p,PublishBuffer *b,const cJSON *node,bool html)
         }
         if(!strcmp(type,"hardBreak")) { puts_b(b,"\n"); continue; }
         if(strcmp(type,"text") || !cJSON_IsString(item(child,"text"))) return publish_fail(p,"代码块格式无效");
+        if(b->xhtml && text[strspn(text," \t\r\n")]) p->has_content=true;
         const cJSON *mark;
         cJSON_ArrayForEach(mark,item(child,"marks"))
             if(strcmp(value(mark,"type"),"notelabFootnote")) return publish_fail(p,"代码块格式无效");
@@ -316,13 +402,42 @@ static bool code_text(Publisher *p,PublishBuffer *b,const cJSON *node,bool html)
     }
     return !b->failed;
 }
+static bool heading_anchor(Publisher *p,PublishBuffer *b,int level,const cJSON *content) {
+    char id[48];
+    snprintf(id,sizeof id,"heading-%zu",++p->heading_count);
+    PublishBuffer label={0};
+    const cJSON *child;
+    cJSON_ArrayForEach(child,content)
+        puts_b(&label,!strcmp(value(child,"type"),"hardBreak")?" ":value(child,"text"));
+    const char *text=label.data?label.data:"";
+    bool ok=!label.failed && p->heading(p->heading_context,level,id,text[strspn(text," \t\r\n")]?text:"无标题");
+    free(label.data);
+    return ok && puts_b(b," id=\"") && puts_b(b,id) && puts_b(b,"\"");
+}
+typedef struct { Publisher *publisher; PublishBuffer *out; unsigned depth; } TablePublication;
+static bool table_tag(void *context,const char *s) {
+    TablePublication *t=context;
+    return puts_b(t->out,s);
+}
+static bool table_paragraph(void *context,const cJSON *p,bool compact) {
+    TablePublication *t=context;
+    if (compact && !*value(item(p,"attrs"),"textAlign"))
+        return inline_children(t->publisher,t->out,p,false,t->depth+3);
+    return html_node(t->publisher,t->out,p,t->depth+3);
+}
+static bool html_table(Publisher *p,PublishBuffer *b,const cJSON *node,unsigned depth) {
+    TablePublication t={p,b,depth};
+    p->has_content=true;
+    return ce_table_write_html(node,&(CeTableHtml){&t,table_tag,NULL,table_paragraph}) && puts_b(b,"\n");
+}
 static bool html_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsigned depth) {
     if(depth>64) return publish_fail(p,"文档层级过深，无法发布");
     const char *type=value(node,"type"),*tag=NULL; char heading[8];
     const cJSON *attrs=item(node,"attrs"),*content=item(node,"content"),*child;
     if(!strcmp(type,"zoteroCitationBlock") || !strcmp(type,"zoteroEndnoteSection")) return atom(p,b,node);
     if(!strcmp(type,"image")) return image_node(p,b,node);
-    if(!strcmp(type,"horizontalRule")) return puts_b(b,"<hr>\n");
+    if(!strcmp(type,"table")) return html_table(p,b,node,depth);
+    if(!strcmp(type,"horizontalRule")) { p->has_content=true; return puts_b(b,b->xhtml?"<hr/>\n":"<hr>\n"); }
     if(!strcmp(type,"codeBlock")) return puts_b(b,"<pre><code>") && code_text(p,b,node,true) && puts_b(b,"</code></pre>\n");
     if(!strcmp(type,"blockquote")) tag="blockquote";
     else if(!strcmp(type,"paragraph")) tag="p";
@@ -331,12 +446,16 @@ static bool html_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsigned d
         if(!cJSON_IsNumber(level) || level->valuedouble<1 || level->valuedouble>6 || level->valueint!=level->valuedouble)
             return publish_fail(p,"标题级别无效");
         snprintf(heading,sizeof heading,"h%d",level->valueint); tag=heading;
-    } else if(!strcmp(type,"bulletList")) tag="ul";
+    } else if(!strcmp(type,"bulletList") || !strcmp(type,"taskList")) tag="ul";
     else if(!strcmp(type,"orderedList")) tag="ol";
-    else if(!strcmp(type,"listItem")) tag="li";
+    else if(!strcmp(type,"listItem") || !strcmp(type,"taskItem")) tag="li";
     else if(strcmp(type,"doc") || depth) return publish_fail(p,"包含不支持的文档结构，请使用 JSON 保留原文");
     if(tag) {
         puts_b(b,"<"); puts_b(b,tag);
+        if(!strcmp(type,"taskList")) puts_b(b," class=\"task-list\"");
+        if(!strcmp(type,"taskItem")) puts_b(b," class=\"task-item\"");
+        if(p->heading && tag==heading && heading[1]<='2' &&
+           !heading_anchor(p,b,heading[1]-'0',content)) return false;
         const char *align=value(attrs,"textAlign");
         if(*align) {
             if(strcmp(align,"left") && strcmp(align,"right") && strcmp(align,"center") && strcmp(align,"justify"))
@@ -350,6 +469,11 @@ static bool html_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsigned d
             snprintf(n,sizeof n," start=\"%d\"",start->valueint); puts_b(b,n);
         }
         puts_b(b,">");
+        if(!strcmp(type,"taskItem")) {
+            puts_b(b,"<input type=\"checkbox\" disabled=\"disabled\"");
+            if(cJSON_IsTrue(item(attrs,"checked"))) puts_b(b," checked=\"checked\"");
+            puts_b(b,"/> ");
+        }
     }
     if(!strcmp(type,"paragraph") || !strcmp(type,"heading")) {
         if(!inline_children(p,b,node,false,depth)) return false;
@@ -363,10 +487,98 @@ static bool html_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsigned d
     if(tag) { puts_b(b,"</"); puts_b(b,tag); puts_b(b,">\n"); }
     return !b->failed;
 }
+/* A GFM delimiter row describes a whole column. Use the first explicit
+ * alignment in that column, starting with its heading. */
+static bool pipe_paragraph(const cJSON *p,bool authoring) {
+    if (!p || p->next || *value(item(p,"attrs"),"textAlign")) return false;
+    const cJSON *run,*mark;
+    cJSON_ArrayForEach(run,item(p,"content")) {
+        const char *text=value(run,"text");
+        if (strcmp(value(run,"type"),"text") || strpbrk(text,"\r\n")) return false;
+        unsigned styles=0;
+        bool code=false;
+        cJSON_ArrayForEach(mark,item(run,"marks")) {
+            const char *type=value(mark,"type");
+            if (!strcmp(type,"notelabFootnote") && !authoring) continue;
+            ++styles;
+            if (!strcmp(type,"code")) code=true;
+            else if (strcmp(type,"bold") && strcmp(type,"italic") && strcmp(type,"strike") &&
+                     strcmp(type,"link")) return false;
+        }
+        if (code && styles>1) return false;
+        if (styles && !code && *text && (isspace((unsigned char)*text) ||
+            isspace((unsigned char)text[strlen(text)-1]))) return false;
+    }
+    return true;
+}
+static bool editable_html_cell(PublishBuffer *b,const cJSON *cell) {
+    char *html=ce_document_cell_html(cell);
+    if (!html) return false;
+    /* A paragraph fragment remains on one pipe row. Numeric entities also
+     * work inside quoted HTML attributes and inline code. */
+    for (const char *s=html;*s && !b->failed;++s) {
+        if (*s=='|') puts_b(b,"&#124;");
+        else if (*s=='\n') puts_b(b,"&#10;");
+        else if (*s=='\r') puts_b(b,"&#13;");
+        else putn(b,s,1);
+    }
+    free(html);
+    return !b->failed;
+}
+static bool markdown_table(Publisher *p,PublishBuffer *b,const cJSON *node,unsigned depth,bool authoring) {
+    const cJSON *rows=item(node,"content"),*header=rows->child,*row,*cell;
+    const char *align[CE_TABLE_MAX_COLS]={0};
+    bool pipe=true;
+    cJSON_ArrayForEach(row,rows) {
+        size_t i=0;
+        cJSON_ArrayForEach(cell,item(row,"content")) {
+            const char *a=value(item(cell,"attrs"),"textAlign");
+            if (!align[i] || !*align[i]) align[i]=a;
+            if (!authoring && !pipe_paragraph(item(cell,"content")->child,false)) pipe=false;
+            ++i;
+        }
+    }
+    if (!pipe) return html_table(p,b,node,depth) && puts_b(b,"\n");
+    cJSON_ArrayForEach(row,rows) {
+        puts_b(b,"|");
+        cJSON_ArrayForEach(cell,item(row,"content")) {
+            puts_b(b," ");
+            b->table_cell=true;
+            const cJSON *para=item(cell,"content")->child;
+            bool ok=authoring && !pipe_paragraph(para,true) ? editable_html_cell(b,cell) :
+                    inline_children(p,b,para,true,depth+3);
+            b->table_cell=false;
+            if (!ok) return false;
+            puts_b(b," |");
+        }
+        puts_b(b,"\n");
+        if (row==header) {
+            puts_b(b,"|");
+            size_t i=0;
+            cJSON_ArrayForEach(cell,item(row,"content")) {
+                const char *a=align[i++];
+                puts_b(b,!strcmp(a,"center") ? " :---: |" : !strcmp(a,"right") ? " ---: |" :
+                         !strcmp(a,"left") ? " :--- |" : " --- |");
+            }
+            puts_b(b,"\n");
+        }
+    }
+    return puts_b(b,"\n");
+}
+char *ce_document_table_source(const CeDocument *doc,size_t index) {
+    const cJSON *table=ce_document_block_node(doc,index);
+    if (strcmp(value(table,"type"),"table")) return NULL;
+    Publisher p={.format=CE_PUBLISH_MARKDOWN};
+    PublishBuffer b={0};
+    if (!markdown_table(&p,&b,table,0,true)) { free(b.data); return NULL; }
+    while (b.size && b.data[b.size-1]=='\n') b.data[--b.size]=0;
+    return b.data;
+}
 static bool markdown_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsigned depth) {
     if(depth>64) return publish_fail(p,"文档层级过深，无法发布");
     const char *type=value(node,"type"); const cJSON *attrs=item(node,"attrs"),*content=item(node,"content"),*child;
     if(!strcmp(type,"image")) return image_node(p,b,node) && puts_b(b,"\n");
+    if(!strcmp(type,"table")) return markdown_table(p,b,node,depth,false);
     if(!strcmp(type,"horizontalRule")) return puts_b(b,"---\n\n");
     if(!strcmp(type,"codeBlock")) {
         const char *lang=value(attrs,"language"); size_t language_length=strlen(lang);
@@ -399,8 +611,9 @@ static bool markdown_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsign
         return inline_children(p,b,node,true,depth) && puts_b(b,"\n\n");
     }
     if(content && !cJSON_IsArray(content)) return publish_fail(p,"无效的文档内容");
-    if(!strcmp(type,"bulletList") || !strcmp(type,"orderedList")) {
-        bool ordered=!strcmp(type,"orderedList"); int number=1;
+    if(!strcmp(type,"bulletList") || !strcmp(type,"orderedList") || !strcmp(type,"taskList")) {
+        bool ordered=!strcmp(type,"orderedList"), task=!strcmp(type,"taskList");
+        int number=1;
         const cJSON *start=item(attrs,"start");
         if(ordered && start) {
             if(!cJSON_IsNumber(start) || start->valuedouble<0 || start->valuedouble>999999999 || start->valueint!=start->valuedouble)
@@ -408,7 +621,7 @@ static bool markdown_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsign
             number=start->valueint;
         }
         cJSON_ArrayForEach(child,content) {
-            if(strcmp(value(child,"type"),"listItem")) return publish_fail(p,"列表结构无效");
+            if(!valid_block_child(p,node,child)) return false;
             PublishBuffer nested={0};
             bool ok=markdown_node(p,&nested,child,depth+1);
             if(!ok) { free(nested.data); return false; }
@@ -416,26 +629,33 @@ static bool markdown_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsign
             size_t pad=strlen(marker),end=nested.size;
             while(end && nested.data[end-1]=='\n') --end;
             puts_b(b,marker);
+            if(task)
+                puts_b(b,cJSON_IsTrue(item(item(child,"attrs"),"checked"))?"[x] ":"[ ] ");
             for(size_t i=0;i<end;i++) {
                 putn(b,nested.data+i,1);
-                if(nested.data[i]=='\n' && i+1<end) for(size_t j=0;j<pad;j++) puts_b(b," ");
+                if(nested.data[i]=='\n' && i+1<end && (!task || nested.data[i+1]!='\n'))
+                    for(size_t j=0;j<pad;j++) puts_b(b," ");
             }
-            puts_b(b,"\n\n"); free(nested.data);
+            puts_b(b,task && child->next?"\n":"\n\n"); free(nested.data);
             if(ordered && number==999999999 && child->next) return publish_fail(p,"列表编号过大");
             ++number;
         }
         return !b->failed;
     }
-    if(strcmp(type,"listItem") && (strcmp(type,"doc") || depth))
+    if(strcmp(type,"listItem") && strcmp(type,"taskItem") && (strcmp(type,"doc") || depth))
         return publish_fail(p,"包含不支持的文档结构，请使用 JSON 保留原文");
-    cJSON_ArrayForEach(child,content)
+    cJSON_ArrayForEach(child,content) {
+        if(!strcmp(type,"taskItem") && !strcmp(value(child,"type"),"taskList") &&
+           b->size>=2 && !memcmp(b->data+b->size-2,"\n\n",2))
+            b->data[--b->size]=0;
         if(!valid_block_child(p,node,child) || !markdown_node(p,b,child,depth+1)) return false;
+    }
     return !b->failed;
 }
 static bool footnote_footer(Publisher *p, PublishBuffer *b) {
     if (!p->count) return true;
     bool html=p->format==CE_PUBLISH_HTML;
-    if (html) puts_b(b,"<section class=\"notelab-footnotes\"><hr><ol>");
+    if (html) puts_b(b,b->xhtml?"<section class=\"notelab-footnotes\"><hr/><ol>":"<section class=\"notelab-footnotes\"><hr><ol>");
     for (size_t i=0;i<p->count;i++) {
         char marker[80];
         snprintf(marker,sizeof marker,html ? "<li id=\"fn-%zu\">" : "[^%zu]: ",i+1);
@@ -463,19 +683,18 @@ static bool footnote_footer(Publisher *p, PublishBuffer *b) {
 static bool preview_footer(Publisher *p,cJSON *root) {
     if (!p->count) return true;
     cJSON *blocks=cJSON_GetObjectItemCaseSensitive(root,"content");
+    if (!cJSON_IsArray(blocks)) return false;
     cJSON *rule=cJSON_CreateObject();
-    if (!rule) return false;
-    cJSON_AddItemToArray(blocks,rule);
+    if (!append_node(blocks,rule)) return false;
     if (!cJSON_AddStringToObject(rule,"type","horizontalRule")) return false;
     for (size_t i=0;i<p->count;i++) {
         cJSON *para=cJSON_CreateObject();
-        if (!para) return false;
-        cJSON_AddItemToArray(blocks,para);
+        if (!append_node(blocks,para)) return false;
         if (!cJSON_AddStringToObject(para,"type","paragraph")) return false;
         cJSON *content=cJSON_AddArrayToObject(para,"content");
         char label[32]; snprintf(label,sizeof label,"[%zu] ",i+1);
-        if (!content || !cJSON_AddItemToArray(content,publish_text(label)) ||
-            !cJSON_AddItemToArray(content,publish_text(p->notes[i].note))) return false;
+        if (!content || !append_node(content,publish_text(label)) ||
+            !append_node(content,publish_text(p->notes[i].note))) return false;
     }
     return true;
 }
@@ -485,8 +704,10 @@ char *ce_document_publish(const CeDocument *document,CePublishFormat format,CePu
 }
 static char *publish(const CeDocument *document,CePublishFormat format,CePublishAtomHtml resolver,
                      void *context,CePublishImageUrl images,void *image_context,char *error,size_t capacity,
-                     CeDocument *preview) {
-    Publisher p={resolver,context,images,image_context,error,capacity,format}; PublishBuffer out={0};
+                     CeDocument *preview,CePublishHeading heading,void *heading_context) {
+    Publisher p={.atom=resolver,.context=context,.image=images,.image_context=image_context,.error=error,
+                 .capacity=capacity,.format=format,.heading=heading,.heading_context=heading_context};
+    PublishBuffer out={.xhtml=heading!=NULL};
     if(error && capacity) *error=0;
     if(!document) { publish_fail(&p,"没有可发布的文档"); return NULL; }
     char *json=ce_document_export_json(document);
@@ -499,6 +720,7 @@ static char *publish(const CeDocument *document,CePublishFormat format,CePublish
         (format==CE_PUBLISH_HTML?html_node(&p,&out,root,0):
          format==CE_PUBLISH_MARKDOWN && markdown_node(&p,&out,root,0)) &&
         footnote_footer(&p,&out) && puts_b(&out,"");
+    if(ok && out.xhtml && !p.has_content) ok=publish_fail(&p,"EPUB 章节没有可发布的内容");
     if (ok && preview) {
         char *projected=preview_footer(&p,root) ? ce_csl_json_print_exact_with_limit(root,LIMIT) : NULL;
         ok=projected && ce_document_import(preview,projected,CE_FORMAT_JSON,error,capacity);
@@ -514,28 +736,33 @@ static char *publish(const CeDocument *document,CePublishFormat format,CePublish
 }
 char *ce_document_publish_images(const CeDocument *document,CePublishFormat format,CePublishAtomHtml resolver,
                                  void *context,CePublishImageUrl images,void *image_context,char *error,size_t capacity) {
-    return publish(document,format,resolver,context,images,image_context,error,capacity,NULL);
+    return publish(document,format,resolver,context,images,image_context,error,capacity,NULL,NULL,NULL);
+}
+char *ce_document_publish_xhtml(const CeDocument *doc,CePublishAtomHtml atom,void *context,
+                                CePublishImageUrl image,void *images,CePublishHeading heading,
+                                void *heading_context,char *error,size_t capacity) {
+    return publish(doc,CE_PUBLISH_HTML,atom,context,image,images,error,capacity,NULL,heading,heading_context);
 }
 bool ce_document_prepare_publish_preview(CeDocument *snapshot,CePublishAtomHtml resolver,void *context,
                                          CePublishImageUrl images,void *image_context,char *error,size_t capacity) {
-    char *html=publish(snapshot,CE_PUBLISH_HTML,resolver,context,images,image_context,error,capacity,snapshot);
+    char *html=publish(snapshot,CE_PUBLISH_HTML,resolver,context,images,image_context,error,capacity,snapshot,NULL,NULL);
     if (!html) return false;
     free(html);
     return true;
 }
 
-char *ce_document_publish_html_page(const char *body) {
-    if(!body) return NULL;
+char *ce_document_publish_html_page_styled(const char *body,const char *title,CeExportStyle style,const char *custom_css) {
+    const char *css=ce_publish_style_css(style);
+    if(!body || !css || (custom_css && !ce_publish_style_validate_css(custom_css,strlen(custom_css),NULL,0))) return NULL;
     PublishBuffer b={0};
-    const char *head="<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>"
-        "*{box-sizing:border-box}html{color:#1e2430;background:#fff}body{max-width:768px;margin:0 auto;padding:24px;font:20px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}"
-        "h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.2em 0 .55em}p,ul,ol,pre,blockquote,figure{margin:0 0 1em}"
-        "blockquote{border-left:3px solid #9bb4a7;padding:.4em 1em;background:#f3f6f4}blockquote p:last-child{margin-bottom:0}"
-        "pre{background:#f0f3f7;padding:16px;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:ui-monospace,monospace}"
-        "img{max-width:100%;height:auto}figure{margin-left:0;margin-right:0}figcaption{font-size:.8em;color:#59666d;margin-top:.4em}"
-        "a{color:#1f5fc6;text-decoration:underline}hr{border:0;border-top:1px solid #aab7b1;margin:1.5em 0}"
-        "@media(max-width:440px){body{padding:24px;font-size:20px}}"
-        "</style></head><body>\n";
-    if(!puts_b(&b,head) || !puts_b(&b,body) || !puts_b(&b,"</body></html>\n")) { free(b.data);return NULL; }
+    puts_b(&b,"<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+    if(title) { puts_b(&b,"<title>"); xml_escape(&b,title); puts_b(&b,"</title>"); }
+    puts_b(&b,"<style>"); puts_b(&b,css);
+    if(custom_css && *custom_css) { puts_b(&b,"\n"); puts_b(&b,custom_css); }
+    puts_b(&b,"</style></head><body>\n"); puts_b(&b,body); puts_b(&b,"</body></html>\n");
+    if(b.failed) { free(b.data); return NULL; }
     return b.data;
+}
+char *ce_document_publish_html_page(const char *body) {
+    return ce_document_publish_html_page_styled(body,NULL,CE_EXPORT_STYLE_BLOG,NULL);
 }

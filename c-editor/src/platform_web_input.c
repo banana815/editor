@@ -231,14 +231,15 @@ EM_JS(void, init_js, (void), {
         var workspace = !e.altKey && e.shiftKey && ['f','o','t','p','m'].includes(e.key.toLowerCase());
         var alignment = target === 1 && !e.altKey && e.shiftKey && ['l','e','r','j'].includes(e.key.toLowerCase());
         var key = e.key.toLowerCase();
-        var writingPanel = target === 1 && !e.altKey &&
-            ((e.shiftKey && key === 'd') || (!e.shiftKey && key === 'p'));
+        var writingPanel = target === 1 && (
+            (!e.altKey && ((e.shiftKey && key === 'd') || (!e.shiftKey && key === 'p'))) ||
+            (e.altKey && !e.shiftKey && (key === 's' || e.code === 'KeyS')));
         if (!command && !e.altKey && target === 1 && Module.editorDashboardKeys &&
             (key === 'f6' || (Module.editorDashboardKeys === 2 && key === 'tab'))) e.preventDefault();
         var writingMark = target === 1 && (
             (!e.altKey && !e.shiftKey && (key === '`' || e.code === 'Backquote')) ||
             (!e.altKey && e.shiftKey && key === 'x') ||
-            (e.altKey && !e.shiftKey && (key === 'm' || key === 'n' || e.code === 'KeyM' || e.code === 'KeyN')));
+            (e.altKey && !e.shiftKey && (['m','n','x'].includes(key) || ['KeyM','KeyN','KeyX'].includes(e.code))));
         var replace = !e.altKey && e.key.toLowerCase() === 'h';
         var link = !e.altKey && e.key.toLowerCase() === 'k';
         if (command && (heading || workspace || writingPanel || alignment || writingMark || replace || link)) e.preventDefault();
@@ -364,18 +365,16 @@ EM_JS(void, init_js, (void), {
         input.value = "";
     });
     input.addEventListener('blur', function() { if (composing) send(1, ""); clear(); });
-    canvas.addEventListener('pointerdown', function(e) {
-        if (e.pointerType==='touch') _platform_web_input_pointer_begin();
+    canvas.addEventListener('pointerdown', function() {
+        _platform_web_input_pointer_begin();
     },true);
     // SDL registered its pointer listener before this bridge. Drain the queued
     // events now, while the browser still recognizes the trusted gesture.
     canvas.addEventListener('pointerup', function(e) {
         var requested=_platform_web_input_pointer_finish();
         if (!enabled) return;
-        if (e.pointerType==='touch') {
-            if (requested) input.focus({preventScroll:true});
-            return;
-        }
+        if (requested) { input.focus({preventScroll:true}); return; }
+        if (e.pointerType==='touch') return;
         var rect = canvas.getBoundingClientRect(), area = Module.editorInputArea;
         var x = (e.clientX - rect.left) * canvas.width / rect.width;
         var y = (e.clientY - rect.top) * canvas.height / rect.height;

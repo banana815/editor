@@ -13,7 +13,7 @@ static inline NSArray<UTType *> *notelab_import_types(PlatformImportKind kind) {
             @[UTTypeJSON, UTTypeHTML, UTTypePlainText]];
         /* Explicit extensions also cover provider-specific Markdown UTTypes.
          * Unknown tags can return nil; never put nil in a picker type array. */
-        for (NSString *extension in @[@"json", @"html", @"htm", @"md", @"txt"]) {
+        for (NSString *extension in @[@"json", @"html", @"htm", @"md", @"markdown", @"txt"]) {
             UTType *type = [UTType typeWithFilenameExtension:extension];
             if (type && ![types containsObject:type]) [types addObject:type];
         }

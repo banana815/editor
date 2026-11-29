@@ -1,5 +1,27 @@
 # 项目状态与开发交接
 
+## 当前开发分支（2026-11-29）
+
+`codex/longform-publishing` 已完成 Milestone A、B、C 及 Wave D1–D6。D6 加入纯 C11 待办清单（`taskList`/`taskItem`），支持 `- [ ] ` / `- [x] ` / `[ ] ` / `[x] ` 实时输入、`Ctrl/Cmd+Alt+X` 与工具栏“待办”切换、回车续行与空项退出，以及 Markdown/HTML/JSON/EPUB 3/DOCX/剪贴板片段/差异对比全链路支持。操作入口和格式限制见 [写作工作区](README.md#writing-workspace) 与 [Markdown 导入](README.md#native-markdown-and-legacy-imports)。
+
+| 功能 | 本分支已验证的行为 |
+| --- | --- |
+| 写作与导航 | 行内代码、删除线、草稿注释、轻脚注及可撤销的行内 Markdown 输入；待办清单（`- [ ]` / `- [x]`，`Ctrl/Cmd+Alt+X`）与 GFM/TipTap 表格编辑与渲染。仪表盘可分别设置文章与分组的目标、单位、模式和截止日。分组进度计入当前草稿和子组正文，跳过素材页，并按截止日显示每日需写量。快速打开可按文件名、分组、标签、备注或本文标题跳转。 |
+| 文章组织与组稿 | 嵌套逻辑分组、自定义篇序、可保存的组合筛选。光标处拆篇会创建相邻的新篇，合并下一篇后可从回收站找回原篇。整组导出依写作顺序读取正文，纳入当前草稿并跳过素材页。 |
+| 参考与检索 | 参考对照显示另一篇已保存文章，支持独立滚动和全文复制。查找支持前后跳转、位置与总数、区分大小写和整词匹配。跨篇搜索可限定当前分组，替换在当前文章中一次提交。 |
+| 发布 | 博客、书稿、学术、打印四种预设均可搭配本地 CSS。排版页记住所选样式，单篇和整组 HTML、含图 HTML 包及 EPUB 3 共用该选择。样式缺失或无效时，导出采用内置预设并提示。纯 C EPUB 3 输出导航、章节、待办清单、表格和图片，DOCX 输出 Word 列表、待办符号、原生表格、超链接、图片和原生脚注。发布时省略草稿注释，并从来源快照重新计算引用。 |
+| 修订、排版与导入 | 离线校对可定位九类问题。智能标点支持破折号、省略号和撤销。聚焦范围可以关闭或选段落、句子、视觉行。C11 导入器将 `.md`、`.markdown`（含表格与待办清单）导入为新笔记，旧 HTML-in-MD 文件继续走富文本导入路径。 |
+
+**D6 本机验证。** Windows MSVC Debug 全目标构建通过，编译器零警告。CTest **64/64（100%）**，耗时 **66.30 秒**（新增 `document_tasks` 核心/导出/片段/差异回归，并在 `app_writing` 中补充实时待办输入、`Ctrl/Cmd+Alt+X` 切换与 IME 守卫回归）。单独运行 Node 的 `test_web_input_bridge.mjs`（含 `Ctrl/Cmd+Alt+X` 浏览器默认行为拦截）、`test_export_bridge.mjs` 和 `test_import_bridge.mjs` 也全部通过（**3/3**），三项均已计入 CTest。检查使用隔离笔记目录与桥接夹具。
+
+D2 的逐点分配失败回归覆盖 EPUB、DOCX、样式读取、脚注预览、拆篇、合篇、整组编译、修订报告和参考视图。测试核对失败后原文、已有输出以及跟踪的内存块与字节数。Windows Debug CRT 还检查普通堆分配、图片处理和 ZIP 组装。写作侧车文件的回归同时核对磁盘内容。
+
+D5 回归核对样式列表的 64 项上限、64 KiB 文件边界、原子替换和分配失败后的原文件。整库备份和恢复暂存均校验 `.notelab-writing/styles/*.css`，包括未选用的样式。恢复测试逐字节核对 CSS 及 `customStyle` 偏好。仪表盘回归检查实际绘制的分组进度条、每日需写量、编辑与撤销，以及重新打开工作区后的设置。
+
+**待验证范围。** 本分支仍需远端应用和 CSL 工作流、Linux sanitizer、实际 WASM 应用的浏览器回归（含 6 倍 CPU 文献测试），以及 Android 和 iOS 的 SDK 构建、模拟器启动和实体设备交互。下列标签、运行记录和 WASM 哈希均属于各自的历史检查点。
+
+## 历史发布记录
+
 更新：2026-11-28（北京时间）。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
 ## 0.5.0 范围与本机验证
@@ -129,7 +151,7 @@ f25cb1f91c877f0fd9b557414645529df07c0e0892a3fb4988aaf35d303f639c
 
 当时按用户要求，推送并触发编译后结束，未等待远端检查完成。此约定仅适用于该次整理；当前任务要求跟进构建并发布 Release。
 
-## 尚未完成
+## Milestone A 本机检查点
 
 本分支已实现段落对齐快捷键（`Ctrl/Cmd+Shift+L/E/R/J`）及面向纯写作体验的 Milestone A 全部核心能力：
 - **纯写作标记与行内 Markdown**：新增行内代码（`Ctrl/Cmd+\`` / `` `code` ``）、删除线（`Ctrl/Cmd+Shift+X` / `~~text~~`）、导出/预览自动剔除的草稿注释（`Ctrl/Cmd+Alt+M` / `%%note%%`）与独立于 Zotero 的通用轻脚注（`Ctrl/Cmd+Alt+N`，导出自动顺序编号并生成尾注）；支持实时行内 Markdown 自动转换（一步可撤销，排除粘贴、代码块与 IME 预编辑，可在仪表盘开关）。
@@ -137,6 +159,8 @@ f25cb1f91c877f0fd9b557414645529df07c0e0892a3fb4988aaf35d303f639c
 - **写作仪表盘、Quick Open 与纸感主题**：新增右侧非阻塞写作仪表盘（`Ctrl/Cmd+Shift+D`，含概览/目标与打卡、大纲、备注与注释/脚注跳转、4 套纸感主题与字号/行距/栏宽调节）以及 Quick Open 模糊快跳（`Ctrl/Cmd+P`，支持文件名/分组/标签/备注及 `#` 标题过滤），并同步更新浏览器快捷键拦截桥接。
 
 2026-11-29 在本机 Windows 上完成 MSVC Debug 全目标构建，CTest **57/57** 通过（54.76 秒），包含新增的 `app_dashboard` 及更新后的 `document`、`document_faults`、`document_publish`、`document_slice`、`document_diff`、`writing_store`、`writing_stats`、`workspace_backup`、`rich_layout`、`app_writing`、`app_manager`、`app_recovery` 与 `web_input_bridge`；`node c-editor/tests/test_web_input_bridge.mjs` 单独运行也已通过。以上改动仍待远端 CI、Linux Sanitizer、真实浏览器中的 WebAssembly 应用以及 Android 和 iOS 验证。
+
+## 尚未完成
 
 旧清单中的输入合并撤销、已有链接编辑、鼠标多击选区已在 0.4.0 实现；H1–H6、Markdown 标题输入和列表切换已在 0.3.x 实现。各功能的本轮验证以当前检查表及实际 CI 为准。
 

@@ -1,4 +1,5 @@
 #include "document_publish.h"
+#include "fault_alloc.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,4 +113,44 @@ static void malformed_footnotes(void) {
     assert(!strcmp(ce_document_text(doc),"original") && !ce_document_can_undo(doc));
     ce_document_free(doc);
 }
-int main(void) { article(); styled_and_links(); unsupported(); writing_marks(); malformed_footnotes(); return 0; }
+static void preview_allocation_failures(void) {
+    fault_install_json_hooks();
+    CeDocument *doc=ce_document_new();
+    const char *source="<p><span data-notelab-comment=\"1\">draft</span>"
+        "<span data-notelab-footnote=\"first note\">one</span> and "
+        "<span data-notelab-footnote=\"second note\">two</span></p>";
+    assert(doc && ce_document_import(doc,source,CE_FORMAT_HTML,error,sizeof error));
+    assert(ce_document_insert(doc,0,"saved "));
+    ce_document_mark_saved(doc);
+    assert(ce_document_insert(doc,0,"redo ") && ce_document_undo(doc));
+    char *before=ce_document_export_json(doc); assert(before);
+    CeDocument *preview=load(before);
+    fault_begin(0);
+    assert(ce_document_prepare_publish_preview(preview,NULL,NULL,NULL,NULL,error,sizeof error));
+    size_t calls=fault_end();
+    assert(calls && strstr(ce_document_text(preview),"[1] first note\n[2] second note"));
+    ce_document_free(preview);
+    const char *text=ce_document_text(doc);
+    uint64_t revision=ce_document_revision(doc);
+    size_t live=fault_live,bytes=fault_bytes;
+    for(size_t point=1;point<=calls;point++) {
+        fault_begin(point);
+        assert(!ce_document_prepare_publish_preview(doc,NULL,NULL,NULL,NULL,error,sizeof error));
+        fault_end();
+        assert(*error && fault_live==live && fault_bytes==bytes);
+        assert(ce_document_text(doc)==text && ce_document_revision(doc)==revision);
+        assert(!ce_document_is_modified(doc) && ce_document_can_undo(doc) && ce_document_can_redo(doc));
+        char *after=ce_document_export_json(doc);
+        assert(after && !strcmp(before,after)); free(after);
+    }
+    assert(ce_document_redo(doc) && !strncmp(ce_document_text(doc),"redo saved ",11));
+    free(before); ce_document_free(doc);
+    assert(!fault_live && !fault_bytes);
+    cJSON_InitHooks(NULL);
+    printf("Footnote preview retained the document at %zu persistent JSON allocation failures\n",calls);
+}
+int main(void) {
+    article(); styled_and_links(); unsupported(); writing_marks(); malformed_footnotes();
+    preview_allocation_failures();
+    return 0;
+}
