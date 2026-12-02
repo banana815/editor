@@ -152,11 +152,14 @@ static void test_longform_input(App *a) {
 #include "line_marker_checks.inc"
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
-    char *args[]={"writing-test","--notes",argv[1],"--font",argv[2]};
+    /* Each invocation starts with fresh writing preferences and article positions. */
+    char *notes=NULL;
+    assert(SDL_asprintf(&notes,"%s/run-%llu",argv[1],(unsigned long long)SDL_GetPerformanceCounter())>=0);
+    char *args[]={"writing-test","--notes",notes,"--font",argv[2]};
     assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE); App *a=state;
     free(a->active); a->active=copy_string("writing.json"); assert(a->active);
     test_heading_keys(a); test_markdown_headings(a); test_list_toggle(a);
     test_failed_heading_preserves_document(a); test_longform_input(a);
     test_line_marker(a);
-    SDL_AppQuit(a,SDL_APP_SUCCESS); puts("application writing commands passed"); return 0;
+    SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); puts("application writing commands passed"); return 0;
 }

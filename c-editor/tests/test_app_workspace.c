@@ -430,7 +430,10 @@ static void check_position_geometry(App *a) {
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
     check_writing_viewport();
-    char *args[]={"workspace-test","--notes",argv[1],"--font",argv[2]};
+    /* Each invocation starts with fresh writing preferences and article positions. */
+    char *notes=NULL;
+    assert(SDL_asprintf(&notes,"%s/run-%llu",argv[1],(unsigned long long)SDL_GetPerformanceCounter())>=0);
+    char *args[]={"workspace-test","--notes",notes,"--font",argv[2]};
     assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE); App *a=state;
     check_toolbar(a,320,568); check_toolbar(a,390,844); check_toolbar(a,320,220);
     check_toolbar(a,640,168); check_toolbar(a,699,760); check_toolbar(a,700,760); check_toolbar(a,1100,760);
@@ -507,6 +510,6 @@ int main(int argc,char **argv) {
     check_position_geometry(a);
     article_excerpt_checks(a);
     book_picker_checks(a);
-    SDL_AppQuit(a,SDL_APP_SUCCESS);
+    SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes);
     return 0;
 }

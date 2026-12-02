@@ -456,7 +456,10 @@ int main(int argc,char **argv) {
     _set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
 #endif
     assert(argc>=3); void *state=NULL;
-    char *args[]={"editing-test","--notes",argv[1],"--font",argv[2]};
+    /* Each invocation starts with fresh writing preferences and article positions. */
+    char *notes=NULL;
+    assert(SDL_asprintf(&notes,"%s/run-%llu",argv[1],(unsigned long long)SDL_GetPerformanceCounter())>=0);
+    char *args[]={"editing-test","--notes",notes,"--font",argv[2]};
     assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE); App *a=state;
     free(a->active); a->active=copy_string("editing.json"); assert(a->active);
     NoteResult created=note_store_create(&a->store,a->active,"",0);
@@ -464,5 +467,5 @@ int main(int argc,char **argv) {
     test_groups(a); test_preedit_geometry(a); test_vertical_navigation(a); test_typewriter(a); test_writing_zoom(a);
     test_links(a); test_mouse(a); test_clicked_link(a); test_failed_group(a);
     test_tool_selection_state(a); test_outline_context(a);
-    SDL_AppQuit(a,SDL_APP_SUCCESS); puts("editing history, links and mouse selections passed"); return 0;
+    SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); puts("editing history, links and mouse selections passed"); return 0;
 }
