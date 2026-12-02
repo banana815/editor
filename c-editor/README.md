@@ -142,7 +142,11 @@ drawn by the editor.
 | Article management | Ctrl/Cmd+Shift+M |
 
 Choose **工具 → 文字 → 放大正文 / 缩小正文** to adjust the manuscript in 2 pt steps
-from 14 to 36 pt. **默认字号** restores 20 pt. The workspace remembers the manuscript size, light or dark appearance,
+from 14 to 36 pt. **默认字号** restores 20 pt. In the same menu, **栏宽** cycles
+through standard, wide and narrow. **行距** cycles through standard, loose and
+compact. Both controls are also in **写作选项** while focused. The margins
+adjust on phones as well. Reading positions follow the same passage when
+lines wrap again. The workspace remembers both choices, manuscript size, light or dark appearance,
 typewriter scrolling and its line position, paragraph focus and the current-line
 marker when reopened. Menus and publication preview keep their own sizes.
 These settings live in `.notelab-recovery/appearance.json` under the original

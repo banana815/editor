@@ -8,7 +8,8 @@
 
 static const char filename[]="appearance.json";
 static void expect_defaults(CeWritingAppearance v) {
-    assert(v.font_points==20 && !v.typewriter_band && !v.typewriter && !v.paragraph_focus && !v.dark && !v.line_marker);
+    assert(v.font_points==20 && !v.typewriter_band && !v.typewriter && !v.paragraph_focus && !v.dark && !v.line_marker &&
+           !v.column_width && !v.line_spacing);
 }
 static void remove_file(NoteStore *s) {
     NoteResult r=note_store_delete(s,filename);
@@ -72,10 +73,10 @@ int main(int argc,char **argv) {
     char *bytes=NULL; size_t size=0;
     assert(note_store_read(&control,filename,&bytes,&size)==NOTE_NOT_FOUND);
 
-    CeWritingAppearance next={.font_points=36,.typewriter_band=-1,.typewriter=true,.paragraph_focus=true,.dark=true,.line_marker=true};
+    CeWritingAppearance next={.font_points=36,.typewriter_band=-1,.typewriter=true,.paragraph_focus=true,.dark=true,.line_marker=true,.column_width=-1,.line_spacing=1};
     assert(ce_appearance_save(&a,&next));
     assert(ce_appearance_open(&a,argv[1]) && a.value.dark && a.value.typewriter && a.value.paragraph_focus);
-    assert(a.value.typewriter_band==-1 && a.value.font_points==36 && a.value.line_marker);
+    assert(a.value.typewriter_band==-1 && a.value.font_points==36 && a.value.line_marker && a.value.column_width==-1 && a.value.line_spacing==1);
     assert(ce_appearance_open(&b,other)); remove_file(&b.sidecar);
     assert(ce_appearance_open(&b,other)); expect_defaults(b.value);
     next=b.value; next.font_points=14; next.typewriter_band=1;
@@ -96,11 +97,14 @@ int main(int argc,char **argv) {
     note_store_free(bytes);
     next.font_points=37; assert(!ce_appearance_save(&a,&next) && a.value.font_points==22 && !a.value.line_marker);
     next.font_points=19; next.typewriter_band=-2; assert(!ce_appearance_save(&a,&next));
+    next=a.value; next.column_width=2; assert(!ce_appearance_save(&a,&next));
+    next=a.value; next.line_spacing=-2; assert(!ce_appearance_save(&a,&next));
     /* A second window's change to another field survives an intervening save. */
     assert(ce_appearance_open(&b,argv[1]));
-    next=b.value; next.paragraph_focus=true; assert(ce_appearance_save(&b,&next));
-    next=a.value; next.typewriter=true; assert(ce_appearance_save(&a,&next));
-    assert(ce_appearance_open(&a,argv[1]) && a.value.paragraph_focus && a.value.typewriter && a.value.dark);
+    next=b.value; next.paragraph_focus=true; next.column_width=1; assert(ce_appearance_save(&b,&next));
+    next=a.value; next.typewriter=true; next.line_spacing=-1; assert(ce_appearance_save(&a,&next));
+    assert(ce_appearance_open(&a,argv[1]) && a.value.paragraph_focus && a.value.typewriter && a.value.dark &&
+           a.value.column_width==1 && a.value.line_spacing==-1);
 
     const char future[]="{\"version\":2,\"future\":true}";
     assert(note_store_upsert(&control,filename,future,sizeof future-1)==NOTE_OK);
@@ -108,6 +112,7 @@ int main(int argc,char **argv) {
     assert(!ce_appearance_save(&a,&next) && a.value.dark);
     expect_bytes(&control,future,sizeof future-1);
     const char *bad[]={future,"{\"version\":1.0000000000000001}","{\"version\":1,\"typewriterBand\":1e-9999}","[]","{","{}","{\"version\":1,\"fontPoints\":13}",
+        "{\"version\":1,\"columnWidth\":2}","{\"version\":1,\"lineSpacing\":1.0000000000000001}",
         "{\"version\":1,\"typewriterBand\":0.5}","{\"version\":1,\"paragraphFocus\":null}",
         "{\"version\":1,\"dark\":true,\"dark\":false}","{\"version\":1,\"typewriter\":1}","{\"version\":1,\"lineMarker\":[]}"};
     for(size_t i=0;i<sizeof bad/sizeof *bad;i++) invalid_file(argv[1],&control,bad[i],strlen(bad[i]));

@@ -134,6 +134,13 @@ static void test_bibliography(CeRichLayout *l,const CeRichTheme *theme) {
     assert(first && second && nine && ten && first->rect.x==second->rect.x && nine->rect.x==ten->rect.x);
     assert(first->rect.x>ten->rect.x+ten->rect.w);
     float compact=ce_rich_layout_height(l),distance=second->rect.y-first->rect.y;
+    /* Reading appearance leaves the CSL entry baseline and atom size intact. */
+    for(int i=-1;i<=1;i++) {
+        CeRichTheme writing=*theme; writing.line_spacing=i;
+        update_checked(l,doc,340,&writing,&source);
+        first=find_fragment(l,"First",0); second=find_fragment(l,"Second",0);
+        assert(first && second && second->rect.y-first->rect.y==distance && ce_rich_layout_height(l)==compact);
+    }
     ce_citation_cache_free(state.bibliography);state.bibliography=bibliography("flush",false,2,1,columns);source.revision++;
     update_checked(l,doc,340,theme,&source);
     first=find_fragment(l,"First",0);second=find_fragment(l,"Second",0);

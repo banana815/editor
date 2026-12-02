@@ -6,6 +6,7 @@
 enum { CE_WRITING_FONT_MIN=14, CE_WRITING_FONT_DEFAULT=20, CE_WRITING_FONT_MAX=36 };
 typedef struct {
     int font_points,typewriter_band; /* Band -1, 0, +1 means upper, middle, lower. */
+    int column_width,line_spacing; /* Narrow/compact -1, standard 0, wide/loose +1. */
     bool typewriter,paragraph_focus,dark,line_marker;
 } CeWritingAppearance;
 typedef struct {

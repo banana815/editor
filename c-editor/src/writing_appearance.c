@@ -11,12 +11,13 @@ static const CeWritingAppearance defaults={.font_points=CE_WRITING_FONT_DEFAULT}
 
 static bool valid(const CeWritingAppearance *v) {
     return v && v->font_points>=CE_WRITING_FONT_MIN && v->font_points<=CE_WRITING_FONT_MAX &&
-           v->typewriter_band>=-1 && v->typewriter_band<=1;
+           v->typewriter_band>=-1 && v->typewriter_band<=1 &&
+           v->column_width>=-1 && v->column_width<=1 && v->line_spacing>=-1 && v->line_spacing<=1;
 }
 bool ce_appearance_equal(const CeWritingAppearance *a,const CeWritingAppearance *b) {
     return a && b && a->font_points==b->font_points && a->typewriter_band==b->typewriter_band &&
            a->typewriter==b->typewriter && a->paragraph_focus==b->paragraph_focus && a->dark==b->dark &&
-           a->line_marker==b->line_marker;
+           a->line_marker==b->line_marker && a->column_width==b->column_width && a->line_spacing==b->line_spacing;
 }
 static bool integer(const cJSON *obj,const char *key,int lo,int hi,int *out) {
     const cJSON *v=cJSON_GetObjectItemCaseSensitive(obj,key);
@@ -63,8 +64,9 @@ static bool exact_integers(const AppearanceFile *f) {
     cJSON_ArrayForEach(member,f->object) {
         size_t end=member_end(f->bytes,start,f->size);
         if(!strcmp(member->string,"version") || !strcmp(member->string,"fontPoints") ||
-           !strcmp(member->string,"typewriterBand")) {
-            /* None of the three decoded key names contains a colon. */
+           !strcmp(member->string,"typewriterBand") || !strcmp(member->string,"columnWidth") ||
+           !strcmp(member->string,"lineSpacing")) {
+            /* None of these decoded key names contains a colon. */
             const char *token=strchr(f->bytes+start,':')+1;
             cJSON *number=NULL; bool exact=false;
             bool ok=ce_csl_json_parse_strict_with_numbers(token,(size_t)(f->bytes+end-token),&number,&exact,NULL,0);
@@ -85,6 +87,8 @@ static bool read_file(CeAppearanceStore *s,AppearanceFile *f) {
     return cJSON_IsObject(f->object) && cJSON_IsNumber(version) && version->valuedouble==1 &&
         integer(f->object,"fontPoints",CE_WRITING_FONT_MIN,CE_WRITING_FONT_MAX,&f->value.font_points) &&
         integer(f->object,"typewriterBand",-1,1,&f->value.typewriter_band) &&
+        integer(f->object,"columnWidth",-1,1,&f->value.column_width) &&
+        integer(f->object,"lineSpacing",-1,1,&f->value.line_spacing) &&
         boolean(f->object,"typewriter",&f->value.typewriter) &&
         boolean(f->object,"paragraphFocus",&f->value.paragraph_focus) &&
         boolean(f->object,"dark",&f->value.dark) &&
@@ -115,7 +119,7 @@ bool ce_appearance_open(CeAppearanceStore *s,const char *root) {
 }
 
 static bool known(const char *name) {
-    static const char *const keys[]={"version","fontPoints","typewriterBand","typewriter","paragraphFocus","dark","lineMarker"};
+    static const char *const keys[]={"version","fontPoints","typewriterBand","typewriter","paragraphFocus","dark","lineMarker","columnWidth","lineSpacing"};
     for(size_t i=0;i<sizeof keys/sizeof *keys;i++) if(!strcmp(name,keys[i])) return true;
     return false;
 }
@@ -124,9 +128,9 @@ static char *encode(const AppearanceFile *f,const CeWritingAppearance *v,size_t 
     char *result=malloc(APPEARANCE_LIMIT+1);
     if(!result) return NULL;
     int n=snprintf(result,APPEARANCE_LIMIT+1,
-        "{\"version\":1,\"fontPoints\":%d,\"typewriterBand\":%d,\"typewriter\":%s,\"paragraphFocus\":%s,\"dark\":%s,\"lineMarker\":%s",
+        "{\"version\":1,\"fontPoints\":%d,\"typewriterBand\":%d,\"typewriter\":%s,\"paragraphFocus\":%s,\"dark\":%s,\"lineMarker\":%s,\"columnWidth\":%d,\"lineSpacing\":%d",
         v->font_points,v->typewriter_band,v->typewriter?"true":"false",v->paragraph_focus?"true":"false",v->dark?"true":"false",
-        v->line_marker?"true":"false");
+        v->line_marker?"true":"false",v->column_width,v->line_spacing);
     size_t used=(size_t)n;
     if(f->object) {
         size_t start=(size_t)(strchr(f->bytes,'{')-f->bytes)+1;
@@ -161,6 +165,8 @@ bool ce_appearance_save(CeAppearanceStore *s,const CeWritingAppearance *v) {
         if(v->paragraph_focus!=s->value.paragraph_focus) merged.paragraph_focus=v->paragraph_focus;
         if(v->dark!=s->value.dark) merged.dark=v->dark;
         if(v->line_marker!=s->value.line_marker) merged.line_marker=v->line_marker;
+        if(v->column_width!=s->value.column_width) merged.column_width=v->column_width;
+        if(v->line_spacing!=s->value.line_spacing) merged.line_spacing=v->line_spacing;
         size_t size=0;
         char *json=encode(&f,&merged,&size);
         if(!json) ok=false;

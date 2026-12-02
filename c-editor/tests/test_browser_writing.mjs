@@ -8,6 +8,7 @@ import {checkManuscriptZoom} from './browser_manuscript_zoom.mjs';
 import {checkWritingAppearance} from './browser_writing_appearance.mjs';
 import {checkArticleHistory} from './browser_article_history.mjs';
 import {checkListStatistics} from './browser_list_statistics.mjs';
+import {checkManuscriptGeometry} from './browser_manuscript_geometry.mjs';
 import {browserTools,toolsTargets} from './browser_tools.mjs';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
@@ -620,6 +621,8 @@ try {
         until,key,tap,chooseTool,saved,durable,paintedInk,screenshot,pass,proof});
     await checkListStatistics({cdp,evaluate,rendered,reload,activeArticle,until,key,click,tap,chooseTool,submit,
         screenshot,pass,proof});
+    await checkManuscriptGeometry({cdp,evaluate,rendered,reload,activeArticle,until,key,click,chooseTool,
+        holdPickerSaves,durable,screenshot,profile,proof,pass});
     assert.deepEqual(exceptions,[]);assert.deepEqual(dialogs,[]);
     assert.deepEqual(await hashes(),proof.artifacts);proof.completed=new Date().toISOString();
     await writeFile(join(build,'browser-writing-proof.json'),JSON.stringify(proof,null,2));

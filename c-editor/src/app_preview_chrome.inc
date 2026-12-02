@@ -13,7 +13,7 @@ static void preview_layout(App *a,float left,float top) {
     float height=SDL_max(40,a->height-top-footer);
     if(!a->focus && available>=760) {
         float half=available*.5f;
-        a->editor_area.x=left+24; a->editor_area.w=half-48;
+        writing_column(a,left,half,false);
         p->area=(SDL_FRect){left+half,top,half,height};
     } else {
         p->area=(SDL_FRect){0,top,(float)a->width,height};

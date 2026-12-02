@@ -2,7 +2,8 @@ typedef struct { Action action; const char *name; } ToolCommand;
 static const ToolCommand tool_text_commands[]={
     {ACT_BOLD,"粗体"},{ACT_ITALIC,"斜体"},{ACT_UNDERLINE,"下划线"},{ACT_HIGHLIGHT,"高亮"},
     {ACT_RED,"红色文字"},{ACT_LINK,"链接"},{ACT_CLEAR,"清除格式"},
-    {ACT_ZOOM_IN,"放大正文"},{ACT_ZOOM_OUT,"缩小正文"},{ACT_ZOOM_RESET,"默认字号"}
+    {ACT_ZOOM_IN,"放大正文"},{ACT_ZOOM_OUT,"缩小正文"},{ACT_ZOOM_RESET,"默认字号"},
+    {ACT_COLUMN_WIDTH,"栏宽"},{ACT_LINE_SPACING,"行距"}
 };
 static const ToolCommand tool_block_commands[]={
     {ACT_PARAGRAPH,"正文"},{ACT_HEADING,"二级标题"},{ACT_BULLETS,"无序列表"},{ACT_NUMBERS,"有序列表"},
@@ -45,6 +46,12 @@ static int tools_count(int group) {
 
 static Action tools_action(int group,int index) {
     return index>=0 && index<tools_count(group)?tool_groups[group].commands[index].action:ACT_TOOLS;
+}
+
+static const char *tools_command_label(const App *a,const ToolCommand *cmd) {
+    if(cmd->action==ACT_COLUMN_WIDTH || cmd->action==ACT_LINE_SPACING)
+        return writing_layout_label(a,cmd->action);
+    return cmd->name;
 }
 
 static SDL_FRect tools_tab_box(const App *a,int group) {
@@ -228,9 +235,10 @@ static void tools_draw(App *a) {
         bool marked=state==TOOL_ON || state==TOOL_MIXED;
         float reserved=marked?30:14;
         SDL_Color color=marked?accent:state==TOOL_DISABLED?disabled:text;
-        clipped_label(a,cmd->name,
+        const char *name=tools_command_label(a,cmd);
+        clipped_label(a,name,
             (SDL_FRect){cell.x+11,cell.y+(cell.h-24)/2,cell.w-11-reserved,24},color);
-        tools_draw_shortcut(a,cell,cmd->name,tools_shortcut(cmd->action),muted);
+        tools_draw_shortcut(a,cell,name,tools_shortcut(cmd->action),muted);
         if(marked) {
             float x=cell.x+cell.w-20,y=cell.y+cell.h/2;
             SDL_SetRenderDrawColor(a->renderer,accent.r,accent.g,accent.b,255);

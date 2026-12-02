@@ -110,12 +110,12 @@ void ce_rich_layout_set_images(CeRichLayout *l,const CeRichImageSource *source) 
     l->images=next;
 }
 static bool theme_eq(const CeRichTheme *a, const CeRichTheme *b) {
-    return color_eq(a->text,b->text) && color_eq(a->link,b->link) && color_eq(a->highlight,b->highlight) &&
+    return a->line_spacing==b->line_spacing && color_eq(a->text,b->text) && color_eq(a->link,b->link) && color_eq(a->highlight,b->highlight) &&
         color_eq(a->selection,b->selection) && color_eq(a->atom_background,b->atom_background) && color_eq(a->atom_border,b->atom_border);
 }
 CeRichTheme ce_rich_theme_default(bool dark) {
-    if (dark) return (CeRichTheme){{228,231,238,255},{112,171,255,255},{111,91,20,255},{63,101,164,160},{34,41,55,255},{82,98,123,255}};
-    return (CeRichTheme){{30,36,48,255},{31,95,198,255},{255,230,125,255},{99,156,235,120},{239,243,250,255},{155,174,203,255}};
+    if (dark) return (CeRichTheme){{228,231,238,255},{112,171,255,255},{111,91,20,255},{63,101,164,160},{34,41,55,255},{82,98,123,255},0};
+    return (CeRichTheme){{30,36,48,255},{31,95,198,255},{255,230,125,255},{99,156,235,120},{239,243,250,255},{155,174,203,255},0};
 }
 static int hex(unsigned char c) {
     if (c>='0' && c<='9') return c-'0';
@@ -447,7 +447,11 @@ static bool text_line(CeRichLayout *l,const char *s,Unit *u,size_t first,size_t 
         max_ascent=(float)TTF_GetFontAscent(font);
         max_descent=(float)TTF_GetFontHeight(font)-max_ascent;
     }
-    float height=ceilf(max_ascent+max_descent+fmaxf(3,l->font_size*.17f));
+    /* Vary only the space below shaped ink. Cluster, row, caret and selection
+     * geometry share this advance. Citations use their own CSL line spacing. */
+    static const float leading_scale[]={.25f,1.0f,2.5f};
+    float leading=fmaxf(3,l->font_size*.17f)*leading_scale[l->theme.line_spacing+1];
+    float height=ceilf(max_ascent+max_descent+leading);
     float shift=0;
     if(!strcmp(alignment,"center")) shift=fmaxf(0,(available-x)/2);
     else if(!strcmp(alignment,"right")) shift=fmaxf(0,available-x);
@@ -1046,6 +1050,7 @@ static float block_gap(const CeBlockInfo *above,const CeBlockInfo *below,float e
 static bool update_layout(CeRichLayout *l,const CeDocument *doc,float width,const CeRichTheme *theme,
                           bool controlled,const CeRichCitationSource *source) {
     if(!l || !doc || !theme) return false;
+    if(theme->line_spacing < -1 || theme->line_spacing > 1) return error(l,"Invalid writing line spacing");
     if(source && !source->resolve) return error(l,"Citation source has no resolver");
     if(!isfinite(width) || width<1 || width>1000000) return error(l,"Rich layout width must be between 1 and 1000000 pixels");
     const char *text=ce_document_text(doc);

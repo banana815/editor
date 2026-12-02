@@ -26,6 +26,7 @@ typedef struct CeRichCitationSource {
 } CeRichCitationSource;
 typedef struct CeRichTheme {
     SDL_Color text, link, highlight, selection, atom_background, atom_border;
+    int line_spacing; /* Body text leading: -1 compact, 0 standard, +1 relaxed. */
 } CeRichTheme;
 typedef struct CeRichImageSource {
     uint64_t revision;

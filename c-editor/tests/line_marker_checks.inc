@@ -64,7 +64,8 @@ static void test_line_marker(App *a) {
         assert(!writing_line_marker(a,&marked) && tool_state(a,ACT_LINE_MARKER)==TOOL_OFF);
     }
     action(a,ACT_FOCUS); focus_options_set_open(a,true);
-    writing_key(a,SDLK_UP,0); assert(a->focus_options_row==FOCUS_LINE_MARKER);
+    for(int i=0;i<FOCUS_OPTION_COUNT-FOCUS_LINE_MARKER;i++) writing_key(a,SDLK_UP,0);
+    assert(a->focus_options_row==FOCUS_LINE_MARKER);
     writing_key(a,SDLK_SPACE,0);
     assert(a->line_marker && !a->typewriter && !writing_line_marker(a,&marked));
     writing_key(a,SDLK_ESCAPE,0); action(a,ACT_FOCUS); layout(a);

@@ -114,7 +114,7 @@ static void check_toolbar(App *a,int width,int height) {
             assert(cell.x>=list.x && cell.x+cell.w<=list.x+list.w && cell.y>=list.y && cell.y+cell.h<=list.y+list.h+.01f);
             assert(tools_hit_item(a,cell.x+cell.w/2,cell.y+cell.h/2)==i);
             int name_width=0;
-            assert(TTF_GetStringSize(a->ui_font,tool_groups[g].commands[i].name,0,&name_width,NULL));
+            assert(TTF_GetStringSize(a->ui_font,tools_command_label(a,&tool_groups[g].commands[i]),0,&name_width,NULL));
             assert(name_width+25<=cell.w);
         }
         if(tools_count(g)%2) {

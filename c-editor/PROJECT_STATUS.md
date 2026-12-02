@@ -2,6 +2,14 @@
 
 更新于 2026-12-02。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-02 正文栏宽与行距
+
+在「工具 → 文字」或专注模式的「写作选项」点「栏宽」可依次切换标准、宽、窄，点「行距」可切换标准、宽松、紧凑。两项设置随工作区重开。窄屏也会调整留白。富文本与双向文字的纯文本回退均支持调整行距。设计参考了 [Ulysses 编辑器设置](https://help.ulysses.app/dive-into-editing/editor-customization-guide) 和 [Inspire 写作区域设置](https://www.inspire-writer.com/kb/change-text-font-spacing-line-height-and-the-width-of-the-writing-area-in-inspire)。
+
+在 1440 点宽 Chromium 窗口，三档正文栏宽实测为 760、920、600 点，三个相邻段落的基线间距为 43、48、40 点。改变设置后原选区和未保存输入仍可恢复，手动阅读的标记位置偏移最多 5 点。发布预览正文像素与下载的 HTML 在三档之间相同。Linux 固定 20 pt 字体测试另测得同一段内紧凑、标准、宽松的折行间距分别为 30、33、38 像素，字形尺寸一致。
+
+Linux Debug 全量 57/57、ASan/UBSan 专项 6/6、Emscripten CTest 38/38 通过。相同 WASM 通过 Chromium 写作 35 项、长文 20 项、常规 25 项、触屏、HTTP 来源及 6 倍 CPU 降速文献库 8 项检查。
+
 ## 2026-12-02 筛选列表的写作统计
 
 「工具 → 文章 → 列表统计」按当前的文件夹、标签、状态和文章类型合计篇数、字符、词、非空段落及预计阅读分钟。打开的文章使用编辑中的正文。默认只计正文，点「含素材」即可查看同一次扫描的完整合计。跳过的文件按所选范围计数，并显示首个文件名和原因。按 Esc 或点「取消」停止后续读取，回到原来的选区和阅读位置。

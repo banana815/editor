@@ -150,6 +150,7 @@ static void test_longform_input(App *a) {
     reset_writing(a,"",CE_FORMAT_TEXT); writing_input(a,"- pasted"); expect_block(a,0,CE_BLOCK_PARAGRAPH,0);
 }
 #include "line_marker_checks.inc"
+#include "writing_layout_controls_checks.inc"
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
     /* Each invocation starts with fresh writing preferences and article positions. */
@@ -161,5 +162,6 @@ int main(int argc,char **argv) {
     test_heading_keys(a); test_markdown_headings(a); test_list_toggle(a);
     test_failed_heading_preserves_document(a); test_longform_input(a);
     test_line_marker(a);
+    test_writing_layout_controls(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); puts("application writing commands passed"); return 0;
 }

@@ -109,6 +109,77 @@ static void test_block_spacing(CeRichLayout *layout,const CeRichTheme *theme) {
     ce_document_free(doc);
 }
 
+static SDL_Rect row_ink(SDL_Surface *surface,SDL_FRect row) {
+    int left=surface->w,right=-1,top=surface->h,bottom=-1;
+    for(int y=(int)row.y;y<(int)(row.y+row.h);y++) for(int x=0;x<80;x++) {
+        Uint8 r,g,b,a;
+        assert(SDL_ReadSurfacePixel(surface,x,y,&r,&g,&b,&a));
+        if(r<100 && g<100 && b<100) {
+            left=SDL_min(left,x); right=SDL_max(right,x); top=SDL_min(top,y); bottom=SDL_max(bottom,y);
+        }
+    }
+    assert(right>=left && bottom>=top);
+    return (SDL_Rect){left,top,right-left+1,bottom-top+1};
+}
+static void save_rect(const SDL_FRect *r,void *context) { *(SDL_FRect *)context=*r; }
+
+static void test_line_spacing(CeRichLayout *l,SDL_Renderer *renderer,const CeRichTheme *base) {
+    CeDocument *doc=load("<p>Hg<br>Hg</p>",CE_FORMAT_HTML);
+    CeRichTheme theme=*base;
+    SDL_Rect ink[3]; float advance[3];
+    for(int i=0;i<3;i++) {
+        theme.line_spacing=i-1;
+        update(l,doc,200,&theme);
+        SDL_FRect first,second,selection={0};
+        assert(ce_rich_layout_caret(l,0,&first) && ce_rich_layout_caret(l,3,&second));
+        advance[i]=second.y-first.y;
+        assert(first.h==advance[i] && second.h==first.h && ce_rich_layout_height(l)==second.y+second.h);
+        assert(ce_rich_layout_hit_test(l,0,second.y-.25f)<3 &&
+               ce_rich_layout_hit_test(l,0,second.y+.25f)==3);
+        ce_rich_layout_selection_rects(l,3,4,save_rect,&selection);
+        assert(selection.y==second.y && selection.h==second.h && selection.w>0);
+        size_t generation=ce_rich_layout_generation(l);
+        update(l,doc,200,&theme); assert(ce_rich_layout_generation(l)==generation);
+        SDL_SetRenderClipRect(renderer,NULL); SDL_SetRenderDrawColor(renderer,255,255,255,255);
+        assert(SDL_RenderClear(renderer) && ce_rich_layout_draw(l,0,0,NULL,0,0));
+        SDL_Surface *surface=SDL_RenderReadPixels(renderer,NULL); assert(surface);
+        ink[i]=row_ink(surface,first);
+        SDL_Rect next=row_ink(surface,second);
+        assert(ink[i].w==next.w && ink[i].h==next.h && next.y-ink[i].y==advance[i]);
+        SDL_DestroySurface(surface);
+    }
+    assert(advance[0]<advance[1] && advance[1]<advance[2]);
+    for(int i=1;i<3;i++) assert(ink[i].x==ink[0].x && ink[i].y==ink[0].y &&
+                                  ink[i].w==ink[0].w && ink[i].h==ink[0].h);
+    printf("Body line advances %.0f / %.0f / %.0f with unchanged %dx%d glyph ink\n",
+           advance[0],advance[1],advance[2],ink[0].w,ink[0].h);
+    /* A soft-wrap boundary has two visual affinities. The leading row changes
+     * its vertical position with spacing, but all three modes wrap at the same
+     * character and keep the preceding row's trailing caret and hit target. */
+    ce_document_free(doc);
+    doc=load("ff gg hh ii jj kk ll mm nn",CE_FORMAT_TEXT);
+    size_t boundary=0;
+    for(int spacing=-1;spacing<=1;spacing++) {
+        theme.line_spacing=spacing; update(l,doc,52,&theme);
+        size_t at=1; SDL_FRect after,before;
+        for(;at<ce_document_length(doc);at++) {
+            assert(ce_rich_layout_caret_affinity(l,at,false,&after) &&
+                   ce_rich_layout_caret_affinity(l,at,true,&before));
+            if(after.y>before.y) break;
+        }
+        assert(at<ce_document_length(doc) && before.y+before.h==after.y && before.x>after.x);
+        if(!boundary) boundary=at;
+        assert(at==boundary && ce_rich_layout_hit_test(l,after.x,after.y+.25f)==at);
+        SDL_FRect mark={0};
+        ce_rich_layout_selection_rects(l,at,at+1,save_rect,&mark);
+        assert(mark.y==after.y && mark.h==after.h);
+    }
+    size_t generation=ce_rich_layout_generation(l);
+    theme.line_spacing=2;
+    assert(!ce_rich_layout_update(l,doc,200,&theme) && ce_rich_layout_generation(l)==generation);
+    ce_document_free(doc);
+}
+
 static void test_lists_atoms_alignment(CeRichLayout *l,const CeRichTheme *theme) {
     CeDocument *d=load("<p style=\"text-align: right\">right</p><p style=\"text-align: center\">center</p>"
                       "<ol start=\"7\"><li><p>item</p><ul><li><p>nested</p></li></ul></li></ol>"
@@ -432,6 +503,7 @@ int main(int argc,char **argv) {
     test_prose_wrap(layout,&theme);
     test_navigation_boundaries(layout,&theme);
     test_block_spacing(layout,&theme);
+    test_line_spacing(layout,renderer,&theme);
     test_lists_atoms_alignment(layout,&theme);
     assert(ce_rich_layout_draw(layout,0,0,NULL,0,0));
     test_pixels(layout,renderer,&theme); test_dense_text(layout,renderer,&theme,emoji!=NULL); test_longform(layout,renderer,&theme);
