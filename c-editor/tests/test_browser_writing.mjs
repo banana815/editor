@@ -1,7 +1,9 @@
 // Real WASM writing workflows in a fresh browser profile and isolated /notes.
 // Fixture seeding and assertions use FS/IndexedDB; all edits use production UI.
 import assert from 'node:assert/strict';
+import {checkSearchCancel} from './browser_search_cancel.mjs';
 import {checkArticleSidebar} from './browser_article_sidebar.mjs';
+import {checkArticleProperties} from './browser_article_properties.mjs';
 import {checkManuscriptZoom} from './browser_manuscript_zoom.mjs';
 import {browserTools,toolsTargets} from './browser_tools.mjs';
 import {createHash} from 'node:crypto';
@@ -235,6 +237,9 @@ try {
     await click(200,230);await submit('1200');await propertiesMatch({goal:1200});
     await click(200,170);await propertiesMatch({pinned:true});
     await click(650,170);await propertiesMatch({status:1});
+    const chooseTool=browserTools(evaluate,click);
+    await checkArticleProperties({cdp,evaluate,rendered,key,click,chooseTool,submit,promptReady,openManager,
+        propertiesMatch,until,profile,raw,beta,pass,proof});
     const expectedInfo={...(await catalog()).articles['001 Beta.json']};
     await screenshot('browser-writing-properties-validation.png');await key('Escape','Escape',27);
     await reload();assert.deepEqual((await catalog()).articles['001 Beta.json'],expectedInfo);
@@ -259,7 +264,6 @@ try {
     pass('History previews without mutation, restores through the UI, retains the previous version, and supports undo/redo');
 
     await openSearch('needle',beta);const beforeTrash=await raw(beta);
-    const chooseTool=browserTools(evaluate,click);
     await chooseTool('delete');await key('Enter','Enter',13);
     await until(async()=>!await exists(beta)&&await idle(),'article moved to trash and persisted');
     assert.equal(await durable(beta),null);
@@ -603,6 +607,7 @@ try {
     await checkArticleSidebar({cdp,evaluate,rendered,reload,activeArticle,persistedArticle,pickArticle,until,
         key,click,tap,raw,text,saved,durable,treeText,screenshot,pass,proof});
 
+    await checkSearchCancel({root:'/notes/.notelab-restored/field-journal',evaluate,key,submit,rendered,until,activeArticle,proof,pass});
     assert.deepEqual(exceptions,[]);assert.deepEqual(dialogs,[]);
     assert.deepEqual(await hashes(),proof.artifacts);proof.completed=new Date().toISOString();
     await writeFile(join(build,'browser-writing-proof.json'),JSON.stringify(proof,null,2));

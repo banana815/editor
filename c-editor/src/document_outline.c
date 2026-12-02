@@ -44,7 +44,7 @@ bool ce_outline_build(const CeDocument *doc,CeOutline *out) {
     size_t end=ce_document_length(doc);
     for(size_t i=next.count;i>0;i--) {
         CeOutlineEntry *entry=&next.entries[i-1];
-        entry->characters+=ce_writing_stats(text+entry->start,end-entry->start).characters;
+        entry->characters+=ce_writing_characters(text+entry->start,end-entry->start);
         if(entry->parent!=SIZE_MAX) next.entries[entry->parent].characters+=entry->characters;
         end=entry->start;
     }

@@ -599,8 +599,11 @@ try {
     await screenshot('browser-longform-history-diff-validation.png');assert.equal(await raw(beta),beforePreview);await key('Escape','Escape',27);
     pass('Desktop/mobile blog preview and history comparison are read-only and render without JavaScript errors');
     console.log('STAGE: workspace backup and restore');
+    const synopsis='给编辑的配图说明';
+    await chooseTool('synopsis');await submit(synopsis);await propertiesMatch({synopsis});
     await key('m','KeyM',77,10);await click(650,110);await submit('longform,images');
-    await until(async()=>(await catalog()).articles['001 Images.json']?.tags==='longform,images'&&await idle(),'article tags saved before workspace backup');
+    await click(200,230);await promptReady();await key('ArrowDown','ArrowDown',40);await submit('200');
+    await propertiesMatch({tags:'longform,images',synopsis,goal:200,goalUnit:'words'});
     const beforeCatalog=await raw(catalogPath);await click(650,470);const backupBytes=await download();const backupZip=unzip(backupBytes);
     assert.ok(backupZip.has('workspace/001 Images.json'));assert.equal(backupZip.get('workspace/.notelab-writing/catalog.json').toString(),beforeCatalog);assert.deepEqual(backupZip.get('workspace/.notelab-writing/assets/'+src.slice(14)),image);
     assert.ok([...backupZip.keys()].some(k=>k.startsWith('workspace/.notelab-writing/versions/')));
@@ -619,7 +622,7 @@ try {
     await key('Home','Home',36,2);await input('Restored edit ');
     await persistWhere(restoredNote,doc=>treeText(doc).includes('Restored edit '),'editing reopened restored workspace');assert.equal(await raw(beta),beforePreview);
     await screenshot('browser-longform-restored-validation.png');
-    pass('Whole-workspace backup includes pictures/history; restored copy preserves originals and remains active after IndexedDB reload');
+    pass('Whole-workspace backup restores pictures, history, synopsis and word goals to an independent copy that stays active after reload');
     // Load the exact exported HTML and ZIP assets in Chromium, not a synthetic
     // equivalent. No remote requests: only local images and an unclicked link.
     const exportRoot=join(build,'longform-export');await mkdir(join(exportRoot,'assets'),{recursive:true});

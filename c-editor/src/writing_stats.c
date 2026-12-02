@@ -73,6 +73,33 @@ static bool separator(uint32_t c) {
         (c >= 0xffe0 && c <= 0xffee) || (c >= 0x1f000 && c <= 0x1faff);
 }
 
+static bool excluded_break(uint32_t c) {
+    return whitespace(c) || c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xfffc;
+}
+
+size_t ce_writing_characters(const char *text, size_t length) {
+    if (!text) return 0;
+    const unsigned char *bytes = (const unsigned char *)text;
+    size_t count = 0;
+    for (size_t at = 0; at < length;) {
+        unsigned char lead = bytes[at];
+        if (lead < 0x80) {
+            count += lead > 0x20 && lead < 0x7f;
+            ++at;
+        } else if (lead >= 0xe4 && lead < 0xed && length - at >= 3 &&
+                   (bytes[at+1] & 0xc0) == 0x80 && (bytes[at+2] & 0xc0) == 0x80) {
+            /* U+4000..CFFF covers most Han and much of Hangul. Every scalar
+             * in this range counts and has a canonical three-byte encoding. */
+            ++count;
+            at += 3;
+        } else {
+            uint32_t c = next_scalar(bytes, length, &at);
+            if (c != UINT32_MAX && !excluded_break(c) && !format(c)) ++count;
+        }
+    }
+    return count;
+}
+
 CeWritingStats ce_writing_stats(const char *text, size_t length) {
     CeWritingStats stats = {0};
     bool in_word = false, in_paragraph = false;
@@ -81,7 +108,7 @@ CeWritingStats ce_writing_stats(const char *text, size_t length) {
         uint32_t c = next_scalar((const unsigned char *)text, length, &at);
         if (c == UINT32_MAX) { in_word = false; continue; }
         if (c == '\r' || c == '\n' || c == 0x2028 || c == 0x2029) in_paragraph = false;
-        if (whitespace(c) || c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xfffc) {
+        if (excluded_break(c)) {
             in_word = false; continue;
         }
         if (format(c)) continue;

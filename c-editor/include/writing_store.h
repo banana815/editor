@@ -9,6 +9,7 @@ typedef struct {
     unsigned status; /* 0 draft, 1 revision, 2 published */
     bool pinned;
     size_t goal;
+    bool goal_words; /* Absent goalUnit in older catalogs means characters. */
 } CeArticleInfo;
 typedef struct {
     NoteStore catalog_store, versions, trash;
@@ -28,6 +29,11 @@ typedef struct { CeArchiveEntry *entries; size_t count; } CeArchiveList;
 bool ce_writing_store_open(CeWritingStore *store,const char *notes_root);
 void ce_writing_store_close(CeWritingStore *store);
 bool ce_writing_article_get(CeWritingStore *store,const char *name,CeArticleInfo *out);
+enum { CE_SYNOPSIS_MAX_CHARACTERS=160 };
+/* Borrowed until the catalog changes. An article without a synopsis returns
+ * an empty string. Setting an empty line removes this optional property. */
+const char *ce_writing_article_synopsis(const CeWritingStore *store,const char *name);
+bool ce_writing_article_set_synopsis(CeWritingStore *store,const char *name,const char *text);
 /* Visit a strcmp-sorted note_store_list in order, including default
  * properties for unlisted names. A NULL store supplies only defaults. */
 typedef bool (*CeWritingArticleVisitor)(size_t file,const CeArticleInfo *info,void *context);

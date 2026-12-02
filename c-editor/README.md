@@ -49,6 +49,10 @@ drawn by the editor.
   the article opens at the beginning. These positions stay in the workspace's
   local control directory and are excluded from backups and exports.
 - **文章库** shows titles, available opening excerpts, and article details.
+  Choose **工具 → 文章 → 文章提要** to write a private single-line synopsis
+  of up to 160 Unicode scalar values. It replaces the opening excerpt in the
+  article list. Clear it to show the excerpt again. Trash recovery and workspace
+  backups retain the synopsis. Word counts and publication exports use the manuscript.
   Pinned articles appear first. Scroll with the wheel or by swiping, tap an
   article to open it, or select the list header to manage articles and filters.
   Ctrl/Cmd+Shift+L opens keyboard navigation. Use the arrow keys, Page Up/Down,
@@ -162,7 +166,9 @@ The six writing workflows introduced in 0.4.0 remain available:
    cross paragraphs or atomic citation blocks, and replacements are not searched
    again. **搜索文章** searches all article bodies, using current unsaved text for
    the open article and saved content for others. Results show the first match
-   per article with a snippet and jump to the match. Unreadable files are counted
+   per article with a snippet and jump to the match. While scanning the library,
+   the panel shows the number of articles checked. Escape or **关闭** stops
+   the scan and returns to the manuscript. Unreadable files are counted
    in the result message; there is no regex or linguistic Unicode case folding.
 5. **Focus and goals.** **段落聚焦** dims the paragraphs around the caret during
    writing and IME composition. **打字机** keeps the current line at a fixed
@@ -173,10 +179,11 @@ The six writing workflows introduced in 0.4.0 remain available:
    and remembers the position for the session. Scroll with a wheel or swipe
    to reread a passage. Typing or moving the caret with the keyboard returns
    to the chosen position.
-   Each article can have a goal of
-   0–10,000,000 non-whitespace Unicode scalar characters; 0 disables the goal.
-   The progress bar always uses the full article, even when the footer shows
-   selection statistics. This is a document goal, not a daily writing counter.
+   In **文章管理 → 目标**, choose **字符** for non-whitespace characters or **词数**
+   for the estimated words shown in the footer. The Up and Down arrows select
+   characters and words respectively. Enter a target up to 10,000,000, or 0 to
+   disable it. Existing targets use characters. Both the progress bar and the
+   focus footer track the whole article while a passage is selected.
 6. **Recovery.** Before the first changed save, then at most once per 60 seconds
    during subsequent saves, history keeps the previous saved source bytes;
    unchanged snapshots are deduplicated. It is not a recording of every edit or

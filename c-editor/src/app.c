@@ -51,7 +51,7 @@
 typedef enum { PROMPT_NONE, PROMPT_NEW, PROMPT_FIND, PROMPT_LINK, PROMPT_DELETE,
     PROMPT_REPLACE_QUERY, PROMPT_REPLACE_VALUE, PROMPT_SEARCH_ALL,
     PROMPT_FOLDER, PROMPT_TAGS, PROMPT_GOAL, PROMPT_NEW_FOLDER, PROMPT_TAG_FILTER, PROMPT_RESTORE_NAME,
-    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER,
+    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_SYNOPSIS,
     PROMPT_LIBRARY_SEARCH, PROMPT_CITATION_PAGE, PROMPT_CITATION_NOTE, PROMPT_LIBRARY_SOURCE } Prompt;
 typedef enum { LIB_CLOSE, LIB_IMPORT, LIB_ITEMS, LIB_CURRENT, LIB_SEARCH,
     LIB_COLLECTIONS, LIB_ALL, LIB_DESCENDANTS, LIB_PAGE, LIB_NOTE, LIB_INSERT,
@@ -65,7 +65,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML,
-    ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_PICKER } Action;
+    ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned; } ArticleRow;
 typedef struct {
@@ -151,6 +151,8 @@ typedef struct {
     int prompt_detail_height;
     float prompt_detail_scroll, prompt_drag_y;
     bool prompt_submitting, prompt_detail_drag;
+    bool prompt_goal_words;
+    SDL_FRect goal_unit_buttons[2];
     uint64_t prompt_generation;
     size_t *picker_files,picker_capacity,picker_count,picker_selected,picker_pressed;
     Uint64 picker_revision;
@@ -222,6 +224,7 @@ typedef struct {
     bool replace_all,search_open;
     size_t search_count,search_skipped;
     SearchHit *search_hits;
+    struct SearchScan *search_scan;
     SDL_FRect search_area,search_close,search_again;
     float search_scroll;
     bool search_dragging,search_drag_moved;
@@ -645,7 +648,7 @@ static bool save_document(App *a) {
     NoteResult result = note_store_save(&a->store, a->active, data, strlen(data));
     free(data);
     if (result != NOTE_OK) { free(snapshot); free(name); message(a, a->store.error); return false; }
-    article_excerpt_saved(a,name);
+    article_excerpt_invalidate(a,name,false);
     a->saving_name = name; a->saving_snapshot = snapshot; a->saving = true;
     position_record(a);
     position_write(a); /* The manuscript's own flush includes the sidecar. */
@@ -759,6 +762,7 @@ static void show_prompt(App *a, Prompt kind) {
     const char *link=kind==PROMPT_LINK?editing_link_range(a,&a->selection_start,&a->selection_end):NULL;
     a->redraw=true;
     a->prompt_mode = kind;
+    if(kind==PROMPT_GOAL) a->prompt_goal_words=a->article_info.goal_words;
     a->prompt_scroll=a->prompt_detail_scroll=0;
     clear_prompt_error(a); a->prompt_detail_drag=false;
     EditBox_SetFocus(a->edit, false);
@@ -815,6 +819,20 @@ static void commit_prompt_value(App *a) {
     if (a->prompt->composition_length || a->prompt->composition_snapshot) { message(a, "请先完成输入法选词"); return; }
     if(a->prompt_mode==PROMPT_PICKER) { picker_accept(a); return; }
     const char *value = a->prompt->text->text ? a->prompt->text->text : "";
+    if(a->prompt_mode==PROMPT_SYNOPSIS) {
+        if(!a->active || !manager_ready(a)) return;
+        if(strcmp(value,ce_writing_article_synopsis(&a->writing_store,a->active))) {
+            if(!ce_writing_article_set_synopsis(&a->writing_store,a->active,value)) {
+                message(a,a->writing_store.error); return;
+            }
+            article_excerpt_invalidate(a,a->active,true);
+            passive_message(a,*value?"已更新文章提要":"已恢复正文摘录");
+            platform_persist(structure_persisted,a);
+        }
+        close_prompt(a);
+        platform_web_input_request_focus();
+        return;
+    }
     if(images_prompt_accept(a,value) || search_prompt_accept(a,value) || manager_prompt_accept(a,value)) return;
     if (a->prompt_mode >= PROMPT_LIBRARY_SEARCH) {
         if (library_prompt_accept(a, value)) close_prompt(a);
@@ -992,6 +1010,18 @@ static void action(App *a, Action which) {
         }
     }
     switch (which) {
+        case ACT_SYNOPSIS: {
+            if(!manager_ready(a)) break;
+            const char *text=ce_writing_article_synopsis(&a->writing_store,a->active);
+            show_prompt(a,PROMPT_SYNOPSIS);
+            if(a->prompt_mode!=PROMPT_SYNOPSIS) break;
+            if(!EditBox_SetText(a->prompt,text)) {
+                close_prompt(a); message(a,"无法打开文章提要"); break;
+            }
+            a->prompt->cursor=(int)strlen(text);
+            platform_web_input_request_focus();
+            break;
+        }
         case ACT_ZOOM_IN: case ACT_ZOOM_OUT: case ACT_ZOOM_RESET: writing_zoom(a,which); break;
         case ACT_PREVIEW: preview_toggle(a); break;
         case ACT_IMAGE: images_insert_picker(a); break;
@@ -1921,7 +1951,8 @@ static PromptCopy prompt_copy(const App *a) {
         [PROMPT_SEARCH_ALL]={"搜索全部文章","输入正文中的文字","搜索"},
         [PROMPT_FOLDER]={"文章文件夹","留空可回到未分类","保存"},
         [PROMPT_TAGS]={"文章标签","用逗号分隔多个标签","保存"},
-        [PROMPT_GOAL]={"写作目标","输入目标字符数，0 表示关闭","保存"},
+        [PROMPT_SYNOPSIS]={"文章提要","仅在文章库显示，最多 160 个字符。留空使用正文摘录。","保存"},
+        [PROMPT_GOAL]={"写作目标","↑ 选择字符，↓ 选择词数。输入 0 关闭目标。","保存"},
         [PROMPT_NEW_FOLDER]={"新建文件夹","输入文件夹名称","创建"},
         [PROMPT_TAG_FILTER]={"按标签筛选","留空可清除筛选","筛选"},
         [PROMPT_RESTORE_NAME]={"恢复文章","输入文件名，同名文章会保留","恢复"},
@@ -1975,6 +2006,13 @@ static void prompt_layout(App *a) {
     a->prompt_area=(SDL_FRect){SDL_floorf((a->width-width)/2),SDL_floorf((a->height-height)/2),width,height};
     float x=a->prompt_area.x+padding,y=a->prompt_area.y+edge+heading;
     a->prompt_input_area=input?(SDL_FRect){x+8,y+5,SDL_max(1,inner-16),SDL_max(1,field-10)}:(SDL_FRect){0};
+    if(a->prompt_mode==PROMPT_GOAL) {
+        float unit_width=SDL_min(72,inner/4);
+        float units_x=x+inner-2*unit_width;
+        a->prompt_input_area.w=SDL_max(1,units_x-gap-x-16);
+        for(int i=0;i<2;i++)
+            a->goal_unit_buttons[i]=(SDL_FRect){units_x+i*unit_width,y,unit_width,field};
+    }
     a->prompt_detail_area=(SDL_FRect){x,y+field+detail_gap,inner,detail_h};
     a->prompt_detail_scroll=SDL_clamp(a->prompt_detail_scroll,0,SDL_max(0,a->prompt_detail_height-detail_h));
     float button_width=SDL_min(100,SDL_max(1,(inner-gap)/2));
@@ -2439,6 +2477,10 @@ static CeWritingStats article_statistics(App *a) {
     }
     return a->article_stats;
 }
+static size_t goal_progress(App *a) {
+    CeWritingStats stats=article_statistics(a);
+    return a->article_info.goal_words?stats.words:stats.characters;
+}
 static void writing_summary(App *a,char *out,size_t capacity) {
     size_t start=0,end=ce_document_length(a->doc),selected_start,selected_end;
     get_selection(a,&selected_start,&selected_end);
@@ -2454,7 +2496,8 @@ static void writing_summary(App *a,char *out,size_t capacity) {
         a->writing_stats.paragraphs,a->writing_stats.reading_minutes,a->typewriter?" · 打字机":"");
     if(a->article_info.goal) {
         char statistics[512]; SDL_strlcpy(statistics,out,sizeof statistics);
-        SDL_snprintf(out,capacity,"目标 %zu/%zu 字符 · %s",article_statistics(a).characters,a->article_info.goal,statistics);
+        SDL_snprintf(out,capacity,"目标 %zu/%zu %s · %s",goal_progress(a),a->article_info.goal,
+            a->article_info.goal_words?"词":"字符",statistics);
     }
 }
 static void focus_footer(App *a,float h) {
@@ -2472,7 +2515,8 @@ static void focus_footer(App *a,float h) {
         }
     } else if(a->active && a->article_info.goal) {
         char goal[96];
-        SDL_snprintf(goal,sizeof goal,"目标 %zu / %zu 字符",article_statistics(a).characters,a->article_info.goal);
+        SDL_snprintf(goal,sizeof goal,"目标 %zu / %zu %s",goal_progress(a),a->article_info.goal,
+            a->article_info.goal_words?"词":"字符");
         small_label(a,goal,(SDL_FRect){a->editor_area.x,a->height-h+5,a->editor_area.w,24},muted);
     }
 }
@@ -2489,7 +2533,7 @@ static void draw_footer(App *a) {
         char summary[256];
         writing_summary(a,summary,sizeof summary);
         if(a->article_info.goal) {
-            float progress=SDL_min(1.0f,(float)a->article_stats.characters/a->article_info.goal);
+            float progress=SDL_min(1.0f,(float)goal_progress(a)/a->article_info.goal);
             fill(a,(SDL_FRect){0,y,progress*a->width,2},(SDL_Color){72,146,116,255});
         }
         if(h>32) {
@@ -2561,6 +2605,13 @@ static void prompt_draw(App *a) {
         SDL_SetRenderClipRect(a->renderer,NULL);
     }
     prompt_button(a,a->prompt_cancel,"取消",field,fg);
+    if(a->prompt_mode==PROMPT_GOAL) {
+        SDL_Color selected_text=a->dark?(SDL_Color){29,38,34,255}:(SDL_Color){255,255,253,255};
+        for(int i=0;i<2;i++) {
+            bool selected=(i!=0)==a->prompt_goal_words;
+            prompt_button(a,a->goal_unit_buttons[i],i?"词数":"字符",selected?primary:field,selected?selected_text:fg);
+        }
+    }
     prompt_button(a,a->prompt_accept,copy.confirm,primary,a->dark?(SDL_Color){29,38,34,255}:(SDL_Color){255,255,253,255});
     /* EditBox draws IME candidates beyond the field, above sheet controls. */
     if(!deletion) {
@@ -2938,6 +2989,18 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             if(picker_event(a,event)) return SDL_APP_CONTINUE;
         }
         if(prompt_scroll_event(a,event)) return SDL_APP_CONTINUE;
+        if(a->prompt_mode==PROMPT_GOAL && !a->prompt->composition_snapshot && !a->prompt->composition_length) {
+            if(event->type==SDL_EVENT_KEY_DOWN && (event->key.key==SDLK_UP || event->key.key==SDLK_DOWN)) {
+                a->prompt_goal_words=event->key.key==SDLK_DOWN;
+                return SDL_APP_CONTINUE;
+            }
+            if(event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button==SDL_BUTTON_LEFT)
+                for(int i=0;i<2;i++) if(contains(a->goal_unit_buttons[i],event->button.x,event->button.y)) {
+                    a->prompt_goal_words=i!=0;
+                    platform_web_input_request_focus();
+                    return SDL_APP_CONTINUE;
+                }
+        }
         if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_RETURN && !a->prompt->composition_length &&
            (a->prompt_mode!=PROMPT_CITATION_NOTE || (event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI)))) accept_prompt(a);
         else if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) close_prompt(a);
@@ -3183,6 +3246,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
         if(!save_document(a)) a->edited_at=SDL_GetTicks();
     }
     Uint64 now=SDL_GetTicks();
+    search_tick(a);
     article_list_tick(a);
     article_excerpt_tick(a);
     position_idle(a,now);

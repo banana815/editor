@@ -1,10 +1,33 @@
 /* Search is an explicit, read-only traversal of the article store. The active
  * in-memory article wins over its saved copy, including unsaved changes. */
+typedef struct SearchScan {
+    NoteList files;
+    char *query;
+    SearchHit *hits;
+    size_t count,capacity,next,skipped;
+    bool active_seen;
+} SearchScan;
+
+static void search_free_hits(SearchHit *hits,size_t count) {
+    for(size_t i=0;i<count;i++) { free(hits[i].name); free(hits[i].snippet); }
+    free(hits);
+}
+static void search_cancel_scan(App *a) {
+    SearchScan *scan=a->search_scan;
+    if(scan) {
+        note_store_list_free(&scan->files);
+        search_free_hits(scan->hits,scan->count);
+        free(scan->query); free(scan);
+        a->search_scan=NULL;
+    }
+}
 static void search_results_clear(App *a) {
-    for(size_t i=0;i<a->search_count;i++) { free(a->search_hits[i].name); free(a->search_hits[i].snippet); }
-    free(a->search_hits); a->search_hits=NULL; a->search_count=0; a->search_selected=0; a->search_scroll=0;
+    search_cancel_scan(a);
+    search_free_hits(a->search_hits,a->search_count);
+    a->search_hits=NULL; a->search_count=0; a->search_selected=0; a->search_scroll=0;
 }
 static void search_close(App *a) {
+    search_cancel_scan(a);
     a->search_open=false; a->search_dragging=false; SDL_CaptureMouse(false);
     EditBox_SetFocus(a->edit,a->active!=NULL && !a->library_open && !a->manager_open);
 }
@@ -18,50 +41,83 @@ static char *search_snippet(const CeDocument *doc,size_t start,size_t end) {
     for(char *p=out;*p;p++) if(*p=='\n' || *p=='\r' || *p=='\t') *p=' ';
     return out;
 }
-static bool search_add(SearchHit **hits,size_t *count,const char *name,const CeDocument *doc,const char *query) {
+static bool search_add(SearchScan *scan,const char *name,const CeDocument *doc) {
     size_t start,end;
-    if(!ce_document_search_next(doc,query,0,false,&start,&end)) return true;
+    if(!ce_document_search_next(doc,scan->query,0,false,&start,&end)) return true;
+    if(scan->count==scan->capacity) {
+        if(scan->capacity>SIZE_MAX/2/sizeof *scan->hits) return false;
+        size_t capacity=scan->capacity?scan->capacity*2:8;
+        SearchHit *hits=realloc(scan->hits,capacity*sizeof *hits);
+        if(!hits) return false;
+        scan->hits=hits; scan->capacity=capacity;
+    }
     SearchHit hit={copy_string(name),search_snippet(doc,start,end),start,end};
     if(!hit.name || !hit.snippet) { free(hit.name); free(hit.snippet); return false; }
-    if(*count>=SIZE_MAX/sizeof **hits) { free(hit.name); free(hit.snippet); return false; }
-    SearchHit *next=realloc(*hits,(*count+1)*sizeof **hits);
-    if(!next) { free(hit.name); free(hit.snippet); return false; }
-    next[(*count)++]=hit; *hits=next; return true;
+    scan->hits[scan->count++]=hit;
+    return true;
 }
+static bool search_article(App *a,SearchScan *scan,const char *name) {
+    if(a->active && !strcmp(a->active,name)) {
+        scan->active_seen=true;
+        return search_add(scan,name,a->doc);
+    }
+    char *data=NULL; size_t length=0; char error[256];
+    if(note_store_read(&a->store,name,&data,&length)!=NOTE_OK) { ++scan->skipped; return true; }
+    CeDocument *doc=ce_document_new();
+    if(!doc) { note_store_free(data); return false; }
+    bool loaded=length<=INT_MAX && !memchr(data,0,length) &&
+        ce_document_import(doc,data,CE_FORMAT_AUTO,error,sizeof error);
+    note_store_free(data);
+    if(!loaded) ++scan->skipped;
+    bool ok=!loaded || search_add(scan,name,doc);
+    ce_document_free(doc); return ok;
+}
+
 static bool search_collect(App *a,const char *query) {
     if(!ce_document_search_query_valid(query)) { message(a,"请输入非空的单行查找文字"); return false; }
-    NoteList files={0};
-    if(note_store_list(&a->store,&files)!=NOTE_OK) { message(a,a->store.error); return false; }
-    SearchHit *hits=NULL; size_t count=0,skipped=0; bool ok=true,active_seen=false;
-    for(size_t i=0;ok && i<files.count;i++) {
-        if(a->active && !strcmp(a->active,files.names[i])) {
-            active_seen=true; ok=search_add(&hits,&count,files.names[i],a->doc,query); continue;
-        }
-        char *data=NULL; size_t length=0; char error[256];
-        if(note_store_read(&a->store,files.names[i],&data,&length)!=NOTE_OK) { ++skipped; continue; }
-        CeDocument *doc=ce_document_new();
-        if(!doc) { note_store_free(data); ok=false; break; }
-        bool loaded=length<=INT_MAX && !memchr(data,0,length) &&
-            ce_document_import(doc,data,CE_FORMAT_AUTO,error,sizeof error);
-        note_store_free(data);
-        if(loaded) ok=search_add(&hits,&count,files.names[i],doc,query); else ++skipped;
-        ce_document_free(doc);
+    SearchScan *scan=calloc(1,sizeof *scan);
+    if(!scan || !(scan->query=copy_string(query))) {
+        free(scan); message(a,"内存不足，无法开始搜索"); return false;
     }
-    if(ok && a->active && !active_seen) ok=search_add(&hits,&count,a->active,a->doc,query);
-    note_store_list_free(&files);
-    char *owned=ok?copy_string(query):NULL;
-    if(!owned) {
-        for(size_t i=0;i<count;i++) { free(hits[i].name); free(hits[i].snippet); }
-        free(hits); message(a,"内存不足，搜索结果保持不变"); return false;
+    if(note_store_list(&a->store,&scan->files)!=NOTE_OK) {
+        free(scan->query); free(scan); message(a,a->store.error); return false;
     }
-    search_results_clear(a); free(a->all_search_query); a->all_search_query=owned;
-    a->search_hits=hits; a->search_count=count; a->search_skipped=skipped;
+    search_cancel_scan(a); a->search_scan=scan;
     a->search_open=true; a->manager_open=false; a->touch_menu_visible=false;
+    a->search_dragging=false; SDL_CaptureMouse(false);
     EditBox_SetFocus(a->edit,false);
+    return true;
+}
+
+/* Yield between articles so scrolling, cancellation and persistence callbacks
+ * can run. Publish the new results together after the final article. */
+static void search_tick(App *a) {
+    SearchScan *scan=a->search_scan;
+    if(!scan || a->prompt_mode!=PROMPT_NONE) return;
+    Uint64 start=SDL_GetTicks();
+    bool ok=true;
+    for(unsigned batch=0;batch<8 && scan->next<scan->files.count;batch++) {
+        ok=search_article(a,scan,scan->files.names[scan->next++]);
+        if(!ok || SDL_GetTicks()-start>=4) break;
+    }
+    a->redraw=true;
+    if(ok && scan->next<scan->files.count) return;
+    if(ok && a->active && !scan->active_seen) ok=search_add(scan,a->active,a->doc);
+    if(!ok) {
+        search_close(a);
+        message(a,"内存不足，搜索结果保持不变"); return;
+    }
+    search_free_hits(a->search_hits,a->search_count);
+    free(a->all_search_query);
+    a->search_hits=scan->hits; a->search_count=scan->count;
+    a->all_search_query=scan->query; a->search_skipped=scan->skipped;
+    a->search_selected=0; a->search_scroll=0;
+    scan->hits=NULL; scan->count=0; scan->query=NULL;
+    search_cancel_scan(a);
     char status[256];
-    if(skipped) SDL_snprintf(status,sizeof status,"找到 %zu 篇文章 · %zu 个文件无法读取 · 当前文章以编辑内容为准",count,skipped);
-    else SDL_snprintf(status,sizeof status,"找到 %zu 篇文章 · 当前文章以编辑内容为准",count);
-    message(a,status); return true;
+    if(a->search_skipped) SDL_snprintf(status,sizeof status,"找到 %zu 篇文章 · %zu 个文件无法读取 · 当前文章以编辑内容为准",a->search_count,a->search_skipped);
+    else SDL_snprintf(status,sizeof status,"找到 %zu 篇文章 · 当前文章以编辑内容为准",a->search_count);
+    message(a,status);
 }
 /* A short single-line selection is the natural starting query. Large or
  * structural selections stay in the manuscript and keep the last query. */
@@ -95,8 +151,10 @@ static bool search_select_match(App *a,const char *query,bool previous) {
 static void search_begin_all(App *a) {
     a->manager_open=false;
     show_prompt(a,PROMPT_SEARCH_ALL);
-    if(a->prompt_mode==PROMPT_SEARCH_ALL && a->all_search_query && EditBox_SetText(a->prompt,a->all_search_query))
-        EditBox_SelectAll(a->prompt);
+    if(a->prompt_mode==PROMPT_SEARCH_ALL) {
+        const char *query=a->search_scan?a->search_scan->query:a->all_search_query;
+        if(query && EditBox_SetText(a->prompt,query)) EditBox_SelectAll(a->prompt);
+    }
 }
 static void search_begin_replace(App *a,bool all) {
     if(!a->active) { message(a,"请先打开文章"); return; }
@@ -153,7 +211,7 @@ static SDL_FRect search_list_area(const App *a) {
 }
 static void search_layout(App *a) {
     float width=SDL_min(720.0f,SDL_max(1.0f,a->width-24.0f));
-    float content=(float)SDL_max(a->search_count,(size_t)1)*SEARCH_ROW_HEIGHT;
+    float content=(float)(a->search_scan?1:SDL_max(a->search_count,(size_t)1))*SEARCH_ROW_HEIGHT;
     float height=SDL_min(content+SEARCH_HEADER_HEIGHT+8,SDL_max(60.0f,a->height-64.0f));
     a->search_area=(SDL_FRect){(a->width-width)/2,12,width,height};
     a->search_close=(SDL_FRect){a->search_area.x+width-80,22,68,36};
@@ -161,7 +219,7 @@ static void search_layout(App *a) {
     a->search_scroll=SDL_clamp(a->search_scroll,0,SDL_max(0,(float)a->search_count*SEARCH_ROW_HEIGHT-search_list_area(a).h));
 }
 static void search_open_hit(App *a,size_t index) {
-    if(index>=a->search_count) return;
+    if(a->search_scan || index>=a->search_count) return;
     SearchHit *hit=&a->search_hits[index];
     if(!a->active || strcmp(a->active,hit->name)) {
         open_note(a,hit->name);
@@ -190,7 +248,7 @@ static bool search_event(App *a,SDL_Event *event) {
         if(key==SDLK_P && (event->key.mod&(SDL_KMOD_GUI|SDL_KMOD_CTRL)) && (event->key.mod&SDL_KMOD_SHIFT)) {
             search_begin_all(a); return true;
         }
-        if(!a->search_count) return true;
+        if(a->search_scan || !a->search_count) return true;
         size_t row=a->search_selected,last=a->search_count-1;
         size_t page=SDL_max((size_t)1,(size_t)(list.h/SEARCH_ROW_HEIGHT));
         switch(key) {
@@ -219,7 +277,7 @@ static bool search_event(App *a,SDL_Event *event) {
         float x=event->button.x,y=event->button.y;
         if(contains(a->search_close,x,y)) search_close(a);
         else if(contains(a->search_again,x,y)) search_begin_all(a);
-        else if(contains(list,x,y)) {
+        else if(!a->search_scan && contains(list,x,y)) {
             float row=y-list.y+a->search_scroll;
             a->search_dragging=true; a->search_drag_moved=false;
             a->search_drag_x=x; a->search_drag_y=y; a->search_drag_scroll=a->search_scroll;
@@ -251,6 +309,12 @@ static void search_draw(App *a) {
     label(a,"关闭",a->search_close.x+16,a->search_close.y+7,text);
     clipped_label(a,"搜索文章",(SDL_FRect){a->search_area.x+14,29,a->search_area.w-196,28},text);
     char title[512];
+    if(a->search_scan) {
+        SearchScan *scan=a->search_scan;
+        SDL_snprintf(title,sizeof title,"正在搜索 %zu / %zu 篇 · %s",scan->next,scan->files.count,scan->query);
+        clipped_label(a,title,(SDL_FRect){a->search_area.x+14,68,a->search_area.w-28,28},text);
+        return;
+    }
     SDL_snprintf(title,sizeof title,"%zu 篇 · %s",a->search_count,a->all_search_query?a->all_search_query:"");
     SDL_Color muted=secondary_ink(a);
     bool hint=a->search_count && a->search_area.w>=560;

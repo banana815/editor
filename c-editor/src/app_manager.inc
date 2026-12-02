@@ -183,6 +183,7 @@ static bool manager_prompt_accept(App *a,const char *value) {
             char *end=NULL; unsigned long goal=strtoul(value,&end,10);
             if(!*value || *value=='-' || !end || *end || goal>10000000) { message(a,"请输入 0 至 10000000 的整数；0 表示关闭目标"); return true; }
             next.goal=(size_t)goal;
+            next.goal_words=a->prompt_goal_words;
         }
         a->article_info=next;
         if(!manager_save_info(a)) return true;
@@ -264,7 +265,7 @@ static void manager_draw(App *a) {
         SDL_snprintf(names[1],sizeof names[1],"标签：%s",*a->article_info.tags?a->article_info.tags:"未设置");
         SDL_snprintf(names[2],sizeof names[2],"%s置顶文章",a->article_info.pinned?"取消":"");
         SDL_snprintf(names[3],sizeof names[3],"状态：%s",states[a->article_info.status]);
-        SDL_snprintf(names[4],sizeof names[4],"目标：%zu 字",a->article_info.goal);
+        SDL_snprintf(names[4],sizeof names[4],"目标：%zu %s",a->article_info.goal,a->article_info.goal_words?"词":"字符");
         SDL_snprintf(names[5],sizeof names[5],"段落聚焦：%s",a->paragraph_focus?"开启":"关闭");
         SDL_strlcpy(names[6],"历史版本",sizeof names[6]); SDL_strlcpy(names[7],"回收站",sizeof names[7]);
         SDL_strlcpy(names[8],"新建文件夹",sizeof names[8]); SDL_strlcpy(names[9],"按文件夹筛选",sizeof names[9]);

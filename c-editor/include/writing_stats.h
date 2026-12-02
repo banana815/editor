@@ -29,6 +29,8 @@ typedef struct CeWritingStats {
  * Malformed UTF-8 bytes, including a partial scalar at a selection boundary,
  * are skipped and separate words. All accesses stay within length bytes. */
 CeWritingStats ce_writing_stats(const char *text, size_t length);
+/* Same character count for callers that do not need word/paragraph metrics. */
+size_t ce_writing_characters(const char *text, size_t length);
 
 #ifdef __cplusplus
 }

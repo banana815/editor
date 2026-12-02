@@ -1,6 +1,7 @@
 #include "writing_store.h"
 #include "cJSON.h"
 #include "csl_json.h"
+#include <utf8proc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,18 @@ static bool valid_label(const char *value,size_t maximum,bool folder) {
     for(const unsigned char *p=(const unsigned char *)value;*p;p++) if(*p<32 || *p==127 || (folder && (*p=='\\' || *p=='/'))) return false;
     return !folder || (strcmp(value,".") && strcmp(value,".."));
 }
+static bool valid_synopsis(const char *text) {
+    if(!text) return false;
+    const utf8proc_uint8_t *p=(const utf8proc_uint8_t *)text;
+    for(size_t count=0;*p;count++) {
+        utf8proc_int32_t cp;
+        utf8proc_ssize_t length=utf8proc_iterate(p,-1,&cp);
+        if(length<1 || count>=CE_SYNOPSIS_MAX_CHARACTERS || cp<0x20 ||
+           (cp>=0x7f && cp<=0x9f) || cp==0x2028 || cp==0x2029) return false;
+        p+=length;
+    }
+    return true;
+}
 static bool integer(const cJSON *value,double maximum) {
     return cJSON_IsNumber(value) && isfinite(value->valuedouble) && value->valuedouble>=0 &&
         value->valuedouble<=maximum && floor(value->valuedouble)==value->valuedouble;
@@ -29,7 +42,8 @@ static bool article_decode(const cJSON *item,CeArticleInfo *out) {
     CeArticleInfo info={0};
     cJSON *folder=cJSON_GetObjectItemCaseSensitive(item,"folder"),*tags=cJSON_GetObjectItemCaseSensitive(item,"tags"),
         *status=cJSON_GetObjectItemCaseSensitive(item,"status"),*goal=cJSON_GetObjectItemCaseSensitive(item,"goal"),
-        *pinned=cJSON_GetObjectItemCaseSensitive(item,"pinned");
+        *pinned=cJSON_GetObjectItemCaseSensitive(item,"pinned"),
+        *unit=cJSON_GetObjectItemCaseSensitive(item,"goalUnit");
     if((folder && (!cJSON_IsString(folder) || !valid_label(folder->valuestring,sizeof info.folder,true))) ||
        (tags && (!cJSON_IsString(tags) || !valid_label(tags->valuestring,sizeof info.tags,false))) ||
        (status && !integer(status,2)) || (goal && !integer(goal,10000000)) ||
@@ -38,6 +52,7 @@ static bool article_decode(const cJSON *item,CeArticleInfo *out) {
     if(tags) snprintf(info.tags,sizeof info.tags,"%s",tags->valuestring);
     if(status) info.status=(unsigned)status->valuedouble;
     if(goal) info.goal=(size_t)goal->valuedouble;
+    info.goal_words=cJSON_IsString(unit) && !strcmp(unit->valuestring,"words");
     info.pinned=cJSON_IsTrue(pinned); if(out) *out=info; return true;
 }
 static bool catalog_valid(const cJSON *catalog) {
@@ -142,6 +157,33 @@ static bool set_field(cJSON *item,const char *key,cJSON *value) {
     bool ok=cJSON_HasObjectItem(item,key)?cJSON_ReplaceItemInObjectCaseSensitive(item,key,value):cJSON_AddItemToObject(item,key,value);
     if(!ok) cJSON_Delete(value); return ok;
 }
+static const cJSON *stored_synopsis(const CeWritingStore *s,const char *name) {
+    if(!s || !s->ready || !name) return NULL;
+    const cJSON *articles=cJSON_GetObjectItemCaseSensitive(s->catalog,"articles");
+    return cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(articles,name),"synopsis");
+}
+const char *ce_writing_article_synopsis(const CeWritingStore *s,const char *name) {
+    const cJSON *stored=stored_synopsis(s,name);
+    /* Older catalogs may already use this name for opaque metadata. Keep the
+     * original value in storage and only surface supported single-line text. */
+    return cJSON_IsString(stored) && valid_synopsis(stored->valuestring)?stored->valuestring:"";
+}
+bool ce_writing_article_set_synopsis(CeWritingStore *s,const char *name,const char *text) {
+    if(!s || !s->ready) return false;
+    if(!note_store_valid_name(name)) return fail(s,"Invalid article name");
+    if(!valid_synopsis(text)) return fail(s,"提要须为单行，最多 160 个字符");
+    const cJSON *stored=stored_synopsis(s,name);
+    if((!stored && !*text) || (*text && cJSON_IsString(stored) && !strcmp(text,stored->valuestring))) return true;
+    cJSON *next=cJSON_Duplicate(s->catalog,true);
+    cJSON *articles=cJSON_GetObjectItemCaseSensitive(next,"articles");
+    cJSON *item=cJSON_GetObjectItemCaseSensitive(articles,name);
+    if(!item && articles) item=cJSON_AddObjectToObject(articles,name);
+    if(!item || (*text && !set_field(item,"synopsis",cJSON_CreateString(text)))) {
+        cJSON_Delete(next); return fail(s,"Cannot prepare synopsis; original preserved");
+    }
+    if(!*text) cJSON_DeleteItemFromObjectCaseSensitive(item,"synopsis");
+    return save_catalog(s,next);
+}
 static bool add_folder(cJSON *catalog,const char *folder) {
     cJSON *folders=cJSON_GetObjectItemCaseSensitive(catalog,"folders"),*entry;
     cJSON_ArrayForEach(entry,folders) if(cJSON_IsString(entry) && !strcmp(entry->valuestring,folder)) return true;
@@ -155,9 +197,17 @@ bool ce_writing_article_set(CeWritingStore *s,const char *name,const CeArticleIn
     cJSON *next=cJSON_Duplicate(s->catalog,true),*articles=next?cJSON_GetObjectItemCaseSensitive(next,"articles"):NULL;
     cJSON *item=articles?cJSON_GetObjectItemCaseSensitive(articles,name):NULL;
     if(!item && articles) item=cJSON_AddObjectToObject(articles,name);
+    /* goalUnit was previously an unknown property. Keep its original JSON
+     * when editing unrelated metadata, including for numeric-only catalogs. */
+    const cJSON *old_goal=cJSON_GetObjectItemCaseSensitive(item,"goal");
+    const char *old_unit=str(item,"goalUnit");
+    bool changed_goal=(old_goal?(size_t)old_goal->valuedouble:0)!=info->goal ||
+        (old_unit && !strcmp(old_unit,"words"))!=info->goal_words;
     if(!cJSON_IsObject(item) || !set_field(item,"folder",cJSON_CreateString(info->folder)) ||
        !set_field(item,"tags",cJSON_CreateString(info->tags)) || !set_field(item,"status",cJSON_CreateNumber(info->status)) ||
-       !set_field(item,"goal",cJSON_CreateNumber((double)info->goal)) || !set_field(item,"pinned",cJSON_CreateBool(info->pinned)) || !add_folder(next,info->folder)) {
+       !set_field(item,"goal",cJSON_CreateNumber((double)info->goal)) ||
+       (changed_goal && !set_field(item,"goalUnit",cJSON_CreateString(info->goal_words?"words":"characters"))) ||
+       !set_field(item,"pinned",cJSON_CreateBool(info->pinned)) || !add_folder(next,info->folder)) {
         cJSON_Delete(next); return fail(s,"Cannot prepare article properties; original preserved");
     }
     return save_catalog(s,next);

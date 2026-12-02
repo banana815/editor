@@ -102,6 +102,36 @@ static void sidebar_touch_test(App *a) {
     for(size_t i=0;i<SDL_arraysize(names);i++) assert(note_store_delete(&a->store,names[i])==NOTE_OK);
 }
 #include "article_navigation_checks.inc"
+static void article_synopsis_checks(App *a) {
+    const char *note="第一人称 / river scene 🌿";
+    uint64_t revision=ce_document_revision(a->doc);
+    a->edit->cursor=1; a->edit->highlight1=5; a->edit->highlight2=1;
+    action(a,ACT_SYNOPSIS);
+    assert(a->prompt_mode==PROMPT_SYNOPSIS && EditBox_SetText(a->prompt,note));
+    accept_prompt(a);
+    assert(a->prompt_mode==PROMPT_NONE && a->edit->has_focus);
+    assert(a->edit->cursor==1 && a->edit->highlight1==5 && a->edit->highlight2==1);
+    assert(!strcmp(ce_writing_article_synopsis(&a->writing_store,a->active),note));
+    a->sidebar=a->sidebar_manual=true; layout(a);
+    size_t row=article_find_row(&a->files,a->visible_files,a->visible_count,a->active);
+    assert(row!=SIZE_MAX);
+    a->sidebar_scroll=(float)row*ARTICLE_ROW_HEIGHT;
+    article_excerpt_tick(a);
+    assert(!strcmp(article_excerpt(a,row),note));
+    for(int i=CE_PUBLISH_MARKDOWN;i<=CE_PUBLISH_HTML;i++) {
+        char *published=ce_document_publish(a->doc,(CePublishFormat)i,NULL,NULL,NULL,0);
+        assert(published && !strstr(published,note) && strstr(published,"first"));
+        free(published);
+    }
+    action(a,ACT_SYNOPSIS);
+    assert(!strcmp(a->prompt->text->text,note) && EditBox_SetText(a->prompt,"取消"));
+    focus_key(a,SDLK_ESCAPE,0);
+    assert(!strcmp(ce_writing_article_synopsis(&a->writing_store,a->active),note));
+    action(a,ACT_SYNOPSIS);
+    assert(EditBox_SetText(a->prompt,"")); accept_prompt(a); article_excerpt_tick(a);
+    assert(!strcmp(article_excerpt(a,row),"first 中文") && ce_document_revision(a->doc)==revision);
+    a->edit->highlight1=a->edit->highlight2=-1;
+}
 int main(int argc,char **argv) {
 #ifdef _WIN32
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);_CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
@@ -114,6 +144,7 @@ int main(int argc,char **argv) {
     memset(&a->article_info,0,sizeof a->article_info);
     strcpy(a->article_info.folder,"博客");strcpy(a->article_info.tags,"草稿,写作");a->article_info.pinned=true;a->article_info.goal=100;
     assert(manager_save_info(a));manager_load_article(a);assert(a->article_info.pinned&&a->article_info.goal==100);
+    article_synopsis_checks(a);
     manager_show(a,0);screenshot(a,argv[1],"article-management");manager_close(a);
     strcpy(a->folder_filter,"博客");manager_filter_files(a);assert(a->visible_count>=1&&!strcmp(a->files.names[a->visible_files[0].file],"managed.json"));
     strcpy(a->folder_filter,"不存在");manager_filter_files(a);assert(a->visible_count==0);*a->folder_filter=0;manager_filter_files(a);
@@ -129,6 +160,19 @@ int main(int argc,char **argv) {
     assert(a->article_info.goal==100&&a->article_info.pinned);manager_show(a,0);manager_action(a,MAN_PARAGRAPH);assert(a->paragraph_focus);
     manager_action(a,MAN_STATUS);assert(a->article_info.status==1);manager_close(a);
     char summary[512];writing_summary(a,summary,sizeof summary);assert(strstr(summary,"目标 6/100"));
+    manager_show(a,0);manager_action(a,MAN_GOAL);layout(a);
+    focus_key(a,SDLK_DOWN,0);assert(a->prompt_goal_words && !a->article_info.goal_words);
+    EditBox_SetText(a->prompt,"invalid");accept_prompt(a);
+    assert(a->prompt_mode==PROMPT_GOAL && !a->article_info.goal_words && a->article_info.goal==100);
+    focus_key(a,SDLK_ESCAPE,0);manager_action(a,MAN_GOAL);layout(a);
+    assert(!a->prompt_goal_words);focus_tap(a,a->goal_unit_buttons[1]);assert(a->prompt_goal_words);
+    EditBox_SetText(a->prompt,"12");accept_prompt(a);manager_close(a);manager_load_article(a);
+    a->edit->highlight1=0;a->edit->highlight2=1;writing_summary(a,summary,sizeof summary);
+    assert(strstr(summary,"目标 1/12 词") && strstr(summary,"选中"));
+    a->edit->highlight1=a->edit->highlight2=-1;
+    manager_show(a,0);manager_action(a,MAN_GOAL);assert(a->prompt_goal_words);
+    focus_key(a,SDLK_UP,0);EditBox_SetText(a->prompt,"100");accept_prompt(a);manager_close(a);
+    writing_summary(a,summary,sizeof summary);assert(strstr(summary,"目标 6/100 字符"));
     /* Touch scrolling a compact manager must not activate the button beneath
      * the initial contact; a tap after scrolling still activates its row. */
     assert(SDL_SetWindowSize(a->window,390,400));layout(a);manager_show(a,0);manager_layout(a);

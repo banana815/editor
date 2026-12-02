@@ -5,7 +5,7 @@ enum { EXCERPT_ROWS=48, EXCERPT_TEXT_BYTES=240, EXCERPT_FILE_BYTES=16384 };
 typedef struct {
     size_t file_key; /* listed file index plus one */
     uint64_t revision;
-    bool live;
+    bool live, synopsis;
     char text[EXCERPT_TEXT_BYTES];
 } ArticleExcerpt;
 typedef struct {

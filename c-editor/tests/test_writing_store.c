@@ -82,6 +82,21 @@ static void test_catalog_validation(CeWritingStore *store,const char *root) {
     }
     free(valid);
 }
+static void test_synopsis(CeWritingStore *s,const char *name) {
+    assert(!*ce_writing_article_synopsis(s,name));
+    char maximum[4*CE_SYNOPSIS_MAX_CHARACTERS+2]="";
+    for(int i=0;i<CE_SYNOPSIS_MAX_CHARACTERS;i++) strcat(maximum,"🌿");
+    assert(ce_writing_article_set_synopsis(s,name,maximum));
+    strcat(maximum,"!");
+    assert(!ce_writing_article_set_synopsis(s,name,maximum));
+    maximum[strlen(maximum)-1]=0;
+    const char *invalid[]={"first\nsecond","first\tsecond","a\xe2\x80\xa8z","\xf0\x9f"};
+    for(size_t i=0;i<sizeof invalid/sizeof *invalid;i++)
+        assert(!ce_writing_article_set_synopsis(s,name,invalid[i]));
+    assert(!strcmp(ce_writing_article_synopsis(s,name),maximum));
+    assert(ce_writing_article_set_synopsis(s,name,"") && !*ce_writing_article_synopsis(s,name));
+    assert(ce_writing_article_set_synopsis(s,name,"旁白视角 / POV 🙂"));
+}
 int main(int argc,char **argv) {
 #ifdef _WIN32
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE); _CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
@@ -91,18 +106,43 @@ int main(int argc,char **argv) {
     clear(&notes); clear(&store.versions); clear(&store.trash);
     CeArticleInfo info={0},read={0}; strcpy(info.folder,"博客文章"); strcpy(info.tags,"写作, C语言"); info.pinned=true; info.status=1; info.goal=1200;
     assert(ce_writing_article_set(&store,"文章.json",&info)); assert(ce_writing_article_get(&store,"文章.json",&read));
-    assert(!strcmp(info.folder,read.folder)&&read.pinned&&read.status==1&&read.goal==1200);
+    assert(!strcmp(info.folder,read.folder)&&read.pinned&&read.status==1&&read.goal==1200&&!read.goal_words);
     assert(ce_writing_folder_add(&store,"空文件夹")); assert(ce_writing_folder_count(&store)>=2);
     char *catalog=NULL;size_t bytes=0;assert(note_store_read(&store.catalog_store,"catalog.json",&catalog,&bytes)==NOTE_OK);
     cJSON *json=cJSON_Parse(catalog);free(catalog);assert(json);
     cJSON *item=cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(json,"articles"),"文章.json");
+    cJSON_DeleteItemFromObjectCaseSensitive(item,"goalUnit"); /* Legacy numeric-only goal. */
+    cJSON *articles=cJSON_GetObjectItemCaseSensitive(json,"articles");
+    cJSON_DeleteItemFromObjectCaseSensitive(articles,"legacy-goal.json");
+    cJSON *legacy=cJSON_AddObjectToObject(articles,"legacy-goal.json");
+    assert(legacy && cJSON_AddNumberToObject(legacy,"goal",14));
+    cJSON *old_unit=cJSON_AddObjectToObject(legacy,"goalUnit");
+    assert(old_unit && cJSON_AddStringToObject(old_unit,"custom","sentences"));
     assert(cJSON_AddStringToObject(item,"future","保留"));
+    cJSON *legacy_synopsis=cJSON_AddObjectToObject(item,"synopsis");
+    assert(legacy_synopsis && cJSON_AddStringToObject(legacy_synopsis,"privateDraft","old format"));
     assert(cJSON_AddNumberToObject(item,"futureNumber",4503599627370501.0));
     catalog=ce_csl_json_print_exact(json);cJSON_Delete(json);assert(catalog);
     assert(note_store_save(&store.catalog_store,"catalog.json",catalog,strlen(catalog))==NOTE_OK);cJSON_free(catalog);
-    ce_writing_store_close(&store);assert(ce_writing_store_open(&store,argv[1]));info.goal=2400;assert(ce_writing_article_set(&store,"文章.json",&info));
+    ce_writing_store_close(&store);assert(ce_writing_store_open(&store,argv[1]));
+    assert(ce_writing_article_get(&store,"文章.json",&read)&&read.goal==1200&&!read.goal_words);
+    CeArticleInfo legacy_info;
+    assert(ce_writing_article_get(&store,"legacy-goal.json",&legacy_info) && legacy_info.goal==14 && !legacy_info.goal_words);
+    legacy_info.pinned=true;
+    assert(ce_writing_article_set(&store,"legacy-goal.json",&legacy_info));
+    assert(note_store_read(&store.catalog_store,"catalog.json",&catalog,&bytes)==NOTE_OK);
+    assert(strstr(catalog,"sentences")); free(catalog);
+    legacy_info.goal_words=true;
+    assert(ce_writing_article_set(&store,"legacy-goal.json",&legacy_info));
+    assert(ce_writing_article_get(&store,"legacy-goal.json",&read) && read.goal_words && read.goal==14);
+    info.goal=2400;info.goal_words=true;assert(ce_writing_article_set(&store,"文章.json",&info));
+    assert(!*ce_writing_article_synopsis(&store,"文章.json"));
+    assert(note_store_read(&store.catalog_store,"catalog.json",&catalog,&bytes)==NOTE_OK);
+    assert(strstr(catalog,"\"synopsis\":{\"privateDraft\":\"old format\"}"));free(catalog);
     assert(note_store_read(&store.catalog_store,"catalog.json",&catalog,&bytes)==NOTE_OK);assert(strstr(catalog,"future")&&strstr(catalog,"保留")&&strstr(catalog,"4503599627370501"));free(catalog);
+    test_synopsis(&store,"文章.json");
     test_catalog_validation(&store,argv[1]);
+    assert(!strcmp(ce_writing_article_synopsis(&store,"文章.json"),"旁白视角 / POV 🙂"));
     strcpy(info.folder,"../bad");assert(!ce_writing_article_set(&store,"文章.json",&info));assert(ce_writing_article_get(&store,"文章.json",&read)&&read.goal==2400);
     const char *first="<p>original 中文🙂</p>",*second="<p>revised</p>";
     assert(note_store_create(&notes,"文章.json",first,strlen(first))==NOTE_OK);
@@ -113,8 +153,9 @@ int main(int argc,char **argv) {
     CeArchiveList trash={0};assert(ce_writing_archive_list(&store,true,NULL,&trash)&&trash.count==1);
     assert(ce_writing_trash_restore(&store,&notes,trash.entries[0].id,NULL));assert(note_store_read(&notes,"文章.json",&data,&bytes)==NOTE_OK&&!strcmp(data,first));free(data);
     assert(!ce_writing_trash_restore(&store,&notes,trash.entries[0].id,NULL));assert(note_store_read(&notes,"文章.json",&data,&bytes)==NOTE_OK&&!strcmp(data,first));free(data);
-    assert(ce_writing_trash_restore(&store,&notes,trash.entries[0].id,"恢复副本.json"));assert(ce_writing_article_get(&store,"恢复副本.json",&read)&&read.goal==2400&&read.pinned);
+    assert(ce_writing_trash_restore(&store,&notes,trash.entries[0].id,"恢复副本.json"));assert(ce_writing_article_get(&store,"恢复副本.json",&read)&&read.goal==2400&&read.goal_words&&read.pinned);
     test_restore_failures(&store,&notes,trash.entries[0].id,argv[1]);
+    assert(!strcmp(ce_writing_article_synopsis(&store,"恢复副本.json"),"旁白视角 / POV 🙂"));
     test_archive_bounds(&store,&notes);
     note_store_destroy(&store.trash);assert(!ce_writing_trash_note(&store,&notes,"文章.json",40));
     assert(note_store_read(&notes,"文章.json",&data,&bytes)==NOTE_OK&&!strcmp(data,first));free(data);

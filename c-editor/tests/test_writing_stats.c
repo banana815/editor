@@ -1,4 +1,5 @@
 #include "writing_stats.h"
+#include "utf8proc.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -7,12 +8,19 @@ static void check(const char *text, size_t length, size_t characters, size_t wor
                   size_t paragraphs, size_t minutes) {
     CeWritingStats result = ce_writing_stats(text, length);
     assert(result.characters == characters);
+    assert(ce_writing_characters(text,length) == characters);
     assert(result.words == words);
     assert(result.paragraphs == paragraphs);
     assert(result.reading_minutes == minutes);
 }
 
 int main(void) {
+    for (utf8proc_int32_t cp = 0; cp <= 0x10ffff; ++cp) {
+        if (cp >= 0xd800 && cp <= 0xdfff) continue;
+        utf8proc_uint8_t bytes[4];
+        size_t n = (size_t)utf8proc_encode_char(cp,bytes);
+        assert(ce_writing_characters((const char *)bytes,n) == ce_writing_stats((const char *)bytes,n).characters);
+    }
     check(NULL, 100, 0, 0, 0, 0);
     check("", 0, 0, 0, 0, 0);
     const char *blank = " \t\r\n\v\f\xC2\xA0\xE3\x80\x80\xEF\xBF\xBC";

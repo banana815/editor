@@ -3,12 +3,12 @@
 static void article_excerpt_reset(App *a) {
     SDL_zero(a->excerpts);
 }
-static void article_excerpt_saved(App *a,const char *name) {
+static void article_excerpt_invalidate(App *a,const char *name,bool metadata_changed) {
     ArticleExcerpts *s=&a->excerpts;
     for(size_t i=0;i<SDL_arraysize(s->slots);i++) {
         ArticleExcerpt *e=&s->slots[i];
         if(e->file_key && !strcmp(a->files.names[e->file_key-1],name) &&
-           (!e->live || e->revision!=ce_document_revision(a->doc))) e->file_key=0;
+           (metadata_changed || !e->live || e->revision!=ce_document_revision(a->doc))) e->file_key=0;
     }
     for(size_t i=0;i<SDL_arraysize(s->unavailable);i++) {
         size_t key=s->unavailable[i];
@@ -21,7 +21,7 @@ static const char *article_excerpt(App *a,size_t row) {
     size_t file=a->visible_files[row].file;
     const ArticleExcerpt *e=&a->excerpts.slots[row%EXCERPT_ROWS];
     if(e->file_key!=file+1) return "";
-    if(a->active && !strcmp(a->active,a->files.names[file]) &&
+    if(!e->synopsis && a->active && !strcmp(a->active,a->files.names[file]) &&
        (!e->live || e->revision!=ce_document_revision(a->doc))) return "";
     return e->text;
 }
@@ -148,16 +148,24 @@ static void article_excerpt_tick(App *a) {
         const char *name=a->files.names[file];
         bool live=a->active && !strcmp(name,a->active);
         ArticleExcerpt *e=&s->slots[row%EXCERPT_ROWS];
-        if(e->file_key==key && (!live || (e->live && e->revision==revision))) continue;
-        if(live) excerpt_from_model(a->doc,name,e->text);
-        else {
-            bool unavailable=false;
+        bool same_file=e->file_key==key;
+        if(same_file && (e->synopsis || !live || (e->live && e->revision==revision))) continue;
+        bool unavailable=false;
+        if(!live) {
             for(size_t i=0;i<SDL_arraysize(s->unavailable);i++)
                 if(s->unavailable[i]==key) { unavailable=true; break; }
             if(!unavailable && (disk_work || now<s->settle_until)) { pending=true; continue; }
+            if(!unavailable) disk_work=true;
+        }
+        /* Look up the optional catalog text once per visible file. Manuscript
+         * edits only change the automatic excerpt. */
+        const char *synopsis=(same_file || unavailable)?"":ce_writing_article_synopsis(&a->writing_store,name);
+        e->synopsis=*synopsis!=0;
+        if(e->synopsis) SDL_utf8strlcpy(e->text,synopsis,sizeof e->text);
+        else if(live) excerpt_from_model(a->doc,name,e->text);
+        else {
             e->text[0]=0;
             if(!unavailable) {
-                disk_work=true;
                 excerpt_from_file(a,name,e->text);
                 if(!*e->text) {
                     s->unavailable[s->next_unavailable]=key;

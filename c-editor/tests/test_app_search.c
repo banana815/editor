@@ -128,6 +128,11 @@ static void check_picker(App *a) {
     finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_UP,x,y);
     assert(a->prompt_mode==PROMPT_NONE && !strcmp(a->active,"旅途.md") && a->edit->has_focus);
 }
+static void finish_search(App *a) {
+    size_t remaining=a->search_scan?a->search_scan->files.count+1:0;
+    while(a->search_scan && remaining) { search_tick(a); --remaining; }
+    assert(!a->search_scan && a->search_open);
+}
 static void check_long_picker(App *a) {
     for(int i=1;i<=21;i++) {
         char name[64];
@@ -177,7 +182,7 @@ int main(int argc,char **argv) {
 
     char *before=ce_document_export_json(a->doc); assert(before);
     char *saved=NULL; size_t length; assert(note_store_read(&a->store,"active.json",&saved,&length)==NOTE_OK);
-    search_begin_all(a); prompt(a,"needle");
+    search_begin_all(a); prompt(a,"needle"); finish_search(a);
     assert(a->search_open && a->prompt_mode==PROMPT_NONE && a->search_count==2 && a->search_skipped==1);
     assert(strstr(a->search_hits[0].snippet,"Unsaved"));
     char *after=ce_document_export_json(a->doc); assert(after && !strcmp(before,after)); free(after);
@@ -193,7 +198,7 @@ int main(int argc,char **argv) {
     search_begin_replace(a,true); prompt(a,"needle"); prompt(a,"needle needle");
     assert(!strcmp(ce_document_text(a->doc),"Unsaved needle needle needle needle 中文"));
     action(a,ACT_UNDO); assert(!strcmp(ce_document_text(a->doc),"Unsaved needle needle 中文"));
-    assert(search_collect(a,"needle")); search_open_hit(a,1);
+    assert(search_collect(a,"needle")); finish_search(a); search_open_hit(a,1);
     assert(!a->search_open && !strcmp(a->active,"other.json"));
     assert(a->edit->highlight1==6 && a->edit->highlight2==12 && a->edit->has_focus);
     /* Empty queries stay in the prompt; cancellation never mutates text. */
@@ -203,14 +208,21 @@ int main(int argc,char **argv) {
     /* A touch drag scrolls results without opening the row pressed initially;
      * a subsequent tap opens a result and highlights its current match. */
     for(unsigned i=0;i<20;i++) { char name[64]; SDL_snprintf(name,sizeof name,"result-%02u.txt",i); fixture(a,name,"needle result"); }
-    assert(search_collect(a,"needle") && a->search_count==22); search_layout(a);
+    assert(search_collect(a,"needle")); search_tick(a);
+    assert(a->search_scan && a->search_scan->next>0 && a->search_scan->next<=8 && a->search_count==2);
+    search_begin_all(a); prompt(a,"no match"); search_tick(a);
+    assert(a->search_scan && !strcmp(a->search_scan->query,"no match"));
+    key(a,SDLK_ESCAPE,0);
+    assert(!a->search_scan && !a->search_open && a->search_count==2 && !strcmp(a->all_search_query,"needle"));
+    assert(search_collect(a,"needle")); finish_search(a);
+    assert(a->search_count==22); search_layout(a);
     key(a,SDLK_END,0);
     assert(a->search_selected==21 && a->search_scroll>0);
     key(a,SDLK_PAGEUP,0); assert(a->search_selected>0 && a->search_selected<21);
     key(a,SDLK_HOME,0); assert(a->search_selected==0 && a->search_scroll==0);
     key(a,SDLK_DOWN,0); key(a,SDLK_RETURN,0);
     assert(!a->search_open && !strcmp(a->active,"other.json") && a->edit->highlight1==6);
-    assert(search_collect(a,"needle")); search_layout(a);
+    assert(search_collect(a,"needle")); finish_search(a); search_layout(a);
     float x=a->search_area.x+40,y=a->search_area.y+300;
     finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_MOTION,x,y-120); finger(a,SDL_EVENT_FINGER_UP,x,y-120);
     assert(a->search_open && a->search_scroll>100 && !strcmp(a->active,"other.json"));
