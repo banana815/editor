@@ -6,6 +6,28 @@
 #ifdef _WIN32
 #include <crtdbg.h>
 #endif
+static void check_writing_appearance(App *a) {
+    assert(a->dark && a->paragraph_focus && a->line_marker);
+    assert(!a->typewriter && a->typewriter_band==1);
+    assert(TTF_GetFontSize(a->writing_font)==24 && TTF_GetFontSize(a->writing_emoji_font)==24);
+}
+
+static void choose_writing_appearance(App *a) {
+    char *before=ce_document_export_json(a->doc);
+    char *publication=publish_prepare(a,CE_PUBLISH_HTML);
+    assert(before && publication);
+    bool modified=ce_document_is_modified(a->doc);
+    action(a,ACT_ZOOM_IN); action(a,ACT_ZOOM_IN);
+    action(a,ACT_THEME); manager_action(a,MAN_PARAGRAPH);
+    action(a,ACT_LINE_LOWER); action(a,ACT_TYPEWRITER);
+    action(a,ACT_LINE_MARKER);
+    check_writing_appearance(a);
+    char *after=ce_document_export_json(a->doc),*exported=publish_prepare(a,CE_PUBLISH_HTML);
+    assert(after && !strcmp(before,after) && ce_document_is_modified(a->doc)==modified);
+    assert(exported && !strcmp(exported,publication));
+    free(before); free(after); free(publication); free(exported);
+}
+
 int main(int argc,char **argv){
 #ifdef _WIN32
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);_CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
@@ -13,6 +35,7 @@ int main(int argc,char **argv){
     assert(argc>=3);char root[2048];SDL_snprintf(root,sizeof root,"%s/run-%llu",argv[1],(unsigned long long)SDL_GetPerformanceCounter());
     void *state=NULL;char *args[]={"recovery-test","--notes",root,"--font",argv[2]};assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE);App *a=state;
     const char *old="<h1>备份文章</h1><p>完整的正文</p>";assert(note_store_create(&a->store,"backup.json",old,strlen(old))==NOTE_OK);assert(refresh_files(a));open_note(a,"backup.json");assert(a->active&&!strcmp(a->active,"backup.json"));
+    choose_writing_appearance(a);
     strcpy(a->article_info.folder,"博客");strcpy(a->article_info.tags,"历史,恢复");a->article_info.goal=1800;a->article_info.goal_words=true;a->article_info.pinned=true;assert(manager_save_info(a));
     assert(ce_writing_snapshot(&a->writing_store,a->active,"<p>之前的段落</p>",(int64_t)time(NULL)));assert(note_store_create(&a->store,"deleted.json","<p>deleted</p>",14)==NOTE_OK);assert(ce_writing_trash_note(&a->writing_store,&a->store,"deleted.json",(int64_t)time(NULL)));
     manager_show(a,1);manager_select_archive(a,0);char *unchanged=ce_document_export_json(a->doc);manager_action(a,MAN_DIFF);assert(a->manager_diff&&a->manager_preview_text&&strstr(a->manager_preview_text,"修改"));char *still=ce_document_export_json(a->doc);assert(!strcmp(unchanged,still));free(still);free(unchanged);manager_close(a);
@@ -32,9 +55,12 @@ int main(int argc,char **argv){
     RecoveryActivation *pending=calloc(1,sizeof *pending);assert(pending);pending->app=a;assert(recovery_prepare(pending,restored));assert(ce_workspace_activate(a->base_notes_root,relative,error,sizeof error));a->recovery.busy=true;recovery_activation_saved(false,"injected persistence failure",pending);
     assert(!a->recovery.busy&&!strcmp(a->notes_root,current_root)&&!strcmp(ce_document_text(a->doc),"after backup"));assert(ce_workspace_resolve(a->base_notes_root,&resolved,error,sizeof error)&&!strcmp(resolved,current_root));free(resolved);
     assert(recovery_activate(a,relative,restored));assert(!a->recovery.busy&&!strcmp(a->notes_root,restored)&&strcmp(a->notes_root,current_root));assert(strstr(ce_document_text(a->doc),"备份文章\n完整的正文")&&a->article_info.goal==1800&&a->article_info.goal_words&&a->article_info.pinned&&!strcmp(a->article_info.folder,"博客"));unsigned char *pixels=NULL;size_t pixel_size=0;assert(ce_image_store_read(&a->images.store,image_uri,&pixels,&pixel_size)&&pixel_size==sizeof image_png&&!memcmp(pixels,image_png,pixel_size));free(pixels);
+    check_writing_appearance(a);
     CeArchiveList records={0};assert(ce_writing_archive_list(&a->writing_store,true,NULL,&records)&&records.count==1);ce_writing_archive_list_free(&records);assert(ce_workspace_resolve(a->base_notes_root,&resolved,error,sizeof error)&&!strcmp(resolved,restored));free(resolved);
     assert(!strcmp(ce_writing_article_synopsis(&a->writing_store,a->active),synopsis));
     char *original_data=NULL;size_t original_size=0;NoteStore original={0};assert(note_store_init(&original,current_root)==NOTE_OK);assert(note_store_read(&original,"backup.json",&original_data,&original_size)==NOTE_OK&&strstr(original_data,"after backup"));free(original_data);note_store_destroy(&original);
-    SDL_AppQuit(a,SDL_APP_SUCCESS);state=NULL;assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE);a=state;assert(!strcmp(a->notes_root,restored));open_note(a,"backup.json");assert(strstr(ce_document_text(a->doc),"完整的正文")&&a->article_info.goal==1800&&a->article_info.goal_words);SDL_AppQuit(a,SDL_APP_SUCCESS);
+    SDL_AppQuit(a,SDL_APP_SUCCESS);state=NULL;assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE);a=state;check_writing_appearance(a);
+    action(a,ACT_TYPEWRITER); assert(a->typewriter && a->typewriter_band==1);
+    assert(!strcmp(a->notes_root,restored));open_note(a,"backup.json");assert(strstr(ce_document_text(a->doc),"完整的正文")&&a->article_info.goal==1800&&a->article_info.goal_words);SDL_AppQuit(a,SDL_APP_SUCCESS);
     free(current_root);free(relative);free(restored);free(zip);puts("History diff, rejected invalid recovery, durable workspace activation and restart passed");return 0;
 }

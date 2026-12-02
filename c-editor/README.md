@@ -70,7 +70,8 @@ drawn by the editor.
 - **专注** centers the writing column and hides the sidebar, toolbar and
   publication preview. Ctrl/Cmd+Shift+E opens a temporary full-width preview
   in focus mode. Ctrl/Cmd+Shift+T opens the tools palette. **写作选项** lets you switch on
-  typewriter scrolling or paragraph focus independently. A configured character
+  typewriter scrolling, paragraph focus and **当前行标记** independently.
+  The marker follows the caret across wrapped lines and IME composition. A configured character
   goal and messages needing attention stay visible. Escape closes the options,
   then exits focus. **退出专注** returns directly to the workspace.
 - **大纲** shows the article's H1–H6 headings. Each heading displays the
@@ -122,8 +123,12 @@ drawn by the editor.
 | Article management | Ctrl/Cmd+Shift+M |
 
 Choose **工具 → 文字 → 放大正文 / 缩小正文** to adjust the manuscript in 2 pt steps
-from 14 to 36 pt. **默认字号** restores 20 pt. The size applies across articles
-for this session. Menus and publication preview keep their own sizes.
+from 14 to 36 pt. **默认字号** restores 20 pt. The workspace remembers the manuscript size, light or dark appearance,
+typewriter scrolling and its line position, paragraph focus and the current-line
+marker when reopened. Menus and publication preview keep their own sizes.
+These settings live in `.notelab-recovery/appearance.json` under the original
+notes directory. Restoring a backup in that workspace retains the local
+appearance. Article exports and backup archives contain the writing content.
 
 At the beginning of a top-level body paragraph, type one to six `#` characters
 and then a space to turn it into the corresponding heading. The conversion is
@@ -189,7 +194,7 @@ The six writing workflows introduced in 0.4.0 remain available:
    In **工具 → 文章**, or **写作选项** in focus mode, choose **打字行靠上**,
    **打字行居中** or **打字行靠下** to enable typewriter scrolling at the upper
    third, middle or lower third of the writing area. F8 toggles scrolling
-   and remembers the position for the session. Scroll with a wheel or swipe
+   and remembers the position when the workspace reopens. Scroll with a wheel or swipe
    to reread a passage. Typing or moving the caret with the keyboard returns
    to the chosen position.
    In **文章管理 → 目标**, choose **字符** for non-whitespace characters or **词数**

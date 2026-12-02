@@ -7,6 +7,7 @@
 #include "writing_stats.h"
 #include "writing_store.h"
 #include "writing_positions.h"
+#include "writing_appearance.h"
 #include "document_search.h"
 #include "document_publish.h"
 #include "document_diff.h"
@@ -66,7 +67,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK,
-    ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
+    ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned; } ArticleRow;
 typedef struct {
@@ -82,7 +83,7 @@ typedef struct {
     bool manual,trailing;
 } PositionObservation;
 enum { ARTICLE_ROW_HEIGHT = 72, SIDEBAR_LIST_TOP = 44 };
-enum { WRITING_FONT_MIN=14, WRITING_FONT_DEFAULT=20, WRITING_FONT_MAX=36, WRITING_FONT_STEP=2 };
+enum { WRITING_FONT_STEP=2 };
 
 typedef struct EditorClipboardRequest EditorClipboardRequest;
 typedef struct {
@@ -134,6 +135,7 @@ typedef struct {
     NoteList files;
     char *active, *previous_article;
     CeWritingPositions positions;
+    CeAppearanceStore appearance;
     CeWritingPosition before_ime,reflow_anchor;
     uint64_t reflow_revision,reflow_session;
     bool reflow_valid;
@@ -189,6 +191,7 @@ typedef struct {
     ArticleNavigation article_nav;
     bool resizing_sidebar;
     bool dark, sidebar, sidebar_manual, typewriter, scroll_manual, smoke;
+    bool line_marker;
     int typewriter_band; /* -1 upper third, 0 middle, 1 lower third */
     bool focus, outline, tools;
     bool outline_keyboard,outline_restore_input,outline_previous_sidebar,outline_previous_manual,outline_outside;
@@ -972,6 +975,8 @@ static void format_selection(App *a, CeMark mark, const char *value) {
 }
 #include "app_writing_commands.inc"
 #include "app_outline_controller.inc"
+#include "app_appearance.inc"
+
 static void action(App *a, Action which) {
     if(a->recovery.busy) { message(a,"资料库备份或恢复进行中，请稍候"); return; }
     editing_break(a);
@@ -1003,15 +1008,21 @@ static void action(App *a, Action which) {
     if (which == ACT_MANAGE) { manager_show(a,0); return; }
     if (which == ACT_SEARCH_ALL) { search_begin_all(a); return; }
     if (which == ACT_REFRESH) { if (refresh_files(a)) message(a, "笔记列表已刷新"); return; }
-    if (which == ACT_THEME) { a->dark = !a->dark; return; }
+    if (which == ACT_THEME) { a->dark = !a->dark; appearance_save(a); return; }
+    if(which==ACT_LINE_MARKER) {
+        a->line_marker=!a->line_marker;
+        appearance_save(a); a->redraw=true; return;
+    }
     if (which == ACT_TYPEWRITER) {
         a->typewriter = !a->typewriter;
+        appearance_save(a);
         reveal_cursor(a);
         return;
     }
     if(which>=ACT_LINE_UPPER && which<=ACT_LINE_LOWER) {
         a->typewriter_band=(int)which-ACT_LINE_MIDDLE;
         a->typewriter=true;
+        appearance_save(a);
         reveal_cursor(a);
         return;
     }
@@ -2249,9 +2260,9 @@ static void manual_editor_scroll(App *a,float delta) {
 #include "app_position_view.inc"
 static void writing_zoom(App *a,Action which) {
     if(a->edit->composition_snapshot || a->edit->composition_length) return;
-    float current=TTF_GetFontSize(a->writing_font),size=WRITING_FONT_DEFAULT;
-    if(which==ACT_ZOOM_IN) size=SDL_min(current+WRITING_FONT_STEP,WRITING_FONT_MAX);
-    if(which==ACT_ZOOM_OUT) size=SDL_max(current-WRITING_FONT_STEP,WRITING_FONT_MIN);
+    float current=TTF_GetFontSize(a->writing_font),size=CE_WRITING_FONT_DEFAULT;
+    if(which==ACT_ZOOM_IN) size=SDL_min(current+WRITING_FONT_STEP,CE_WRITING_FONT_MAX);
+    if(which==ACT_ZOOM_OUT) size=SDL_max(current-WRITING_FONT_STEP,CE_WRITING_FONT_MIN);
     if(size==current) return;
 
     SDL_FRect caret;
@@ -2259,8 +2270,7 @@ static void writing_zoom(App *a,Action which) {
     bool reading=a->scroll_manual && remember_reflow_anchor(a);
     bool writing=!a->scroll_manual && EditBox_CaretRect(a->edit,a->edit->cursor,&caret);
     float caret_y=writing?caret.y-a->scroll:0;
-    if(!TTF_SetFontSize(a->writing_emoji_font,size) || !TTF_SetFontSize(a->writing_font,size)) {
-        TTF_SetFontSize(a->writing_emoji_font,current);
+    if(!appearance_font_size(a,size)) {
         message(a,"未能调整正文字号");
         return;
     }
@@ -2276,6 +2286,7 @@ static void writing_zoom(App *a,Action which) {
     char status[64];
     SDL_snprintf(status,sizeof status,"正文字号 %d pt",(int)size);
     message(a,status);
+    appearance_save(a);
 }
 #include "app_positions.inc"
 static void editor_handle_event(App *a,SDL_Event *event) {
@@ -2673,7 +2684,7 @@ static bool prompt_scroll_event(App *a,const SDL_Event *e) {
 }
 
 enum { FOCUS_TYPEWRITER,FOCUS_PARAGRAPH,FOCUS_OUTLINE,
-    FOCUS_LINE_UPPER,FOCUS_LINE_MIDDLE,FOCUS_LINE_LOWER,FOCUS_OPTION_COUNT };
+    FOCUS_LINE_UPPER,FOCUS_LINE_MIDDLE,FOCUS_LINE_LOWER,FOCUS_LINE_MARKER,FOCUS_OPTION_COUNT };
 static void focus_options_set_open(App *a,bool open);
 static SDL_FRect focus_option_box(const App *a,int row) {
     SDL_FRect button=a->focus_options_button;
@@ -2684,6 +2695,7 @@ static SDL_FRect focus_option_box(const App *a,int row) {
 
 static void focus_option_toggle(App *a,int row) {
     if(row==FOCUS_TYPEWRITER) action(a,ACT_TYPEWRITER);
+    else if(row==FOCUS_LINE_MARKER) action(a,ACT_LINE_MARKER);
     else if(row==FOCUS_PARAGRAPH) manager_action(a,MAN_PARAGRAPH);
     else if(row==FOCUS_OUTLINE) { focus_options_set_open(a,false); action(a,ACT_OUTLINE); }
     else if(row>=FOCUS_LINE_UPPER && row<=FOCUS_LINE_LOWER)
@@ -2692,7 +2704,7 @@ static void focus_option_toggle(App *a,int row) {
 
 static void focus_options_draw(App *a) {
     if(!a->focus_options_open) return;
-    const char *names[]={"打字机滚动","段落聚焦","文章大纲","打字行靠上","打字行居中","打字行靠下"};
+    const char *names[]={"打字机滚动","段落聚焦","文章大纲","打字行靠上","打字行居中","打字行靠下","当前行标记"};
     const char *shortcuts[]={"F8","Shift+F8"};
     SDL_Color rule=a->dark?(SDL_Color){70,82,79,255}:(SDL_Color){202,213,205,255};
     SDL_Color active=a->dark?(SDL_Color){49,66,60,255}:(SDL_Color){232,239,231,255};
@@ -2702,8 +2714,8 @@ static void focus_options_draw(App *a) {
         box=focus_option_box(a,i);
         fill(a,box,a->focus_options_row==i?active:paper(a));
         float mid=SDL_floorf(box.y+box.h*.5f);
-        bool active_band=i>=FOCUS_LINE_UPPER && a->typewriter && i-FOCUS_LINE_MIDDLE==a->typewriter_band;
-        if(active_band || (i==FOCUS_TYPEWRITER && a->typewriter) || (i==FOCUS_PARAGRAPH && a->paragraph_focus)) {
+        bool active_band=i>=FOCUS_LINE_UPPER && i<=FOCUS_LINE_LOWER && a->typewriter && i-FOCUS_LINE_MIDDLE==a->typewriter_band;
+        if(active_band || (i==FOCUS_LINE_MARKER && a->line_marker) || (i==FOCUS_TYPEWRITER && a->typewriter) || (i==FOCUS_PARAGRAPH && a->paragraph_focus)) {
             SDL_Color c=ink(a); SDL_SetRenderDrawColor(a->renderer,c.r,c.g,c.b,255);
             SDL_RenderLine(a->renderer,box.x+8,mid,box.x+12,mid+4);
             SDL_RenderLine(a->renderer,box.x+12,mid+4,box.x+20,mid-5);
@@ -2785,6 +2797,26 @@ static bool focus_options_event(App *a,const SDL_Event *e) {
         e->type==SDL_EVENT_MOUSE_BUTTON_UP || e->type==SDL_EVENT_MOUSE_WHEEL;
 }
 
+/* Use the same shaped caret and soft-wrap affinity as EditBox_Draw. During
+ * composition these coordinates belong to the transient input surface. */
+static bool writing_line_marker(App *a,SDL_FRect *rect) {
+    EditBox *edit=a->edit;
+    if(!a->line_marker || !a->active || !edit->has_focus) return false;
+    size_t start,end; get_selection(a,&start,&end);
+    if(start!=end) return false;
+    int cursor=edit->cursor;
+    if(edit->composition_length) cursor=edit->composition_start+edit->composition_cursor;
+    else {
+        CeBlockInfo block;
+        if(cursor<0 || !ce_document_block_at(a->doc,(size_t)cursor,&block)) return false;
+        if(block.kind==CE_BLOCK_IMAGE || block.kind==CE_BLOCK_CITATION || block.kind==CE_BLOCK_ENDNOTES ||
+           block.kind==CE_BLOCK_RULE || block.kind==CE_BLOCK_UNKNOWN) return false;
+    }
+    SDL_FRect caret;
+    if(!EditBox_CaretRect(edit,cursor,&caret)) return false;
+    SDL_FRect line={a->editor_area.x,edit->rect.y+caret.y,a->editor_area.w,caret.h};
+    return SDL_GetRectIntersectionFloat(&line,&a->editor_area,rect) && rect->h>0;
+}
 static void draw(App *a) {
     layout(a);
     SDL_Color text = ink(a), bg = paper(a);
@@ -2796,6 +2828,9 @@ static void draw(App *a) {
         SDL_SetRenderClipRect(a->renderer,&clip);
         if (a->active) {
             TTF_SetTextColor(a->edit->text,text.r,text.g,text.b,255);
+            SDL_FRect line;
+            if(writing_line_marker(a,&line))
+                fill(a,line,a->dark?(SDL_Color){39,46,51,255}:(SDL_Color){241,245,241,255});
             EditBox_Draw(a->edit);
         } else {
             SDL_FRect create=empty_action(a,false),import=empty_action(a,true);
@@ -2889,7 +2924,7 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
         font=font_path?font_path:EDITOR_FONT_PATH;
 #endif
     }
-    a->font=TTF_OpenFont(font,WRITING_FONT_DEFAULT); a->ui_font=TTF_OpenFont(font,16);
+    a->font=TTF_OpenFont(font,CE_WRITING_FONT_DEFAULT); a->ui_font=TTF_OpenFont(font,16);
     SDL_free(font_path);
     char *emoji_path=NULL;
 #ifdef __EMSCRIPTEN__
@@ -2901,7 +2936,7 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
     if(base) SDL_asprintf(&emoji_path,"%sassets/emoji.ttf",base);
     const char *emoji=emoji_path?emoji_path:"assets/emoji.ttf";
 #endif
-    a->emoji_font=TTF_OpenFont(emoji,WRITING_FONT_DEFAULT); a->emoji_ui_font=TTF_OpenFont(emoji,16);
+    a->emoji_font=TTF_OpenFont(emoji,CE_WRITING_FONT_DEFAULT); a->emoji_ui_font=TTF_OpenFont(emoji,16);
     SDL_free(emoji_path);
     if(a->ui_font) a->caption_font=TTF_CopyFont(a->ui_font);
     if(a->font) a->writing_font=TTF_CopyFont(a->font);
@@ -2939,6 +2974,7 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
     SDL_free(default_path);
     if(result!=NOTE_OK) { SDL_Log("Notes: %s",a->store.error); return SDL_APP_FAILURE; }
     if(!a->notes_root) return SDL_APP_FAILURE;
+    appearance_open(a);
     ce_positions_open(&a->positions,a->notes_root);
     Button buttons[]={
         {"侧栏",ACT_SIDEBAR,{0}}, {"新建",ACT_NEW,{0}},
@@ -3293,6 +3329,7 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
     if(a->active && !ce_document_is_modified(a->doc)) position_checkpoint(a);
     book_export_cancel(a); book_picker_clear(&a->book);
     ce_positions_close(&a->positions);
+    ce_appearance_close(&a->appearance);
     platform_web_input_destroy();
     images_destroy(a); recovery_shutdown(a);
     clipboard_request_free(a->clipboard_event); a->clipboard_event=NULL;

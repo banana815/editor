@@ -44,6 +44,11 @@ canvas, the title field and scrollable results fit in that space. Selecting
 another article waits for the current save to finish. Escape cancels the
 switch while the save continues.
 
+The browser also restores this workspace's manuscript font size, theme,
+paragraph focus, current-line marker and typewriter settings from IndexedDB.
+Choose **工具 → 文章 → 当前行标记** or use the writing options in focus mode.
+Changing these display settings keeps article and publication content intact.
+
 Tap **工具** to open the command palette over the article. Select **文字**,
 **段落**, **编辑**, **文章** or **发布**, then tap a command. Swipe the command
 list to reach lower rows in a short window. The palette keeps the article's

@@ -82,6 +82,7 @@ static ToolState tool_state(App *a,Action which) {
         case ACT_OUTLINE: return a->outline && a->sidebar?TOOL_ON:TOOL_OFF;
         case ACT_TOOLS: return a->tools?TOOL_ON:TOOL_OFF;
         case ACT_THEME: return a->dark?TOOL_ON:TOOL_OFF;
+        case ACT_LINE_MARKER: return a->line_marker?TOOL_ON:TOOL_OFF;
         case ACT_TYPEWRITER: return a->typewriter?TOOL_ON:TOOL_OFF;
         case ACT_LINE_UPPER: case ACT_LINE_MIDDLE: case ACT_LINE_LOWER:
             return a->typewriter && a->typewriter_band==(int)which-ACT_LINE_MIDDLE?TOOL_ON:TOOL_OFF;
@@ -92,9 +93,9 @@ static ToolState tool_state(App *a,Action which) {
     }
     if(!a->active || !a->doc || !a->edit) return TOOL_DISABLED;
     switch(which) {
-        case ACT_ZOOM_IN: return TTF_GetFontSize(a->writing_font)<WRITING_FONT_MAX?TOOL_OFF:TOOL_DISABLED;
-        case ACT_ZOOM_OUT: return TTF_GetFontSize(a->writing_font)>WRITING_FONT_MIN?TOOL_OFF:TOOL_DISABLED;
-        case ACT_ZOOM_RESET: return TTF_GetFontSize(a->writing_font)==WRITING_FONT_DEFAULT?TOOL_ON:TOOL_OFF;
+        case ACT_ZOOM_IN: return TTF_GetFontSize(a->writing_font)<CE_WRITING_FONT_MAX?TOOL_OFF:TOOL_DISABLED;
+        case ACT_ZOOM_OUT: return TTF_GetFontSize(a->writing_font)>CE_WRITING_FONT_MIN?TOOL_OFF:TOOL_DISABLED;
+        case ACT_ZOOM_RESET: return TTF_GetFontSize(a->writing_font)==CE_WRITING_FONT_DEFAULT?TOOL_ON:TOOL_OFF;
         case ACT_PREVIEW: return preview_visible(a)?TOOL_ON:TOOL_OFF;
         case ACT_UNDO: return ce_document_can_undo(a->doc)?TOOL_OFF:TOOL_DISABLED;
         case ACT_REDO: return ce_document_can_redo(a->doc)?TOOL_OFF:TOOL_DISABLED;

@@ -5,6 +5,7 @@ import {checkSearchCancel} from './browser_search_cancel.mjs';
 import {checkArticleSidebar} from './browser_article_sidebar.mjs';
 import {checkArticleProperties} from './browser_article_properties.mjs';
 import {checkManuscriptZoom} from './browser_manuscript_zoom.mjs';
+import {checkWritingAppearance} from './browser_writing_appearance.mjs';
 import {browserTools,toolsTargets} from './browser_tools.mjs';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
@@ -598,11 +599,14 @@ try {
     await screenshot('browser-writing-tools-short-phone.png');
     const background={x:5,y:102,width:6,height:6};
     assert.equal((await paintedInk(background)).pixels,0,'workspace initially uses light paper');
-    await tap(phoneTools.item(12)[0],phoneTools.listBottom-22);
+    await tap(phoneTools.item(12)[0],phoneTools.listBottom-66);
     assert.ok(await editorOwnsKeyboard());assert.deepEqual(await editorBox(),shortBox);
-    assert.ok((await paintedInk(background)).pixels>20,'last-row theme command switched the workspace to dark');
+    assert.ok((await paintedInk(background)).pixels>20,'scrolled theme command switched the workspace to dark');
     assert.equal(await text(toolsPath),'新稿');
-    pass('A short 320-point phone viewport scrolls the article commands by touch and activates the last row without moving or editing the manuscript');
+    pass('A short 320-point phone viewport scrolls the article commands by touch and switches the theme without moving or editing the manuscript');
+
+    await checkWritingAppearance({cdp,evaluate,rendered,reload,activeArticle,until,key,click,chooseTool,
+        durable,raw,paintedInk,screenshot,pass,proof,profile});
 
     await checkArticleSidebar({cdp,evaluate,rendered,reload,activeArticle,persistedArticle,pickArticle,until,
         key,click,tap,raw,text,saved,durable,treeText,screenshot,pass,proof});
