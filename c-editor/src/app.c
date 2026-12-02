@@ -7,6 +7,7 @@
 #include "writing_stats.h"
 #include "writing_store.h"
 #include "writing_positions.h"
+#include "article_history.h"
 #include "writing_appearance.h"
 #include "document_search.h"
 #include "document_publish.h"
@@ -67,7 +68,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK,
-    ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
+    ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned; } ArticleRow;
 typedef struct {
@@ -135,6 +136,9 @@ typedef struct {
     NoteList files;
     char *active, *previous_article;
     CeWritingPositions positions;
+    CeArticleHistory history;
+    int history_direction;
+    uint64_t history_revision;
     CeAppearanceStore appearance;
     CeWritingPosition before_ime,reflow_anchor;
     uint64_t reflow_revision,reflow_session;
@@ -161,7 +165,8 @@ typedef struct {
     uint64_t prompt_generation;
     size_t *picker_files,picker_capacity,picker_count,picker_selected,picker_pressed;
     Uint64 picker_revision;
-    SDL_FRect picker_list,picker_title_button;
+    SDL_FRect picker_list,picker_title_button,picker_history_buttons[2];
+    int picker_history_pressed;
     float picker_scroll,picker_press_x,picker_press_y,picker_press_scroll;
     bool picker_pending,picker_dragged;
     size_t selection_start, selection_end;
@@ -670,10 +675,15 @@ static bool save_document(App *a) {
     platform_persist(persistence_complete, a);
     return !a->saving && !a->persistence_error;
 }
-static bool load_saved_note(App *a, const char *name) {
+/* A history move is committed only after the candidate becomes the live
+ * article. The read result distinguishes a deleted note from an unreadable
+ * or invalid manuscript that the writer may repair and open again. */
+static bool load_stored_note(App *a,const char *name,int step,NoteResult *read_status) {
     char *data = NULL;
     size_t size = 0;
-    if (note_store_read(&a->store, name, &data, &size) != NOTE_OK) { message(a, a->store.error); return false; }
+    NoteResult result=note_store_read(&a->store,name,&data,&size);
+    if(read_status) *read_status=result;
+    if(result!=NOTE_OK) { message(a,a->store.error); return false; }
     if (size > INT_MAX || memchr(data, '\0', size)) {
         message(a, "文件过大或包含二进制内容，未打开。"); note_store_free(data); return false;
     }
@@ -705,6 +715,9 @@ static bool load_saved_note(App *a, const char *name) {
         a->previous_article=a->active;
     } else free(a->active);
     a->active = next_name;
+    a->history_direction=0;
+    if(!step || !ce_history_commit(&a->history,step,next_name))
+        ce_history_visit(&a->history,next_name);
     a->excerpts.complete=false;
     manager_load_article(a);
     ce_document_mark_saved(a->doc);
@@ -721,6 +734,11 @@ static bool load_saved_note(App *a, const char *name) {
     else passive_message(a,"已打开 · 自动保存开启");
     return true;
 }
+static bool load_saved_note(App *a,const char *name) {
+    return load_stored_note(a,name,0,NULL);
+}
+#include "app_history.inc"
+
 static void open_note(App *a,const char *name) {
     if(!save_document(a)) return;
     if(!load_saved_note(a,name)) EditBox_SetFocus(a->edit,false);
@@ -747,7 +765,7 @@ static void picker_update(App *a) {
     picker_cancel_pending(a);
     a->picker_revision=a->prompt->text_revision;
     a->picker_scroll=0;
-    a->picker_selected=a->picker_pressed=0;
+    a->picker_selected=a->picker_pressed=0; a->picker_history_pressed=0;
     if(a->files.count>a->picker_capacity) {
         size_t *indices=a->files.count<=SIZE_MAX/sizeof *indices?
             realloc(a->picker_files,a->files.count*sizeof *indices):NULL;
@@ -791,7 +809,7 @@ static void show_prompt(App *a, Prompt kind) {
     EditBox_SetFocus(a->prompt, kind != PROMPT_DELETE);
 }
 static void close_prompt(App *a) {
-    a->picker_pending=false;
+    a->picker_pending=false; a->picker_history_pressed=0;
     if(!a->prompt_submitting) clear_prompt_error(a);
     ++a->prompt_generation;
     EditBox_SetFocus(a->prompt, false);
@@ -864,6 +882,7 @@ static void commit_prompt_value(App *a) {
             message(a, a->store.error); note_store_free(name); return;
         }
         ce_positions_forget(&a->positions,name);
+        ce_history_forget(&a->history,name);
         close_prompt(a); refresh_files(a); open_note(a, name); note_store_free(name); platform_persist(structure_persisted,a);
         return;
     }
@@ -878,6 +897,8 @@ static void commit_prompt_value(App *a) {
         if(!save_document(a) || !manager_ready(a)) return;
         if(!ce_writing_trash_note(&a->writing_store,&a->store,a->active,(int64_t)time(NULL))) { message(a,a->writing_store.error); return; }
         ce_positions_forget(&a->positions,a->active);
+        ce_history_forget(&a->history,a->active);
+        a->history_direction=0;
         position_write(a);
         preview_reset(a);
         free(a->active); a->active = NULL;
@@ -1004,6 +1025,10 @@ static void action(App *a, Action which) {
     }
     if (which == ACT_NEW) { show_prompt(a, PROMPT_NEW); return; }
     if (which == ACT_PICKER) { picker_begin(a); return; }
+    if(which==ACT_HISTORY_BACK || which==ACT_HISTORY_FORWARD) {
+        history_request(a,which==ACT_HISTORY_BACK?-1:1);
+        return;
+    }
     if (which == ACT_EXPORT_BOOK) { book_picker_begin(a); return; }
     if (which == ACT_MANAGE) { manager_show(a,0); return; }
     if (which == ACT_SEARCH_ALL) { search_begin_all(a); return; }
@@ -1602,7 +1627,7 @@ static void document_import_saved(bool success,const char *error,void *userdata)
 }
 static void document_import_finish(App *a) {
     if(!a->pending_note_json || a->saving || platform_persist_pending() || a->library_open ||
-       a->tools || a->outline_keyboard || a->prompt_mode!=PROMPT_NONE) return;
+       a->tools || a->book.open || a->outline_keyboard || a->prompt_mode!=PROMPT_NONE) return;
     if(a->persistence_error) {
         document_import_clear(a); message(a,"当前笔记尚未持久保存，旧笔记未导入；请先重试保存"); return;
     }
@@ -1620,6 +1645,7 @@ static void document_import_finish(App *a) {
     document_import_clear(a);
     if(result!=NOTE_OK) { message(a,a->store.error); return; }
     ce_positions_forget(&a->positions,name);
+    ce_history_forget(&a->history,name);
     refresh_files(a); open_note(a,name);
     message(a,"已创建新笔记副本，正在保存到持久存储…");
     platform_persist(document_import_saved,a);
@@ -2303,7 +2329,7 @@ static void touch_cancel(App *a) {
     ce_touch_cancel(&a->touch);
     a->touch_ui_active=false; a->touch_menu_visible=false; a->touch_menu_pressed=-1;
     a->library_dragging=false; a->resizing_sidebar=false;
-    a->picker_pressed=0;
+    a->picker_pressed=0; a->picker_history_pressed=0;
     a->tools_pointer=false; a->book.pressed=false;
     a->article_nav.outside=a->outline_outside=false; outline_cancel_pointer(a);
     a->preview.pointer=false; a->preview.pressed_control=0;
@@ -2324,7 +2350,7 @@ static void touch_apply(App *a,CeTouchResult r) {
     if(r.actions&CE_TOUCH_CANCEL) {
         a->touch_ui_active=false; a->touch_menu_visible=false; a->touch_menu_pressed=-1;
         a->library_dragging=false; a->resizing_sidebar=false;
-        a->picker_pressed=0;
+        a->picker_pressed=0; a->picker_history_pressed=0;
         a->tools_pointer=false;
         a->article_nav.outside=a->outline_outside=false; outline_cancel_pointer(a);
         a->preview.pointer=false; a->preview.pressed_control=0;
@@ -3033,6 +3059,11 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         if(a->library_unsaved && !a->library_cache_saving) library_cache_save(a);
         return SDL_APP_CONTINUE;
     }
+    if(a->history_direction && event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) {
+        a->history_direction=0;
+        passive_message(a,"已取消文章切换");
+        return SDL_APP_CONTINUE;
+    }
     layout(a);
     SDL_ConvertEventToRenderCoordinates(a->renderer,event);
     if(touch_route(a,event)) return SDL_APP_CONTINUE;
@@ -3111,6 +3142,12 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         return SDL_APP_CONTINUE;
     }
     if(event->type==SDL_EVENT_KEY_DOWN && !a->edit->composition_length) {
+        if(a->edit->has_focus && !a->edit->composition_snapshot &&
+           (event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI)) && !(event->key.mod&(SDL_KMOD_ALT|SDL_KMOD_SHIFT)) &&
+           (event->key.key==SDLK_LEFTBRACKET || event->key.key==SDLK_RIGHTBRACKET)) {
+            if(!event->key.repeat) action(a,event->key.key==SDLK_LEFTBRACKET?ACT_HISTORY_BACK:ACT_HISTORY_FORWARD);
+            return SDL_APP_CONTINUE;
+        }
         if(a->focus && event->key.key==SDLK_ESCAPE) { action(a,ACT_FOCUS); return SDL_APP_CONTINUE; }
         if(event->key.key==SDLK_P && (event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI)) &&
            !(event->key.mod&(SDL_KMOD_SHIFT|SDL_KMOD_ALT)) && !a->edit->composition_snapshot) {
@@ -3311,6 +3348,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
     }
     Uint64 now=SDL_GetTicks();
     search_tick(a);
+    history_tick(a);
     article_list_tick(a);
     article_excerpt_tick(a);
     position_idle(a,now);

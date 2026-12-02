@@ -86,6 +86,8 @@ static ToolState tool_state(App *a,Action which) {
         case ACT_TYPEWRITER: return a->typewriter?TOOL_ON:TOOL_OFF;
         case ACT_LINE_UPPER: case ACT_LINE_MIDDLE: case ACT_LINE_LOWER:
             return a->typewriter && a->typewriter_band==(int)which-ACT_LINE_MIDDLE?TOOL_ON:TOOL_OFF;
+        case ACT_HISTORY_BACK: case ACT_HISTORY_FORWARD:
+            return history_available(a,which==ACT_HISTORY_BACK?-1:1)?TOOL_OFF:TOOL_DISABLED;
         case ACT_EXPORT_BOOK: return a->files.count && !a->export_job && !a->book_export?TOOL_OFF:TOOL_DISABLED;
         case ACT_NEW: case ACT_PICKER: case ACT_MANAGE: case ACT_SEARCH_ALL:
         case ACT_REFRESH: return TOOL_OFF;

@@ -67,7 +67,7 @@ static bool book_export_start(App *a,const char *title,char *const *names,size_t
         ++job->names.count;
         if(a->active && !strcmp(a->active,names[i])) job->active_index=i;
     }
-    job->active_revision=ce_document_revision(a->doc);
+    job->active_revision=ce_document_content_revision(a->doc);
     job->library_revision=a->library.revision;
     a->edit_error[0]=0; a->book_export=job; a->redraw=true;
     return true;
@@ -134,7 +134,7 @@ static void book_export_tick(App *a) {
     if(a->library.revision!=job->library_revision || a->recovery.busy)
         book_export_error(a,"资料库已更改，请重新导出");
     else if(job->active_index!=SIZE_MAX && (!a->active || strcmp(a->active,job->names.names[job->active_index]) ||
-            ce_document_revision(a->doc)!=job->active_revision))
+            ce_document_content_revision(a->doc)!=job->active_revision))
         book_export_error(a,"当前文章已更改，请重新导出");
     else if(job->done==job->names.count) ok=book_export_save(a,job);
     else if(book_export_chapter(a,job)) { a->redraw=true; return; }

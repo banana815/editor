@@ -146,6 +146,41 @@ static void check_long_picker(App *a) {
     assert(a->picker_selected==20 && a->picker_scroll>0 && !strcmp(picker_name(a),"田野札记 21.md"));
     key(a,SDLK_RETURN,0); assert(!strcmp(a->active,"田野札记 21.md"));
 }
+static void check_history_recovery(App *a) {
+    char *names[]={"history-first.txt","history-middle.txt","history-last.txt"};
+    for(size_t i=0;i<SDL_arraysize(names);i++)
+        assert(note_store_upsert(&a->store,names[i],names[i],strlen(names[i]))==NOTE_OK);
+    open_note(a,names[0]);
+    a->edit->highlight1=2; a->edit->highlight2=a->edit->cursor=6;
+    open_note(a,names[1]); open_note(a,names[2]);
+    assert(!strcmp(a->active,names[2]) && !strcmp(ce_history_peek(&a->history,-1),names[1]));
+
+    const char invalid[]={'a',0,'b'};
+    assert(note_store_save(&a->store,names[1],invalid,sizeof invalid)==NOTE_OK);
+    history_request(a,-1);
+    assert(!strcmp(a->active,names[2]) && !strcmp(ce_history_peek(&a->history,-1),names[1]));
+    assert(note_store_delete(&a->store,names[1])==NOTE_OK);
+    history_request(a,-1);
+    assert(!strcmp(a->active,names[0]) && a->edit->highlight1==2 && a->edit->highlight2==6);
+    history_request(a,1);
+    assert(!strcmp(a->active,names[2]));
+    a->saving=true;
+    history_request(a,-1);
+    assert(a->history_direction==-1 && !strcmp(a->active,names[2]));
+    key(a,SDLK_ESCAPE,0);
+    assert(!a->history_direction && a->saving);
+    a->saving=false; history_tick(a);
+    assert(!strcmp(a->active,names[2]));
+
+    a->saving=true; history_request(a,-1);
+    assert(a->history_direction==-1);
+    a->saving=false; a->persistence_error=true; history_tick(a);
+    assert(!a->history_direction && !strcmp(a->active,names[2]));
+    a->persistence_error=false;
+    history_request(a,-1);
+    assert(!strcmp(a->active,names[0]));
+}
+#include "history_controls_checks.inc"
 int main(int argc,char **argv) {
 #ifdef _MSC_VER
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);
@@ -253,5 +288,7 @@ int main(int argc,char **argv) {
     assert(note_store_read(&a->positions.sidecar,"positions.json",&raw,&size)==NOTE_OK && !strcmp(raw,future));
     note_store_free(raw);
     check_long_picker(a);
+    check_history_controls(a);
+    check_history_recovery(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); return 0;
 }

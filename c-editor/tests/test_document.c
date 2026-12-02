@@ -660,7 +660,26 @@ static void test_joined_history(void) {
     assert(ce_document_undo(d) && !strcmp(ce_document_text(d),"abcd") && !ce_document_is_modified(d));
     ce_document_free(d);
 }
+static void test_content_revision(void) {
+    CeDocument *doc=load("draft",CE_FORMAT_TEXT);
+    uint64_t version=ce_document_content_revision(doc);
+    assert(ce_document_style(doc,0,5,CE_MARK_BOLD,NULL,true));
+    assert(ce_document_content_revision(doc)!=version);
+    version=ce_document_content_revision(doc);
+    uint64_t edit_revision=ce_document_revision(doc);
+    ce_document_mark_saved(doc);
+    assert(ce_document_content_revision(doc)==version && ce_document_revision(doc)!=edit_revision);
+    assert(ce_document_undo(doc) && ce_document_content_revision(doc)!=version);
+    version=ce_document_content_revision(doc);
+    assert(ce_document_redo(doc) && ce_document_content_revision(doc)!=version);
+    version=ce_document_content_revision(doc);
+    char error[128];
+    assert(ce_document_import(doc,"replacement",CE_FORMAT_TEXT,error,sizeof error));
+    assert(ce_document_content_revision(doc)!=version);
+    ce_document_free(doc);
+}
 int main(void) {
+    test_content_revision();
     test_joined_history();
     test_exact_unknown_integers();
     test_edit();

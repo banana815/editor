@@ -33,7 +33,7 @@ struct CeDocument {
     size_t nblocks, cblocks;
     char *undo[CE_HISTORY], *redo[CE_HISTORY];
     size_t nundo, nredo;
-    uint64_t revision, last_edit_revision, prior_edit_revision;
+    uint64_t revision, content_revision, last_edit_revision, prior_edit_revision;
     char *saved;
     bool modified;
     char error[256];
@@ -398,6 +398,10 @@ static char *begin(CeDocument *d) {
         fail(d, "Out of memory");
     return s;
 }
+static uint64_t content_changed(CeDocument *d) {
+    d->content_revision=++d->revision;
+    return d->content_revision;
+}
 static bool finish(CeDocument *d, char *before, bool ok) {
     /* Legacy in-place edits still need allocations to reconstruct `before`.
      * Persistent OOM can prevent that rollback. The stronger atomic guarantee
@@ -421,7 +425,7 @@ static bool finish(CeDocument *d, char *before, bool ok) {
     d->modified = !d->saved || strcmp(after,d->saved)!=0;
     if (strcmp(after, before)) {
         d->prior_edit_revision=d->last_edit_revision;
-        d->last_edit_revision=++d->revision;
+        d->last_edit_revision=content_changed(d);
         push(d->undo, &d->nundo, before);
         clear_stack(d->redo, &d->nredo);
     } else
@@ -453,7 +457,7 @@ bool ce_document_apply_json(CeDocument *d, const char *json) {
          * old state. Candidate takes ownership of the previous content. */
         swap_content(d, candidate);
         d->prior_edit_revision=d->last_edit_revision;
-        d->last_edit_revision=++d->revision;
+        d->last_edit_revision=content_changed(d);
         push(d->undo, &d->nundo, before);
         before = NULL;
         clear_stack(d->redo, &d->nredo);
@@ -466,6 +470,7 @@ bool ce_document_apply_json(CeDocument *d, const char *json) {
 bool ce_document_can_undo(const CeDocument *d) { return d && d->nundo; }
 bool ce_document_can_redo(const CeDocument *d) { return d && d->nredo; }
 uint64_t ce_document_revision(const CeDocument *d) { return d ? d->revision : 0; }
+uint64_t ce_document_content_revision(const CeDocument *d) { return d ? d->content_revision : 0; }
 bool ce_document_join_undo(CeDocument *d,uint64_t previous) {
     if(!d || !previous || d->nundo<2 || d->nredo || d->revision!=previous+1 ||
        d->last_edit_revision!=d->revision || d->prior_edit_revision!=previous) return false;
@@ -487,7 +492,7 @@ static bool history(CeDocument *d, bool redo) {
     }
     free(a[--*na]);
     push(b, nb, now);
-    ++d->revision; d->last_edit_revision=0;
+    content_changed(d); d->last_edit_revision=0;
     d->error[0] = 0;
     return true;
 }
@@ -2395,7 +2400,7 @@ bool ce_document_import(CeDocument *d, const char *data, CeFormat f, char *error
     free(d->saved);
     d->saved = saved;
     d->modified = false;
-    ++d->revision; d->last_edit_revision=0;
+    content_changed(d); d->last_edit_revision=0;
     if (error && cap)
         *error = 0;
     return true;

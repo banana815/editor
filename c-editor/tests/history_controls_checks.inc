@@ -1,0 +1,74 @@
+static void history_tap(App *a,int step) {
+    SDL_FRect r=a->picker_history_buttons[step>0];
+    finger(a,SDL_EVENT_FINGER_DOWN,r.x+r.w/2,r.y+r.h/2);
+    finger(a,SDL_EVENT_FINGER_UP,r.x+r.w/2,r.y+r.h/2);
+}
+static void check_history_controls(App *a) {
+    const char *oldest="history-one.txt",*middle="history-two.txt",*newest="history-three.txt";
+    fixture(a,oldest,"The first draft");
+    fixture(a,middle,"A revised draft");
+    fixture(a,newest,"The newest draft");
+    assert(refresh_files(a));
+    open_note(a,oldest); open_note(a,middle);
+    a->edit->cursor=a->edit->highlight2=2; a->edit->highlight1=7;
+    open_note(a,newest);
+    assert(tool_state(a,ACT_HISTORY_BACK)==TOOL_OFF && tool_state(a,ACT_HISTORY_FORWARD)==TOOL_DISABLED);
+    key(a,SDLK_LEFTBRACKET,SDL_KMOD_CTRL);
+    assert(!strcmp(a->active,middle) && a->edit->has_focus);
+    assert(a->edit->cursor==2 && a->edit->highlight1==7 && a->edit->highlight2==2);
+    key(a,SDLK_RIGHTBRACKET,SDL_KMOD_GUI);
+    assert(!strcmp(a->active,newest));
+    key(a,SDLK_LEFTBRACKET,SDL_KMOD_CTRL|SDL_KMOD_SHIFT);
+    key(a,SDLK_LEFTBRACKET,SDL_KMOD_CTRL|SDL_KMOD_ALT);
+    key(a,SDLK_LEFTBRACKET,0);
+    SDL_Event held={0}; held.type=SDL_EVENT_KEY_DOWN;
+    held.key.key=SDLK_LEFTBRACKET; held.key.mod=SDL_KMOD_GUI; held.key.repeat=true;
+    assert(SDL_AppEvent(a,&held)==SDL_APP_CONTINUE && !strcmp(a->active,newest));
+
+    picker_text(a,"未完成",true);
+    key(a,SDLK_LEFTBRACKET,SDL_KMOD_CTRL);
+    assert(a->edit->composition_snapshot && !strcmp(a->active,newest));
+    key(a,SDLK_ESCAPE,0); assert(!a->edit->composition_snapshot);
+    action(a,ACT_TOOLS); key(a,SDLK_LEFTBRACKET,SDL_KMOD_GUI);
+    assert(a->tools && !strcmp(a->active,newest));
+    tools_run_action(a,ACT_HISTORY_BACK); assert(!a->tools && !strcmp(a->active,middle));
+    action(a,ACT_TOOLS); tools_run_action(a,ACT_HISTORY_FORWARD);
+    assert(!strcmp(a->active,newest));
+
+    assert(SDL_SetWindowSize(a->window,320,568)); layout(a);
+    key(a,SDLK_P,SDL_KMOD_CTRL);
+    assert(a->prompt_mode==PROMPT_PICKER && a->prompt->has_focus);
+    SDL_FRect back=a->picker_history_buttons[0],forward=a->picker_history_buttons[1],close=a->prompt_cancel;
+    assert(back.w>=44 && forward.w>=44 && back.h>=44 && forward.h>=44);
+    assert(back.x>=a->picker_list.x+ui_label_width(a,a->font,"快速打开") && back.x+back.w<forward.x);
+    assert(forward.x+forward.w<close.x && back.y+back.h<=a->prompt_input_area.y);
+    char *shot=NULL; assert(SDL_asprintf(&shot,"%s/quick-open-history-phone.bmp",a->notes_root)>0);
+    a->frames=2; a->screenshot=shot; draw(a); a->screenshot=NULL; SDL_free(shot);
+    key(a,SDLK_LEFTBRACKET,SDL_KMOD_CTRL);
+    history_tap(a,1);
+    assert(a->prompt_mode==PROMPT_PICKER && !strcmp(a->active,newest));
+    a->saving=true;
+    key(a,SDLK_RETURN,0); assert(a->picker_pending && !history_available(a,-1));
+    history_tap(a,-1);
+    assert(a->picker_pending && a->prompt_mode==PROMPT_PICKER && !strcmp(a->active,newest));
+    key(a,SDLK_DOWN,0); assert(!a->picker_pending);
+    a->saving=false; assert(SDL_AppIterate(a)==SDL_APP_CONTINUE && a->prompt_mode==PROMPT_PICKER);
+    picker_text(a,"预编辑",true);
+    history_tap(a,-1);
+    assert(a->prompt->composition_snapshot && a->prompt_mode==PROMPT_PICKER && !strcmp(a->active,newest));
+    key(a,SDLK_ESCAPE,0);
+    float x=back.x+back.w/2,y=back.y+back.h/2;
+    finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_MOTION,x+20,y);
+    finger(a,SDL_EVENT_FINGER_MOTION,x,y); finger(a,SDL_EVENT_FINGER_UP,x,y);
+    assert(a->prompt_mode==PROMPT_PICKER && !strcmp(a->active,newest));
+    finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_CANCELED,x,y);
+    assert(!a->picker_history_pressed && a->prompt_mode==PROMPT_PICKER);
+    history_tap(a,-1);
+    assert(!strcmp(a->active,middle) && a->prompt_mode==PROMPT_NONE && a->edit->has_focus);
+    assert(a->edit->cursor==2 && a->edit->highlight1==7 && a->edit->highlight2==2);
+    key(a,SDLK_P,SDL_KMOD_GUI);
+    assert(SDL_SetWindowSize(a->window,320,220)); layout(a);
+    assert(a->picker_history_buttons[0].w>=44 && !SDL_HasRectIntersectionFloat(&a->picker_history_buttons[1],&a->prompt_cancel));
+    history_tap(a,1);
+    assert(!strcmp(a->active,newest) && a->prompt_mode==PROMPT_NONE && !history_available(a,1));
+}

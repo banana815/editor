@@ -44,6 +44,11 @@ canvas, the title field and scrollable results fit in that space. Selecting
 another article waits for the current save to finish. Escape cancels the
 switch while the save continues.
 
+With the writing canvas focused, Ctrl/Cmd+`[` and Ctrl/Cmd+`]` move through
+visits to articles within the current page. On a phone, use the **后退** and
+**前进** buttons in **切换**. A requested switch waits for IndexedDB to finish
+saving. Esc cancels the switch and leaves the save running.
+
 The browser also restores this workspace's manuscript font size, theme,
 paragraph focus, current-line marker and typewriter settings from IndexedDB.
 Choose **工具 → 文章 → 当前行标记** or use the writing options in focus mode.

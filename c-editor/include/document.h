@@ -142,6 +142,9 @@ bool ce_document_can_redo(const CeDocument *doc);
  * undo/redo or a savepoint. It allocates nothing and leaves document data intact.
  * The controller decides whether timing, caret and input origin permit joining. */
 uint64_t ce_document_revision(const CeDocument *doc);
+/* Changes on edits, undo, redo and imports. Completing a save only advances
+ * the editing-history revision above. */
+uint64_t ce_document_content_revision(const CeDocument *doc);
 bool ce_document_join_undo(CeDocument *doc, uint64_t previous_revision);
 void ce_document_mark_saved(CeDocument *doc);
 bool ce_document_is_modified(const CeDocument *doc);

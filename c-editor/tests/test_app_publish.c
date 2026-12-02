@@ -19,8 +19,12 @@ static void check_book_preparation(App *a) {
     book_export_tick(a);
     assert(!a->book_export && !a->export_job);
     unchanged(a,before);
+    /* The autosave callback may mark the current in-memory draft saved while
+     * earlier chapters are being prepared. Its text still belongs in the book. */
+    assert(ce_document_insert(a->doc,ce_document_length(a->doc),"!"));
+    free(before); before=ce_document_export_json(a->doc);
     assert(book_export_start(a,"手记",names,2));
-    book_export_tick(a); book_export_tick(a);
+    book_export_tick(a); ce_document_mark_saved(a->doc); book_export_tick(a);
     assert(book_export_done_count(a)==2 && strstr(a->book_export->chapters[1].xhtml_body,"A draft &amp; 中文"));
     assert(!strcmp(a->book_export->chapters[0].title,"secondary"));
     assert(!strcmp(a->book_export->chapters[1].title,"文章"));

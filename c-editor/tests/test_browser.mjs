@@ -183,6 +183,13 @@ try {
     console.log('PASS: browser-distributed notices, license provenance and license text');
     await click(118,24);
     await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'filename input focus');
+    await evaluate(`window.promptBrackets=[];window.addEventListener('keydown',function observe(e){
+        if(e.code!=='BracketLeft' && e.code!=='BracketRight')return;
+        promptBrackets.push(e.defaultPrevented);if(promptBrackets.length===2)window.removeEventListener('keydown',observe,true);
+    },true)`);
+    await key('[','BracketLeft',219,2);await key(']','BracketRight',221,4);
+    assert.deepEqual(await evaluate('promptBrackets'),[false,false],'filename inputs retain their native bracket shortcuts');
+    assert.equal(await evaluate('document.activeElement.id'),'editor-input');
     await cdp('Input.insertText', {text:'浏览器测试'}); await key('Enter','Enter',13);
     await until(() => evaluate(`FS.analyzePath(${JSON.stringify(file)}).exists`), 'note creation');
     await click(400,200);

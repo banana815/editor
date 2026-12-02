@@ -73,6 +73,14 @@ static void picker_layout(App *a) {
     float close_w=SDL_min(62,inner*.27f);
     a->prompt_cancel=(SDL_FRect){x+inner-close_w,y,close_w,header};
     a->prompt_accept=(SDL_FRect){0};
+    /* Share the title row so opening the software keyboard never sacrifices
+     * a result. Very narrow floating viewports retain the title and close. */
+    float history_w=SDL_min(56,(inner-close_w-94)/2);
+    for(int i=0;i<2;i++) {
+        float extra=SDL_min(2,gap*.4f);
+        a->picker_history_buttons[i]=history_w>=44?
+            (SDL_FRect){a->prompt_cancel.x-(2-i)*(history_w+3),y-extra,history_w,header+2*extra}:(SDL_FRect){0};
+    }
     float field_y=y+header+gap;
     float icon=SDL_min(36,inner*.15f);
     a->prompt_input_area=(SDL_FRect){x+icon,field_y+5,SDL_max(1,inner-icon-8),SDL_max(1,field-10)};
@@ -100,10 +108,17 @@ static size_t picker_row_at(const App *a,float x,float y) {
     return row<a->picker_count?row:SIZE_MAX;
 }
 
+static int picker_history_hit(const App *a,float x,float y) {
+    for(int i=0;i<2;i++)
+        if(a->picker_history_buttons[i].w>0 && contains(a->picker_history_buttons[i],x,y)) return i?1:-1;
+    return 0;
+}
+
 static bool picker_event(App *a,SDL_Event *event) {
     size_t n=a->picker_count;
     bool composing=a->prompt->composition_snapshot || a->prompt->composition_length;
     if(event->type==SDL_EVENT_KEY_DOWN) {
+        a->picker_pressed=0; a->picker_history_pressed=0;
         SDL_Keycode key=event->key.key;
         if(key==SDLK_ESCAPE) {
             if(composing) {
@@ -131,7 +146,7 @@ static bool picker_event(App *a,SDL_Event *event) {
         picker_reveal(a);
         return true;
     }
-    if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST) a->picker_pressed=0;
+    if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST) { a->picker_pressed=0; a->picker_history_pressed=0; }
     if(event->type==SDL_EVENT_MOUSE_WHEEL && contains(a->picker_list,event->wheel.mouse_x,event->wheel.mouse_y)) {
         float dy=event->wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-event->wheel.y:event->wheel.y;
         if(a->picker_pending && dy) picker_cancel_pending(a);
@@ -139,36 +154,45 @@ static bool picker_event(App *a,SDL_Event *event) {
         return true;
     }
     if(event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button==SDL_BUTTON_LEFT) {
-        a->picker_pressed=0;
+        a->picker_pressed=0; a->picker_history_pressed=0;
+        int step=picker_history_hit(a,event->button.x,event->button.y);
         size_t row=picker_row_at(a,event->button.x,event->button.y);
-        if(row==SIZE_MAX) return false;
-        if(!composing) {
+        if(!step && row==SIZE_MAX) return false;
+        if(!composing && (!step || history_available(a,step))) {
             if(a->picker_pending) picker_cancel_pending(a);
-            a->picker_pressed=row+1;
+            if(step) a->picker_history_pressed=step; else a->picker_pressed=row+1;
             a->picker_dragged=false;
             a->picker_press_x=event->button.x; a->picker_press_y=event->button.y;
             a->picker_press_scroll=a->picker_scroll;
         }
         return true;
     }
-    if(a->picker_pressed && event->type==SDL_EVENT_MOUSE_MOTION) {
+    if((a->picker_pressed || a->picker_history_pressed) && event->type==SDL_EVENT_MOUSE_MOTION) {
         float dx=event->motion.x-a->picker_press_x,dy=event->motion.y-a->picker_press_y;
         if(SDL_fabsf(dx)>=CE_TOUCH_SLOP || SDL_fabsf(dy)>=CE_TOUCH_SLOP) a->picker_dragged=true;
-        if(a->picker_dragged) {
+        if(a->picker_dragged && a->picker_pressed) {
             if(a->picker_pending) picker_cancel_pending(a);
             picker_scroll_to(a,a->picker_press_scroll-dy);
         }
         return true;
     }
-    if(a->picker_pressed && event->type==SDL_EVENT_MOUSE_BUTTON_UP && event->button.button==SDL_BUTTON_LEFT) {
-        size_t pressed=a->picker_pressed-1,row=picker_row_at(a,event->button.x,event->button.y);
-        a->picker_pressed=0;
-        if(!a->picker_dragged && !composing && row==pressed &&
-           SDL_fabsf(event->button.x-a->picker_press_x)<CE_TOUCH_SLOP &&
-           SDL_fabsf(event->button.y-a->picker_press_y)<CE_TOUCH_SLOP) {
-            if(row!=a->picker_selected) picker_cancel_pending(a);
-            a->picker_selected=row;
-            accept_prompt(a);
+    if((a->picker_pressed || a->picker_history_pressed) && event->type==SDL_EVENT_MOUSE_BUTTON_UP && event->button.button==SDL_BUTTON_LEFT) {
+        int step=a->picker_history_pressed;
+        size_t pressed=a->picker_pressed;
+        a->picker_pressed=0; a->picker_history_pressed=0;
+        if(a->picker_dragged || composing || SDL_fabsf(event->button.x-a->picker_press_x)>=CE_TOUCH_SLOP ||
+           SDL_fabsf(event->button.y-a->picker_press_y)>=CE_TOUCH_SLOP) return true;
+        if(step) {
+            if(step==picker_history_hit(a,event->button.x,event->button.y) && history_available(a,step)) {
+                close_prompt(a); history_request(a,step);
+                layout(a); platform_web_input_request_focus();
+            }
+        } else {
+            size_t row=picker_row_at(a,event->button.x,event->button.y);
+            if(pressed && row==pressed-1) {
+                if(row!=a->picker_selected) picker_cancel_pending(a);
+                a->picker_selected=row; accept_prompt(a);
+            }
         }
         return true;
     }
@@ -198,7 +222,18 @@ static void picker_draw(App *a) {
     SDL_SetRenderDrawBlendMode(a->renderer,SDL_BLENDMODE_NONE);
     fill(a,sheet,rule); fill(a,(SDL_FRect){sheet.x+1,sheet.y+1,sheet.w-2,sheet.h-2},paper(a));
     SDL_FRect close=a->prompt_cancel;
-    clipped_font_label(a,a->font,"快速打开",(SDL_FRect){list.x,close.y+SDL_max(0,(close.h-31)/2),close.x-list.x-4,close.h},fg);
+    SDL_Color unavailable=a->dark?(SDL_Color){118,129,124,255}:(SDL_Color){135,145,139,255};
+    float title_end=a->picker_history_buttons[0].w?a->picker_history_buttons[0].x:close.x;
+    clipped_font_label(a,a->font,"快速打开",(SDL_FRect){list.x,close.y+SDL_max(0,(close.h-31)/2),title_end-list.x-4,close.h},fg);
+    for(int i=0;i<2;i++) {
+        SDL_FRect r=a->picker_history_buttons[i]; if(!r.w) continue;
+        int step=i?1:-1;
+        bool enabled=!a->prompt->composition_snapshot && !a->prompt->composition_length && history_available(a,step);
+        if(enabled) fill(a,r,a->picker_history_pressed==step && !a->picker_dragged?selected:control);
+        const char *name=i?"前进":"后退";
+        float inset=(r.w-ui_label_width(a,a->ui_font,name))/2;
+        clipped_label(a,name,(SDL_FRect){r.x+inset,r.y+SDL_max(0,(r.h-23)/2),r.w-inset,r.h},enabled?accent:unavailable);
+    }
     clipped_label(a,"关闭",(SDL_FRect){close.x+SDL_max(0,(close.w-32)/2),close.y+SDL_max(0,(close.h-23)/2),close.w,close.h},muted);
 
     size_t n=a->picker_count;

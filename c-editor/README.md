@@ -67,6 +67,12 @@ drawn by the editor.
   to reach every match. Use the arrow keys and Enter, or tap a
   result. With a blank query, Enter returns to the previous article when available.
   Escape returns to the original text selection.
+- **访问历史** keeps the last 32 article visits in this session.
+  Press Ctrl/Cmd+`[` to go back or Ctrl/Cmd+`]` to go forward. **快速打开**
+  has touch buttons for both directions, and **工具 → 文章** offers the same
+  commands. Opening another manuscript after going back starts a new branch.
+  An outstanding save finishes before the switch. Esc or further editing
+  keeps the current draft open while the save completes.
 - **专注** centers the writing column and hides the sidebar, toolbar and
   publication preview. Ctrl/Cmd+Shift+E opens a temporary full-width preview
   in focus mode. Ctrl/Cmd+Shift+T opens the tools palette. **写作选项** lets you switch on
@@ -119,6 +125,7 @@ drawn by the editor.
 | Navigate article search results | Up/Down, Page Up/Down or Home/End; Enter opens the selected match |
 | Replace next / replace all | Ctrl/Cmd+H / Ctrl/Cmd+Shift+H |
 | Quick open by article title | Ctrl/Cmd+P |
+| Return to an earlier visit / move forward | Ctrl/Cmd+`[` / Ctrl/Cmd+`]` |
 | Search all article bodies | Ctrl/Cmd+Shift+P |
 | Article management | Ctrl/Cmd+Shift+M |
 
