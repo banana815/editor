@@ -95,6 +95,12 @@ static ToolState tool_state(App *a,Action which) {
     }
     if(!a->active || !a->doc || !a->edit) return TOOL_DISABLED;
     switch(which) {
+        case ACT_SAVE_EXCERPT: {
+            bool writing=a->tools?a->tools_restore_input:a->edit->has_focus;
+            size_t start,end; get_selection(a,&start,&end);
+            return writing && !a->edit->composition_snapshot && !a->edit->composition_length &&
+                start<end && end<=ce_document_length(a->doc)?TOOL_OFF:TOOL_DISABLED;
+        }
         case ACT_MATERIAL: return a->article_info.material?TOOL_ON:TOOL_OFF;
         case ACT_ZOOM_IN: return TTF_GetFontSize(a->writing_font)<CE_WRITING_FONT_MAX?TOOL_OFF:TOOL_DISABLED;
         case ACT_ZOOM_OUT: return TTF_GetFontSize(a->writing_font)>CE_WRITING_FONT_MIN?TOOL_OFF:TOOL_DISABLED;

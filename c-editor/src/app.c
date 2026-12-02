@@ -16,6 +16,7 @@
 #include "workspace_backup.h"
 #include "app_outline_state.h"
 #include "app_article_excerpt.h"
+#include "article_excerpt_document.h"
 #include "app_images_state.h"
 #include "app_recovery_state.h"
 #include "image_publish.h"
@@ -56,7 +57,7 @@
 typedef enum { PROMPT_NONE, PROMPT_NEW, PROMPT_FIND, PROMPT_LINK, PROMPT_DELETE,
     PROMPT_REPLACE_QUERY, PROMPT_REPLACE_VALUE, PROMPT_SEARCH_ALL,
     PROMPT_FOLDER, PROMPT_TAGS, PROMPT_GOAL, PROMPT_GROUP_GOAL, PROMPT_NEW_FOLDER, PROMPT_TAG_FILTER, PROMPT_RESTORE_NAME,
-    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_SYNOPSIS, PROMPT_BOOK_TITLE,
+    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_SYNOPSIS, PROMPT_BOOK_TITLE, PROMPT_SAVE_EXCERPT,
     PROMPT_LIBRARY_SEARCH, PROMPT_CITATION_PAGE, PROMPT_CITATION_NOTE, PROMPT_LIBRARY_SOURCE } Prompt;
 static bool goal_prompt(Prompt mode) { return mode==PROMPT_GOAL || mode==PROMPT_GROUP_GOAL; }
 typedef enum { LIB_CLOSE, LIB_IMPORT, LIB_ITEMS, LIB_CURRENT, LIB_SEARCH,
@@ -71,7 +72,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK,
-    ACT_LIST_STATS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
+    ACT_LIST_STATS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_SAVE_EXCERPT, ACT_PICKER } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned,material; } ArticleRow;
 typedef struct {
@@ -234,6 +235,8 @@ typedef struct {
     char *manager_preview_text, *manager_archive_data, *manager_archive_name;
     char folder_filter[256], tag_filter[512];
     ArticleExcerpts excerpts;
+    uint64_t excerpt_revision;
+    char excerpt_source[256];
     ArticleRow *visible_files;
     size_t visible_count;
     Uint64 history_at;
@@ -841,6 +844,7 @@ static void mark_changed(App *a) { a->rich_dirty = true; a->edited_at = SDL_GetT
 #include "app_images.inc"
 #include "app_publish.inc"
 #include "app_search.inc"
+#include "app_save_excerpt.inc"
 static void picker_begin(App *a) {
     show_prompt(a,PROMPT_PICKER);
     if(a->prompt_mode!=PROMPT_PICKER) return;
@@ -872,6 +876,7 @@ static void commit_prompt_value(App *a) {
     if(a->prompt_mode==PROMPT_PICKER) { picker_accept(a); return; }
     const char *value = a->prompt->text->text ? a->prompt->text->text : "";
     if(a->prompt_mode==PROMPT_BOOK_TITLE) { book_picker_submit(a,value); return; }
+    if(a->prompt_mode==PROMPT_SAVE_EXCERPT) { save_excerpt_submit(a,value); return; }
     if(a->prompt_mode==PROMPT_SYNOPSIS) {
         if(!a->active || !manager_ready(a)) return;
         if(strcmp(value,ce_writing_article_synopsis(&a->writing_store,a->active))) {
@@ -1049,6 +1054,10 @@ static void action(App *a, Action which) {
         return;
     }
     if (which == ACT_EXPORT_BOOK) { book_picker_begin(a); return; }
+    if(which==ACT_SAVE_EXCERPT) {
+        if(tool_state(a,which)==TOOL_DISABLED) { message(a,"请先在正文中选择要另存的文字"); return; }
+        save_excerpt_begin(a); return;
+    }
     if(which==ACT_LIST_STATS) { manager_show(a,MANAGER_LIST_STATS); return; }
     if (which == ACT_MANAGE) { manager_show(a,0); return; }
     if (which == ACT_SEARCH_ALL) { search_begin_all(a); return; }
@@ -2034,6 +2043,7 @@ static PromptCopy prompt_copy(const App *a) {
         [PROMPT_FOLDER]={"文章文件夹","留空可回到未分类","保存"},
         [PROMPT_TAGS]={"文章标签","用逗号分隔多个标签","保存"},
         [PROMPT_BOOK_TITLE]={"合订本书名","","导出 EPUB"},
+        [PROMPT_SAVE_EXCERPT]={"选区另存为文章","输入标题或 .json 文件名。新稿沿用文件夹、标签和素材分类。","另存"},
         [PROMPT_SYNOPSIS]={"文章提要","仅在文章库显示，最多 160 个字符。留空使用正文摘录。","保存"},
         [PROMPT_GOAL]={"写作目标","↑ 选择字符，↓ 选择词数。输入 0 关闭目标。","保存"},
         [PROMPT_GROUP_GOAL]={"全库正文目标","↑ 选择字符，↓ 选择词数。输入 0 关闭目标。","保存"},

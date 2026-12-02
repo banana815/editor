@@ -1141,3 +1141,15 @@ bool ce_document_slice_prepare_replace(const CeDocument *document,size_t from,si
 
 
 
+
+bool ce_document_slice_prepare_blocks(const CeDocument *empty,const CeDocumentSlice *slice,
+    CeDocument **candidate,char *error,size_t capacity) {
+    if(!empty || ce_document_length(empty) || !slice) {
+        Error e={error,capacity,false};
+        return fail(&e,"standalone blocks require an empty manuscript and a captured slice");
+    }
+    /* Clipping has already happened during capture. A standalone manuscript
+     * has no adjacent paragraphs to merge with the open edges of the slice. */
+    CeDocumentSlice blocks={.root=slice->root};
+    return ce_document_slice_prepare_replace(empty,0,0,&blocks,candidate,NULL,error,capacity);
+}

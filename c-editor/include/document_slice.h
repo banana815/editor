@@ -106,4 +106,9 @@ bool ce_document_slice_prepare_replace(const CeDocument *document,
     CeDocument **candidate, CeDocumentSliceAnchor *anchor,
     char *error, size_t capacity);
 
+/* Install cropped blocks as a new manuscript, preserving their own wrappers
+ * and heading levels. The empty template supplies only root settings. */
+bool ce_document_slice_prepare_blocks(const CeDocument *empty,const CeDocumentSlice *slice,
+    CeDocument **candidate,char *error,size_t capacity);
+
 #endif

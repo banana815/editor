@@ -9,6 +9,7 @@ import {checkWritingAppearance} from './browser_writing_appearance.mjs';
 import {checkArticleHistory} from './browser_article_history.mjs';
 import {checkListStatistics} from './browser_list_statistics.mjs';
 import {checkListGoals} from './browser_list_goals.mjs';
+import {checkSaveExcerpt} from './browser_save_excerpt.mjs';
 import {checkManuscriptGeometry} from './browser_manuscript_geometry.mjs';
 import {browserTools,toolsTargets} from './browser_tools.mjs';
 import {createHash} from 'node:crypto';
@@ -626,6 +627,8 @@ try {
         durable,screenshot,pass,proof});
     await checkManuscriptGeometry({cdp,evaluate,rendered,reload,activeArticle,until,key,click,chooseTool,
         holdPickerSaves,durable,screenshot,profile,proof,pass});
+    await checkSaveExcerpt({cdp,evaluate,reload,rendered,activeArticle,pickArticle,until,key,chooseTool,submit,
+        promptReady,raw,durable,paintedInk,screenshot,proof,pass});
     assert.deepEqual(exceptions,[]);assert.deepEqual(dialogs,[]);
     assert.deepEqual(await hashes(),proof.artifacts);proof.completed=new Date().toISOString();
     await writeFile(join(build,'browser-writing-proof.json'),JSON.stringify(proof,null,2));

@@ -69,6 +69,16 @@ static bool selection(const CeDocument *document,const CeCitationProfile *overri
     cJSON_Delete(tree);
     return ok;
 }
+bool ce_citation_document_settings(const CeDocument *document,CeCitationProfile *profile,
+    char locale[6],char *error,size_t capacity) {
+    if(!document || !profile || !locale) return problem(error,capacity,"Invalid citation settings input");
+    CeCitationProfile selected;
+    char language[6]={0};
+    if(!selection(document,NULL,&selected,language,error,capacity)) return false;
+    *profile=selected;
+    memcpy(locale,language,sizeof language);
+    return true;
+}
 void ce_citation_session_free(CeCitationSession *session) {
     if(!session) return;
     ce_citation_prepared_free(session->prepared);

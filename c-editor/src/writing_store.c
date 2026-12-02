@@ -373,31 +373,60 @@ bool ce_writing_trash_note(CeWritingStore *s,NoteStore *notes,const char *name,i
     if(note_store_delete(notes,name)!=NOTE_OK) return fail(s,notes->error);
     return true;
 }
+/* Prepare the catalogue first, then create the file exclusively. Retain the
+ * original store and roll back only our new file if the catalogue write fails. */
+static bool create_with_properties(CeWritingStore *s,NoteStore *notes,const char *name,const char *data,
+                                   const cJSON *meta) {
+    cJSON *next=cJSON_Duplicate(s->catalog,true);
+    cJSON *articles=cJSON_GetObjectItemCaseSensitive(next,"articles");
+    bool prepared=articles!=NULL;
+    if(prepared && meta) {
+        prepared=set_field(articles,name,cJSON_Duplicate(meta,true));
+        const char *folder=str(meta,"folder");
+        if(prepared && folder) prepared=add_folder(next,folder);
+    } else if(prepared) cJSON_DeleteItemFromObjectCaseSensitive(articles,name);
+    char *bytes=prepared && catalog_valid(next)?prepare_json(s,next,CATALOG_LIMIT):NULL;
+    if(!bytes) { cJSON_Delete(next); return fail(s,"无法准备新文章属性，尚未创建文件"); }
+    if(note_store_create(notes,name,data,strlen(data))!=NOTE_OK) {
+        cJSON_free(bytes); cJSON_Delete(next); return fail(s,notes->error);
+    }
+    if(commit_catalog(s,next,bytes)) return true;
+    if(note_store_delete(notes,name)!=NOTE_OK)
+        return fail(s,"文章属性保存失败，新建的文章文件无法撤回。请检查文章库。");
+    return false;
+}
+
+bool ce_writing_create_excerpt(CeWritingStore *s,NoteStore *notes,const char *source,const char *name,const char *json) {
+    if(!s || !s->ready) return false;
+    if(!notes || !note_store_valid_name(source) || !note_store_valid_json_name(name) || !json || !*json || strlen(json)>ARTICLE_LIMIT)
+        return fail(s,"摘录文件名无效或文稿超出大小限制");
+    CeArticleInfo info;
+    if(!ce_writing_article_get(s,source,&info)) return false;
+    cJSON *meta=NULL;
+    if(*info.folder || *info.tags || info.material) {
+        meta=cJSON_CreateObject();
+        if(!meta || (*info.folder && !cJSON_AddStringToObject(meta,"folder",info.folder)) ||
+           (*info.tags && !cJSON_AddStringToObject(meta,"tags",info.tags)) ||
+           (info.material && !cJSON_AddTrueToObject(meta,"material"))) {
+            cJSON_Delete(meta); return fail(s,"无法准备摘录的文章属性");
+        }
+    } else if(!cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(s->catalog,"articles"),name)) {
+        return note_store_create(notes,name,json,strlen(json))==NOTE_OK || fail(s,notes->error);
+    }
+    bool ok=create_with_properties(s,notes,name,json,meta);
+    cJSON_Delete(meta);
+    return ok;
+}
+
 bool ce_writing_trash_restore(CeWritingStore *s,NoteStore *notes,const char *id,const char *new_name) {
     if(!s || !s->ready) return false;
-    cJSON *record=archive_load(s,true,id); if(!record) return false;
-    const char *name=new_name?new_name:str(record,"name"),*data=str(record,"data");
-    if(!note_store_valid_name(name)) { cJSON_Delete(record); return fail(s,"Invalid restore name; recovery retained"); }
-    /* Prepare and validate all metadata before creating a new note. A later
-     * catalog I/O failure rolls back that newly created note, never the archive. */
-    cJSON *meta=cJSON_GetObjectItemCaseSensitive(record,"article");
-    cJSON *next=cJSON_Duplicate(s->catalog,true),*articles=next?cJSON_GetObjectItemCaseSensitive(next,"articles"):NULL;
-    bool prepared=articles!=NULL;
-    if(prepared && meta) prepared=set_field(articles,name,cJSON_Duplicate(meta,true));
-    else if(prepared) cJSON_DeleteItemFromObjectCaseSensitive(articles,name);
-    if(prepared && meta) { const char *folder=str(meta,"folder"); if(folder) prepared=add_folder(next,folder); }
-    char *bytes=prepared && catalog_valid(next)?prepare_json(s,next,CATALOG_LIMIT):NULL;
-    if(!bytes) { cJSON_Delete(next); cJSON_Delete(record); return fail(s,"Cannot prepare restored properties; original and recovery unchanged"); }
-    NoteResult r=note_store_create(notes,name,data,strlen(data));
-    if(r!=NOTE_OK) { cJSON_free(bytes); cJSON_Delete(next); cJSON_Delete(record); return fail(s,notes->error); }
-    if(!commit_catalog(s,next,bytes)) {
-        char problem[256]; snprintf(problem,sizeof problem,"%s",s->error);
-        bool rolled_back=note_store_delete(notes,name)==NOTE_OK;
-        cJSON_Delete(record);
-        if(!rolled_back) return fail(s,"Article restored but properties failed and rollback failed; recovered article and recovery copy retained");
-        char message[256]; snprintf(message,sizeof message,"Restore rolled back; recovery retained: %.190s",problem);
-        return fail(s,message);
-    }
-    /* Keep the recovery record after restore, including browser flush failure. */
-    cJSON_Delete(record); return true;
+    if(!notes) return fail(s,"Cannot open note storage for recovery");
+    cJSON *record=archive_load(s,true,id);
+    if(!record) return false;
+    const char *name=new_name?new_name:str(record,"name");
+    bool ok=note_store_valid_name(name)?
+        create_with_properties(s,notes,name,str(record,"data"),cJSON_GetObjectItemCaseSensitive(record,"article")):
+        fail(s,"Invalid restore name; recovery retained");
+    cJSON_Delete(record);
+    return ok;
 }

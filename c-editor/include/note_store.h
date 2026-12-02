@@ -36,6 +36,7 @@ void note_store_destroy(NoteStore *store);
 /* Flat, portable UTF-8 names only; .md/.txt/.json extensions are case-insensitive.
  * Control characters, path separators and Windows device names are rejected. */
 int note_store_valid_name(const char *name);
+int note_store_valid_json_name(const char *name);
 NoteResult note_store_normalize_name(const char *input, char **name);
 
 NoteResult note_store_list(NoteStore *store, NoteList *list);

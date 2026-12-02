@@ -108,6 +108,8 @@ static void test_names(void) {
     assert(note_store_valid_name("中文笔记.md"));
     assert(note_store_valid_name("😀.TXT"));
     assert(note_store_valid_name("ordinary.name.JSON"));
+    assert(note_store_valid_json_name("ordinary.name.JSON") && !note_store_valid_json_name("ordinary.md") &&
+           !note_store_valid_json_name(".json") && !note_store_valid_json_name("../bad.json"));
     assert(note_store_normalize_name("中文笔记", &name) == NOTE_OK);
     assert(!strcmp(name, "中文笔记.md")); note_store_free(name);
     assert(note_store_normalize_name("Mixed.TXT", &name) == NOTE_OK);

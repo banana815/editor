@@ -121,6 +121,10 @@ static int valid_base_name(const char *name) {
 int note_store_valid_name(const char *name) {
     return valid_base_name(name) && supported_extension(name);
 }
+int note_store_valid_json_name(const char *name) {
+    const char *dot=name?strrchr(name,'.'):NULL;
+    return dot && dot!=name && equal_ci(dot,".json") && valid_base_name(name);
+}
 int note_store_valid_export_name(const char *name) {
     if(!valid_base_name(name)) return 0;
     const char *dot=strrchr(name,'.');

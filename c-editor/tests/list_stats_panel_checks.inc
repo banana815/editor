@@ -2,6 +2,8 @@ static void stats_panel_open(App *a) {
     focus_key(a,SDLK_T,SDL_KMOD_CTRL|SDL_KMOD_SHIFT); assert(a->tools);
     for(int i=0;i<TOOLS_GROUP_COUNT && strcmp(tool_groups[a->tools_group].name,"文章");i++) focus_key(a,SDLK_TAB,0);
     focus_key(a,SDLK_END,0);
+    for(int i=0;i<tools_count(a->tools_group) && tools_action(a->tools_group,a->tools_selected)!=ACT_LIST_STATS;i++)
+        focus_key(a,SDLK_LEFT,0);
     assert(tools_action(a->tools_group,a->tools_selected)==ACT_LIST_STATS);
     focus_key(a,SDLK_RETURN,0); manager_layout(a);
     assert(!a->tools && a->manager_open && a->manager_mode==MANAGER_LIST_STATS && !a->edit->has_focus);

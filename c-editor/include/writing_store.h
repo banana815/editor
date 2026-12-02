@@ -48,6 +48,10 @@ typedef struct { size_t target; bool words; } CeWritingGroupGoal;
 bool ce_writing_group_goal_get(CeWritingStore *store,const char *folder,CeWritingGroupGoal *out);
 /* A zero target clears this goal. Keep unknown catalog, scope and goal data. */
 bool ce_writing_group_goal_set(CeWritingStore *store,const char *folder,const CeWritingGroupGoal *goal);
+/* Store a prepared JSON excerpt as a new article, inheriting only the source
+ * article's folder, tags and material flag. An existing filename remains intact. */
+bool ce_writing_create_excerpt(CeWritingStore *store,NoteStore *notes,const char *source,
+                               const char *name,const char *json);
 bool ce_writing_folder_add(CeWritingStore *store,const char *folder);
 size_t ce_writing_folder_count(const CeWritingStore *store);
 const char *ce_writing_folder_at(const CeWritingStore *store,size_t index);

@@ -62,6 +62,12 @@ drawn by the editor.
   Ctrl/Cmd+Shift+L opens keyboard navigation. Use the arrow keys, Page Up/Down,
   or Home/End to move the highlight between candidate rows. Enter opens the selected article,
   and Escape returns to the manuscript at the previous reading position.
+- Select a passage and choose **工具 → 文章 → 选区另存为文章** to save it as
+  a separate editable JSON article. Enter a new title or accept the suggested
+  filename. The new draft keeps the selected formatting, the source folder,
+  tags and material designation. Citations and any selected bibliography are
+  regenerated for the new article. The original stays open at the same
+  selection and reading position.
 - **工具 → 文章 → 列表统计** totals the articles in the current folder, tag,
   status and manuscript-type filters. It uses the current draft for the open
   article, including unsaved edits. Choose **仅正文** or **含素材** to see the

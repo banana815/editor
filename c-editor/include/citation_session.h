@@ -4,6 +4,12 @@
 
 typedef struct CeCitationSession CeCitationSession;
 
+/* Resolve the standard root profile/locale, including legacy bibliography
+ * style, without running a citation processor on the source document.
+ * Empty locale means use the profile default. */
+bool ce_citation_document_settings(const CeDocument *document,CeCitationProfile *profile,
+    char locale[6],char *error,size_t capacity);
+
 /* A session owns the parsed style and freshly generated display data. Imported
  * render caches are never trusted. No input document/library pointers escape.
  * Build preserves an old *out on failure; callers changing documents must

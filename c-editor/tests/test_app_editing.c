@@ -449,6 +449,7 @@ static void test_failed_group(App *a) {
     input_editing(a,"c"); action(a,ACT_UNDO); text_is(a,"a"); action(a,ACT_UNDO); text_is(a,"");
     assert(!ce_document_join_undo(a->doc,revision));
 }
+#include "save_excerpt_controls_checks.inc"
 int main(int argc,char **argv) {
 #ifdef _MSC_VER
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);
@@ -465,6 +466,7 @@ int main(int argc,char **argv) {
     NoteResult created=note_store_create(&a->store,a->active,"",0);
     assert(created==NOTE_OK || created==NOTE_EXISTS);
     test_groups(a); test_preedit_geometry(a); test_vertical_navigation(a); test_typewriter(a); test_writing_zoom(a);
+    test_save_excerpt(a);
     test_links(a); test_mouse(a); test_clicked_link(a); test_failed_group(a);
     test_tool_selection_state(a); test_outline_context(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); puts("editing history, links and mouse selections passed"); return 0;
