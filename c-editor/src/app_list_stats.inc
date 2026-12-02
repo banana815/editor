@@ -2,6 +2,9 @@ static void list_stats_cancel(App *a) {
     ce_list_stats_cancel(&a->list_scan);
     a->list_scanning=false;
     a->list_error[0]=0;
+    a->list_goal_available=false;
+    a->list_goal=(CeWritingGroupGoal){0};
+    a->list_goal_folder[0]=a->list_goal_error[0]=0;
 }
 
 static bool list_stats_running(const App *a) {
@@ -14,6 +17,12 @@ static void list_stats_start(App *a) {
     if(!manager_ready(a) || !refresh_files(a)) {
         SDL_strlcpy(a->list_error,*a->status?a->status:"无法读取文章列表",sizeof a->list_error);
         return;
+    }
+    a->list_goal_available=!*a->tag_filter && !a->status_filter && a->material_filter!=2;
+    if(a->list_goal_available) {
+        SDL_strlcpy(a->list_goal_folder,a->folder_filter,sizeof a->list_goal_folder);
+        if(!ce_writing_group_goal_get(&a->writing_store,a->list_goal_folder,&a->list_goal))
+            SDL_strlcpy(a->list_goal_error,"此范围的目标无法读取，原数据已保留",sizeof a->list_goal_error);
     }
     CeStatsArticle *articles=calloc(a->visible_count,sizeof *articles);
     if(a->visible_count && !articles) {
@@ -37,7 +46,16 @@ static void list_stats_start(App *a) {
 
 static CeListStatsView list_stats_view(const App *a,bool include_material) {
     CeListStatsView v={.checked=a->list_scan.processed,.total=a->list_scan.count,.error=a->list_error};
-    const CeStatsTotals *t=ce_list_stats_totals(ce_list_stats_result(&a->list_scan),include_material);
+    const CeListStatsReport *report=ce_list_stats_result(&a->list_scan);
+    const CeStatsTotals *t=ce_list_stats_totals(report,include_material);
+    v.goal_available=a->list_goal_available;
+    v.goal_error=a->list_goal_error;
+    v.goal_target=a->list_goal.target;
+    v.goal_words=a->list_goal.words;
+    if(report && v.goal_available) {
+        v.goal_progress=v.goal_words?report->manuscripts.words:report->manuscripts.characters;
+        v.goal_skipped=report->manuscripts.skipped;
+    }
     if(t) {
         v.included=t->articles; v.skipped=t->skipped;
         v.characters=t->characters; v.words=t->words; v.paragraphs=t->paragraphs;
@@ -50,6 +68,20 @@ static CeListStatsView list_stats_view(const App *a,bool include_material) {
         }
     }
     return v;
+}
+
+static void list_stats_edit_goal(App *a) {
+    if(!a->list_goal_available || a->list_scanning || *a->list_error || *a->list_goal_error ||
+       !a->manager_open || a->manager_mode!=MANAGER_LIST_STATS) return;
+    show_prompt(a,PROMPT_GROUP_GOAL);
+    if(a->prompt_mode!=PROMPT_GROUP_GOAL) return;
+    char value[32];
+    SDL_snprintf(value,sizeof value,"%zu",a->list_goal.target);
+    EditBox_SetText(a->prompt,value);
+    a->prompt->highlight1=0;
+    a->prompt->highlight2=a->prompt->cursor=(int)strlen(value);
+    a->prompt_goal_words=a->list_goal.words;
+    layout(a); platform_web_input_request_focus();
 }
 
 static void list_stats_tick(App *a) {

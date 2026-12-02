@@ -1,6 +1,7 @@
 #include "writing_store.h"
 #include "cJSON.h"
 #include "csl_json.h"
+#include "csl_unicode.h"
 #include <utf8proc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -155,7 +156,7 @@ bool ce_writing_visit_articles(CeWritingStore *s,const NoteList *files,
 }
 static bool set_field(cJSON *item,const char *key,cJSON *value) {
     if(!value) return false;
-    bool ok=cJSON_HasObjectItem(item,key)?cJSON_ReplaceItemInObjectCaseSensitive(item,key,value):cJSON_AddItemToObject(item,key,value);
+    bool ok=cJSON_GetObjectItemCaseSensitive(item,key)?cJSON_ReplaceItemInObjectCaseSensitive(item,key,value):cJSON_AddItemToObject(item,key,value);
     if(!ok) cJSON_Delete(value); return ok;
 }
 static const cJSON *stored_synopsis(const CeWritingStore *s,const char *name) {
@@ -217,6 +218,58 @@ bool ce_writing_article_set(CeWritingStore *s,const char *name,const CeArticleIn
     }
     return save_catalog(s,next);
 }
+bool ce_writing_group_goal_get(CeWritingStore *s,const char *folder,CeWritingGroupGoal *out) {
+    if(!s || !s->ready) return false;
+    if(!out || !valid_label(folder,256,true) ||
+       ce_csl_unicode_validate(folder,strlen(folder),NULL)!=CE_CSL_UNICODE_OK)
+        return fail(s,"写作目标的文件夹名无效");
+    const cJSON *goals=cJSON_GetObjectItemCaseSensitive(s->catalog,"writingGoals");
+    if(goals && !cJSON_IsObject(goals)) return fail(s,"无法识别已有的写作目标目录");
+    const cJSON *entry=cJSON_GetObjectItemCaseSensitive(goals,folder);
+    CeWritingGroupGoal result={0};
+    if(entry) {
+        const cJSON *target=cJSON_GetObjectItemCaseSensitive(entry,"target");
+        const cJSON *unit=cJSON_GetObjectItemCaseSensitive(entry,"unit");
+        if(!cJSON_IsObject(entry) || !integer(target,10000000) ||
+           (unit && (!cJSON_IsString(unit) || (strcmp(unit->valuestring,"characters") && strcmp(unit->valuestring,"words")))))
+            return fail(s,"无法识别此范围已有的写作目标");
+        result.target=(size_t)target->valuedouble;
+        result.words=result.target && unit && !strcmp(unit->valuestring,"words");
+    }
+    *out=result;
+    return true;
+}
+
+static bool group_goal_has_extensions(const cJSON *entry) {
+    const cJSON *member;
+    cJSON_ArrayForEach(member,entry)
+        if(strcmp(member->string,"target") && strcmp(member->string,"unit")) return true;
+    return false;
+}
+bool ce_writing_group_goal_set(CeWritingStore *s,const char *folder,const CeWritingGroupGoal *goal) {
+    if(!s || !s->ready) return false;
+    if(!goal || goal->target>10000000) return fail(s,"写作目标须在 0 到 10000000 之间");
+    CeWritingGroupGoal before;
+    if(!ce_writing_group_goal_get(s,folder,&before)) return false;
+    if(goal->target==before.target && (!goal->target || goal->words==before.words)) return true;
+    cJSON *next=cJSON_Duplicate(s->catalog,true);
+    cJSON *goals=cJSON_GetObjectItemCaseSensitive(next,"writingGoals");
+    if(next && !goals) goals=cJSON_AddObjectToObject(next,"writingGoals");
+    cJSON *entry=cJSON_GetObjectItemCaseSensitive(goals,folder);
+    if(goals && !entry) entry=cJSON_AddObjectToObject(goals,folder);
+    bool ok=entry!=NULL;
+    if(ok && !goal->target && !group_goal_has_extensions(entry)) {
+        cJSON_DeleteItemFromObjectCaseSensitive(goals,folder);
+        if(!goals->child) cJSON_DeleteItemFromObjectCaseSensitive(next,"writingGoals");
+    } else if(ok) {
+        ok=set_field(entry,"target",cJSON_CreateNumber((double)goal->target));
+        if(ok && goal->target) ok=set_field(entry,"unit",cJSON_CreateString(goal->words?"words":"characters"));
+        else if(ok) cJSON_DeleteItemFromObjectCaseSensitive(entry,"unit");
+    }
+    if(!ok) { cJSON_Delete(next); return fail(s,"内存不足，无法保存写作目标"); }
+    return save_catalog(s,next);
+}
+
 bool ce_writing_folder_add(CeWritingStore *s,const char *folder) {
     if(!s || !s->ready) return false;
     if(!valid_label(folder,256,true) || !*folder) return fail(s,"Enter a folder name without path separators");

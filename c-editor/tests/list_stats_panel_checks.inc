@@ -15,6 +15,7 @@ static void stats_panel_geometry(App *a) {
     ListStatsPanel *p=&a->list_panel;
     for(int i=0;i<STATS_BUTTONS;i++) {
         SDL_FRect button=p->buttons[i];
+        if(i==STATS_GOAL && !list_stats_view(a,p->include_material).goal_available) { assert(!button.w); continue; }
         assert(button.x>=0 && button.x+button.w<=a->width && button.y>=0 && button.y+button.h<=a->height);
         assert(button.w>=44 && button.h>=44 && !SDL_HasRectIntersectionFloat(&p->body,&button));
     }

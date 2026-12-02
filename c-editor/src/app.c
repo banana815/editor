@@ -55,9 +55,10 @@
 
 typedef enum { PROMPT_NONE, PROMPT_NEW, PROMPT_FIND, PROMPT_LINK, PROMPT_DELETE,
     PROMPT_REPLACE_QUERY, PROMPT_REPLACE_VALUE, PROMPT_SEARCH_ALL,
-    PROMPT_FOLDER, PROMPT_TAGS, PROMPT_GOAL, PROMPT_NEW_FOLDER, PROMPT_TAG_FILTER, PROMPT_RESTORE_NAME,
+    PROMPT_FOLDER, PROMPT_TAGS, PROMPT_GOAL, PROMPT_GROUP_GOAL, PROMPT_NEW_FOLDER, PROMPT_TAG_FILTER, PROMPT_RESTORE_NAME,
     PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_SYNOPSIS, PROMPT_BOOK_TITLE,
     PROMPT_LIBRARY_SEARCH, PROMPT_CITATION_PAGE, PROMPT_CITATION_NOTE, PROMPT_LIBRARY_SOURCE } Prompt;
+static bool goal_prompt(Prompt mode) { return mode==PROMPT_GOAL || mode==PROMPT_GROUP_GOAL; }
 typedef enum { LIB_CLOSE, LIB_IMPORT, LIB_ITEMS, LIB_CURRENT, LIB_SEARCH,
     LIB_COLLECTIONS, LIB_ALL, LIB_DESCENDANTS, LIB_PAGE, LIB_NOTE, LIB_INSERT,
     LIB_OPEN_ITEM, LIB_OPEN_PDF, LIB_STYLE, LIB_SYNC, LIB_VIEW, LIB_RETRY,
@@ -141,6 +142,9 @@ typedef struct {
     CeListStatsScan list_scan;
     bool list_scanning;
     char list_error[256];
+    CeWritingGroupGoal list_goal;
+    bool list_goal_available;
+    char list_goal_folder[256],list_goal_error[256];
     CeArticleHistory history;
     int history_direction;
     uint64_t history_revision;
@@ -823,6 +827,7 @@ static void show_prompt(App *a, Prompt kind) {
     EditBox_SetFocus(a->prompt, kind != PROMPT_DELETE);
 }
 static void close_prompt(App *a) {
+    bool return_to_stats=a->prompt_mode==PROMPT_GROUP_GOAL && a->manager_open && a->manager_mode==MANAGER_LIST_STATS;
     a->picker_pending=false; a->picker_history_pressed=0;
     if(!a->prompt_submitting) clear_prompt_error(a);
     ++a->prompt_generation;
@@ -830,7 +835,7 @@ static void close_prompt(App *a) {
     SDL_ClearComposition(a->window);
     a->prompt_mode = PROMPT_NONE;
     EditBox_SetFocus(a->edit, a->active != NULL && !a->library_open && !a->manager_open && !a->search_open && !a->book.open);
-    if(a->book.open) { layout(a); platform_web_input_request_focus(); }
+    if(a->book.open || return_to_stats) { layout(a); platform_web_input_request_focus(); }
 }
 static void mark_changed(App *a) { a->rich_dirty = true; a->edited_at = SDL_GetTicks(); update_title(a); }
 #include "app_images.inc"
@@ -2031,6 +2036,7 @@ static PromptCopy prompt_copy(const App *a) {
         [PROMPT_BOOK_TITLE]={"合订本书名","","导出 EPUB"},
         [PROMPT_SYNOPSIS]={"文章提要","仅在文章库显示，最多 160 个字符。留空使用正文摘录。","保存"},
         [PROMPT_GOAL]={"写作目标","↑ 选择字符，↓ 选择词数。输入 0 关闭目标。","保存"},
+        [PROMPT_GROUP_GOAL]={"全库正文目标","↑ 选择字符，↓ 选择词数。输入 0 关闭目标。","保存"},
         [PROMPT_NEW_FOLDER]={"新建文件夹","输入文件夹名称","创建"},
         [PROMPT_TAG_FILTER]={"按标签筛选","留空可清除筛选","筛选"},
         [PROMPT_RESTORE_NAME]={"恢复文章","输入文件名，同名文章会保留","恢复"},
@@ -2043,6 +2049,7 @@ static PromptCopy prompt_copy(const App *a) {
         [PROMPT_LIBRARY_SOURCE]={"连接文献来源","输入 HTTP 或 HTTPS 来源地址","连接"}
     };
     PromptCopy result=copy[a->prompt_mode];
+    if(a->prompt_mode==PROMPT_GROUP_GOAL && *a->list_goal_folder) result.title="文件夹正文目标";
     if(a->prompt_mode==PROMPT_REPLACE_VALUE && a->replace_all) result.confirm="全部替换";
     if(a->prompt_mode==PROMPT_REPLACE_QUERY && a->replace_all) result.title="查找要全部替换的文字";
     return result;
@@ -2084,7 +2091,7 @@ static void prompt_layout(App *a) {
     a->prompt_area=(SDL_FRect){SDL_floorf((a->width-width)/2),SDL_floorf((a->height-height)/2),width,height};
     float x=a->prompt_area.x+padding,y=a->prompt_area.y+edge+heading;
     a->prompt_input_area=input?(SDL_FRect){x+8,y+5,SDL_max(1,inner-16),SDL_max(1,field-10)}:(SDL_FRect){0};
-    if(a->prompt_mode==PROMPT_GOAL) {
+    if(goal_prompt(a->prompt_mode)) {
         float unit_width=SDL_min(72,inner/4);
         float units_x=x+inner-2*unit_width;
         a->prompt_input_area.w=SDL_max(1,units_x-gap-x-16);
@@ -2718,7 +2725,7 @@ static void prompt_draw(App *a) {
         SDL_SetRenderClipRect(a->renderer,NULL);
     }
     prompt_button(a,a->prompt_cancel,"取消",field,fg);
-    if(a->prompt_mode==PROMPT_GOAL) {
+    if(goal_prompt(a->prompt_mode)) {
         SDL_Color selected_text=a->dark?(SDL_Color){29,38,34,255}:(SDL_Color){255,255,253,255};
         for(int i=0;i<2;i++) {
             bool selected=(i!=0)==a->prompt_goal_words;
@@ -3153,7 +3160,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             if(picker_event(a,event)) return SDL_APP_CONTINUE;
         }
         if(prompt_scroll_event(a,event)) return SDL_APP_CONTINUE;
-        if(a->prompt_mode==PROMPT_GOAL && !a->prompt->composition_snapshot && !a->prompt->composition_length) {
+        if(goal_prompt(a->prompt_mode) && !a->prompt->composition_snapshot && !a->prompt->composition_length) {
             if(event->type==SDL_EVENT_KEY_DOWN && (event->key.key==SDLK_UP || event->key.key==SDLK_DOWN)) {
                 a->prompt_goal_words=event->key.key==SDLK_DOWN;
                 return SDL_APP_CONTINUE;

@@ -70,6 +70,12 @@ drawn by the editor.
   how many files were skipped and the first affected filename and reason.
   **刷新** starts a new scan. Escape or **取消** stops a scan and returns to
   the same passage and selection.
+  For the whole library or a single folder, choose **目标** to set a character
+  or word target. Progress uses the manuscript total even while **含素材** is
+  selected. If a manuscript could not be read, the panel identifies the
+  progress as a partial count. Tags, status and material-only filters show
+  statistics for that smaller selection. Each folder and the whole library
+  keep their own target. Setting it to 0 clears the selected target.
 - **快速打开** opens from the title arrow on the compact desktop toolbar. Choose
   **切换** on a narrow screen, or **工具 → 文章 → 切换文章** at any width.
   Type part of a title to search across folders. Exact titles come first, followed

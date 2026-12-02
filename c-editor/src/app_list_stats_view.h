@@ -7,16 +7,19 @@ typedef struct {
     size_t checked,total;
     uint64_t included,skipped,characters,words,paragraphs,reading_minutes;
     const char *error,*skipped_name,*skipped_reason;
+    bool goal_available,goal_words;
+    uint64_t goal_target,goal_progress,goal_skipped;
+    const char *goal_error;
 } CeListStatsView;
 
 enum { MANAGER_LIST_STATS=4 };
-typedef enum { STATS_TEXT,STATS_ALL,STATS_REFRESH,STATS_CLOSE,STATS_BUTTONS } StatsControl;
+typedef enum { STATS_TEXT,STATS_ALL,STATS_REFRESH,STATS_GOAL,STATS_CLOSE,STATS_BUTTONS } StatsControl;
 typedef struct {
-    bool include_material,restore_input;
+    bool include_material,restore_input,goal_editable;
     StatsControl focus,pressed;
     SDL_FRect body,buttons[STATS_BUTTONS];
-    TTF_Text *scope,*detail;
-    int scope_height,detail_height;
+    TTF_Text *scope,*detail,*goal;
+    int scope_height,detail_height,goal_height;
     float content_height;
 } ListStatsPanel;
 #endif

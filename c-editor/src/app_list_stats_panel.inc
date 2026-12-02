@@ -1,9 +1,10 @@
 static void manager_close(App *a);
+static void list_stats_edit_goal(App *a);
 static void prompt_button(App *a,SDL_FRect box,const char *name,SDL_Color bg,SDL_Color fg);
 enum { STATS_ROW=40 };
 
 static void list_panel_clear(ListStatsPanel *p) {
-    TTF_DestroyText(p->scope); TTF_DestroyText(p->detail);
+    TTF_DestroyText(p->scope); TTF_DestroyText(p->detail); TTF_DestroyText(p->goal);
     *p=(ListStatsPanel){0};
 }
 
@@ -37,6 +38,21 @@ static int list_panel_wrap(App *a,TTF_Text **owned,const char *value,float width
 static void list_panel_scroll(App *a,float value) {
     a->manager_scroll=SDL_clamp(value,0,SDL_max(0,a->list_panel.content_height-a->list_panel.body.h));
 }
+static void list_panel_goal_text(const App *a,const CeListStatsView *v,bool measured,char text[1024]) {
+    text[0]=0;
+    if(!v->goal_available) return;
+    const char *scope=*a->folder_filter?"文件夹正文目标":"全库正文目标";
+    const char *unit=v->goal_words?"词":"字符";
+    if(v->goal_error && *v->goal_error) SDL_snprintf(text,1024,"%s · %s",scope,v->goal_error);
+    else if(!v->goal_target) SDL_snprintf(text,1024,"%s：未设置",scope);
+    else if(!measured) SDL_snprintf(text,1024,"%s：— / %llu %s",scope,(unsigned long long)v->goal_target,unit);
+    else if(v->goal_skipped)
+        SDL_snprintf(text,1024,"%s · 已读正文 %llu / %llu %s（跳过 %llu 篇正文）",scope,
+                     (unsigned long long)v->goal_progress,(unsigned long long)v->goal_target,unit,
+                     (unsigned long long)v->goal_skipped);
+    else SDL_snprintf(text,1024,"%s：%llu / %llu %s",scope,(unsigned long long)v->goal_progress,
+                      (unsigned long long)v->goal_target,unit);
+}
 static void list_panel_layout(App *a) {
     ListStatsPanel *p=&a->list_panel;
     float w=SDL_max(1,SDL_min(560,a->width-16)),h=SDL_max(1,SDL_min(436,a->height-12));
@@ -55,6 +71,10 @@ static void list_panel_layout(App *a) {
     list_panel_scope(a,scope);
     CeListStatsView v=list_stats_view(a,p->include_material);
     bool failed=v.error && *v.error;
+    bool measured=!list_stats_running(a) && !failed;
+    p->goal_editable=v.goal_available && measured && !(v.goal_error && *v.goal_error);
+    float goal_width=SDL_min(64,inner*.22f);
+    p->buttons[STATS_GOAL]=v.goal_available?(SDL_FRect){a->manager_close.x-gap-goal_width,y,goal_width,button}:(SDL_FRect){0};
     if(failed) SDL_strlcpy(detail,v.error,sizeof detail);
     else if(!list_stats_running(a)) {
         if(v.skipped && v.skipped_name && *v.skipped_name)
@@ -65,9 +85,18 @@ static void list_panel_layout(App *a) {
             SDL_strlcpy(detail,p->include_material?"当前范围没有可统计的文章。":"当前范围没有正文稿。",sizeof detail);
     }
     p->scope_height=list_panel_wrap(a,&p->scope,scope,inner-8);
+    char goal[1024];
+    list_panel_goal_text(a,&v,measured,goal);
+    p->goal_height=list_panel_wrap(a,&p->goal,goal,inner-8);
     p->detail_height=list_panel_wrap(a,&p->detail,detail,inner-8);
-    p->content_height=39+p->scope_height+12+(failed?0:5*STATS_ROW)+(p->detail_height?p->detail_height+15:0);
+    p->content_height=39+p->scope_height+12+(p->goal_height?p->goal_height+14:0)+
+        (failed?0:5*STATS_ROW)+(p->detail_height?p->detail_height+15:0);
     list_panel_scroll(a,a->manager_scroll);
+}
+static bool list_panel_enabled(const App *a,StatsControl control) {
+    if(control==STATS_GOAL) return a->list_panel.goal_editable;
+    if(control==STATS_REFRESH) return !list_stats_running(a);
+    return true;
 }
 
 static void list_panel_wrapped(App *a,TTF_Text *text,float x,float y,SDL_Color ink_color) {
@@ -91,11 +120,13 @@ static void list_panel_draw(App *a) {
     SDL_SetRenderDrawBlendMode(a->renderer,SDL_BLENDMODE_NONE);
     SDL_FRect frame=a->manager_area,body=p->body,close=a->manager_close;
     fill(a,frame,rule); fill(a,(SDL_FRect){frame.x+1,frame.y+1,frame.w-2,frame.h-2},bg);
-    clipped_font_label(a,a->font,"当前列表统计",(SDL_FRect){body.x,close.y+SDL_max(0,(close.h-30)/2),close.x-body.x-4,close.h},fg);
-    const char *names[]={"仅正文","含素材","刷新",running?"取消":"关闭"};
+    float title_end=v.goal_available?p->buttons[STATS_GOAL].x:close.x;
+    clipped_font_label(a,a->font,"当前列表统计",(SDL_FRect){body.x,close.y+SDL_max(0,(close.h-30)/2),title_end-body.x-4,close.h},fg);
+    const char *names[]={"仅正文","含素材","刷新","目标",running?"取消":"关闭"};
     for(int i=0;i<STATS_BUTTONS;i++) {
+        if(i==STATS_GOAL && !v.goal_available) continue;
         bool selected=i==(p->include_material?STATS_ALL:STATS_TEXT);
-        bool disabled=i==STATS_REFRESH && running;
+        bool disabled=!list_panel_enabled(a,(StatsControl)i);
         SDL_FRect box=p->buttons[i];
         prompt_button(a,box,names[i],selected?active:surface,selected?bg:disabled?muted:fg);
         if(p->focus==(StatsControl)i && !disabled) {
@@ -118,6 +149,16 @@ static void list_panel_draw(App *a) {
     }
     y+=39;
     list_panel_wrapped(a,p->scope,body.x,y,fg); y+=p->scope_height+12;
+    if(p->goal_height) {
+        bool bad_goal=v.goal_error && *v.goal_error;
+        list_panel_wrapped(a,p->goal,body.x,y,bad_goal?warning:fg); y+=p->goal_height;
+        if(p->goal_editable && v.goal_target) {
+            double fraction=(double)v.goal_progress/(double)v.goal_target;
+            fill(a,(SDL_FRect){body.x,y+3,body.w-6,3},rule);
+            fill(a,(SDL_FRect){body.x,y+3,(body.w-6)*(float)SDL_min(1.0,fraction),3},active);
+        }
+        y+=14;
+    }
     if(!failed) {
         const char *metrics[]={"已统计文章","字符","词","段落","预计阅读"};
         uint64_t counts[]={v.included,v.characters,v.words,v.paragraphs,v.reading_minutes};
@@ -142,9 +183,10 @@ static void list_panel_draw(App *a) {
 
 static void list_panel_activate(App *a,StatsControl control) {
     ListStatsPanel *p=&a->list_panel;
+    if(!list_panel_enabled(a,control)) return;
     if(control==STATS_CLOSE) { manager_close(a); return; }
+    if(control==STATS_GOAL) { p->focus=control; list_stats_edit_goal(a); return; }
     if(control==STATS_REFRESH) {
-        if(list_stats_running(a)) return;
         a->manager_scroll=0;
         list_stats_start(a);
         p->focus=p->include_material?STATS_ALL:STATS_TEXT;
@@ -156,7 +198,7 @@ static void list_panel_activate(App *a,StatsControl control) {
 }
 static StatsControl list_panel_hit(const App *a,float x,float y) {
     for(int i=0;i<STATS_BUTTONS;i++)
-        if(contains(a->list_panel.buttons[i],x,y) && (i!=STATS_REFRESH || !list_stats_running(a))) return (StatsControl)i;
+        if(contains(a->list_panel.buttons[i],x,y) && list_panel_enabled(a,(StatsControl)i)) return (StatsControl)i;
     return STATS_BUTTONS;
 }
 static void list_panel_event(App *a,SDL_Event *e) {
@@ -169,7 +211,7 @@ static void list_panel_event(App *a,SDL_Event *e) {
             case SDLK_TAB: {
                 int direction=e->key.mod&SDL_KMOD_SHIFT?-1:1;
                 do p->focus=(StatsControl)((p->focus+STATS_BUTTONS+direction)%STATS_BUTTONS);
-                while(p->focus==STATS_REFRESH && list_stats_running(a));
+                while(!list_panel_enabled(a,p->focus));
                 break;
             }
             case SDLK_SPACE: case SDLK_RETURN: case SDLK_KP_ENTER:

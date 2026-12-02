@@ -181,26 +181,33 @@ static bool manager_prompt_accept(App *a,const char *value) {
         if(!a->manager_open) close_prompt(a);
         return true;
     }
-    if(mode==PROMPT_NEW_FOLDER) {
+    if(goal_prompt(mode)) {
+        char *end=NULL; unsigned long target=strtoul(value,&end,10);
+        if(!*value || *value=='-' || !end || *end || target>10000000) {
+            message(a,"请输入 0 至 10000000 的整数，0 表示关闭目标"); return true;
+        }
+        if(mode==PROMPT_GROUP_GOAL) {
+            CeWritingGroupGoal goal={.target=(size_t)target,.words=target && a->prompt_goal_words};
+            if(!ce_writing_group_goal_set(&a->writing_store,a->list_goal_folder,&goal)) {
+                message(a,a->writing_store.error); return true;
+            }
+            a->list_goal=goal;
+            platform_persist(structure_persisted,a);
+        } else {
+            a->article_info.goal=(size_t)target; a->article_info.goal_words=a->prompt_goal_words;
+            if(!manager_save_info(a)) return true;
+        }
+    } else if(mode==PROMPT_NEW_FOLDER) {
         if(!ce_writing_folder_add(&a->writing_store,value)) { message(a,a->writing_store.error); return true; }
         platform_persist(structure_persisted,a);
     } else if(mode==PROMPT_TAG_FILTER) {
         if(strlen(value)>=sizeof a->tag_filter) { message(a,"筛选文字过长"); return true; }
         SDL_strlcpy(a->tag_filter,value,sizeof a->tag_filter); manager_filter_files(a);
     } else {
-        CeArticleInfo next=a->article_info;
-        if(mode==PROMPT_FOLDER || mode==PROMPT_TAGS) {
-            char *target=mode==PROMPT_FOLDER?next.folder:next.tags;
-            size_t size=mode==PROMPT_FOLDER?sizeof next.folder:sizeof next.tags;
-            if(strlen(value)>=size) { message(a,"输入过长，请缩短后重试"); return true; }
-            SDL_strlcpy(target,value,size);
-        } else {
-            char *end=NULL; unsigned long goal=strtoul(value,&end,10);
-            if(!*value || *value=='-' || !end || *end || goal>10000000) { message(a,"请输入 0 至 10000000 的整数；0 表示关闭目标"); return true; }
-            next.goal=(size_t)goal;
-            next.goal_words=a->prompt_goal_words;
-        }
-        a->article_info=next;
+        char *target=mode==PROMPT_FOLDER?a->article_info.folder:a->article_info.tags;
+        size_t size=mode==PROMPT_FOLDER?sizeof a->article_info.folder:sizeof a->article_info.tags;
+        if(strlen(value)>=size) { message(a,"输入过长，请缩短后重试"); return true; }
+        SDL_strlcpy(target,value,size);
         if(!manager_save_info(a)) return true;
     }
     close_prompt(a); EditBox_SetFocus(a->edit,false); return true;

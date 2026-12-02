@@ -41,6 +41,13 @@ typedef bool (*CeWritingArticleVisitor)(size_t file,const CeArticleInfo *info,vo
 bool ce_writing_visit_articles(CeWritingStore *store,const NoteList *files,
                                CeWritingArticleVisitor visit,void *context);
 bool ce_writing_article_set(CeWritingStore *store,const char *name,const CeArticleInfo *info);
+typedef struct { size_t target; bool words; } CeWritingGroupGoal;
+/* Empty scope denotes the whole workspace. An exact folder name is independent
+ * of other scopes. Missing targets return zero. Unknown scope formats reject
+ * reads and edits while preserving the catalog and the caller's result. */
+bool ce_writing_group_goal_get(CeWritingStore *store,const char *folder,CeWritingGroupGoal *out);
+/* A zero target clears this goal. Keep unknown catalog, scope and goal data. */
+bool ce_writing_group_goal_set(CeWritingStore *store,const char *folder,const CeWritingGroupGoal *goal);
 bool ce_writing_folder_add(CeWritingStore *store,const char *folder);
 size_t ce_writing_folder_count(const CeWritingStore *store);
 const char *ce_writing_folder_at(const CeWritingStore *store,size_t index);
