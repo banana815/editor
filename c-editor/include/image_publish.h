@@ -8,8 +8,9 @@ char *ce_image_publish_url(void *store,const struct cJSON *node,char *error,size
  * which accept only EPUB core image types. Other image bytes stay original. */
 typedef bool (*CePublishPng)(const CeImageInfo *info,unsigned char *rgba,
                              unsigned char **png,size_t *size,char *error,size_t capacity);
-/* Returns a malloc-owned article fragment and a set of referenced, validated
- * assets. The caller frees assets with ce_bundle_free. */
+/* Returns a malloc-owned article fragment. Initialize the shared asset set to
+ * zero, then reuse it for chapters in the same publication. A failed chapter
+ * preserves previous entries. The caller frees the set with ce_bundle_free. */
 char *ce_image_publish_resources(const CeDocument *,CePublishFormat,CePublishAtomHtml,void *,
                                  CeImageStore *,CePublishPng,CeBundle *,char *,size_t);
 bool ce_image_publish_bundle(const CeDocument *,CePublishFormat,CePublishAtomHtml,void *,CeImageStore *,unsigned char **,size_t *,char *,size_t);

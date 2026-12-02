@@ -2,6 +2,7 @@
 // Fixture seeding and assertions use FS/IndexedDB; all edits use production UI.
 import assert from 'node:assert/strict';
 import {browserTools} from './browser_tools.mjs';
+import {checkBookCollection} from './browser_book_collection.mjs';
 import {checkEpubDownload} from './browser_epub.mjs';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
@@ -613,8 +614,16 @@ try {
     assert.ok(backupZip.has('workspace/001 Images.json'));assert.equal(backupZip.get('workspace/.notelab-writing/catalog.json').toString(),beforeCatalog);assert.deepEqual(backupZip.get('workspace/.notelab-writing/assets/'+src.slice(14)),image);
     assert.ok([...backupZip.keys()].some(k=>k.startsWith('workspace/.notelab-writing/versions/')));
     assert.ok(!backupZip.has('workspace/.notelab-recovery/positions.json'),'workspace backup excludes this device’s reading positions');
-    const backupPath=join(profile,'workspace.zip');await writeFile(backupPath,Buffer.from(backupBytes));
-    await click(200,530);await chooseFile(backupPath);
+    const backupPath=join(downloadDir,'NoteLab-workspace.zip');
+    await until(async()=>(await readFile(backupPath)).equals(Buffer.from(backupBytes)),'workspace ZIP finished downloading');
+    // The backup Blob can arrive before SDL has retired its export job. Restore
+    // stays disabled until then, so wait for the actual file chooser to open.
+    await until(async()=>{
+        if(await evaluate('!!document.querySelector("input[data-editor-import]")'))return true;
+        await click(200,530);
+        return evaluate('!!document.querySelector("input[data-editor-import]")');
+    },'restore chooser after workspace backup');
+    await chooseFile(backupPath);
     await until(async()=>await exists('/notes/.notelab-recovery/active.txt')&&await idle(),'restored workspace selection durably committed');
     const relative=await raw('/notes/.notelab-recovery/active.txt'),restoredRoot='/notes/'+relative;
     assert.ok(relative.startsWith('.notelab-restored/'));const restoredNote=restoredRoot+'/001 Images.json';
@@ -629,6 +638,7 @@ try {
     await screenshot('browser-longform-restored-validation.png');
     pass('Whole-workspace backup restores pictures, history, synopsis and word goals to an independent copy that stays active after reload');
     await checkEpubDownload({chooseTool,until,downloadDir,build,unzip,evaluate,image,synopsis,pass,proof});
+    await checkBookCollection({cdp,evaluate,reload,click,key,chooseTool,submit,promptReady,until,downloadDir,build,unzip,image,screenshot,pass,proof});
     // Load the exact exported HTML and ZIP assets in Chromium, not a synthetic
     // equivalent. No remote requests: only local images and an unclicked link.
     const exportRoot=join(build,'longform-export');await mkdir(join(exportRoot,'assets'),{recursive:true});

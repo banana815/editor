@@ -6,6 +6,34 @@
 static void unchanged(App *a,const char *before) {
     char *after=ce_document_export_json(a->doc); assert(after && !strcmp(before,after)); free(after);
 }
+static void check_book_preparation(App *a) {
+    const char *stored="Text from a saved chapter";
+    assert(note_store_upsert(&a->store,"secondary.txt",stored,strlen(stored))==NOTE_OK);
+    char *names[]={"secondary.txt",a->active};
+    char *before=ce_document_export_json(a->doc);
+    assert(!book_export_start(a,"　 ",names,2) && !a->book_export);
+    assert(book_export_start(a,"手记",names,2) && !book_export_done_count(a));
+    book_export_tick(a);
+    assert(book_export_done_count(a)==1 && strstr(a->book_export->chapters[0].xhtml_body,stored));
+    book_export_cancel(a);
+    book_export_tick(a);
+    assert(!a->book_export && !a->export_job);
+    unchanged(a,before);
+    assert(book_export_start(a,"手记",names,2));
+    book_export_tick(a); book_export_tick(a);
+    assert(book_export_done_count(a)==2 && strstr(a->book_export->chapters[1].xhtml_body,"A draft &amp; 中文"));
+    assert(!strcmp(a->book_export->chapters[0].title,"secondary"));
+    assert(!strcmp(a->book_export->chapters[1].title,"文章"));
+    book_export_cancel(a);
+    char *missing[]={"secondary.txt","Missing.txt"};
+    assert(book_export_start(a,"手记",missing,2));
+    book_export_tick(a);
+    assert(book_export_done_count(a)==1);
+    book_export_tick(a);
+    assert(!a->book_export && !a->export_job && strstr(a->edit_error,"Missing.txt"));
+    unchanged(a,before); free(before);
+    assert(note_store_delete(&a->store,"secondary.txt")==NOTE_OK);
+}
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
     char *args[]={"publish-test","--notes",argv[1],"--font",argv[2]};
@@ -17,6 +45,8 @@ int main(int argc,char **argv) {
     assert(md && strstr(md,"A draft &amp; 中文")); free(md); unchanged(a,before); free(before);
     a->edit->composition_length=1;
     assert(!publish_prepare(a,CE_PUBLISH_HTML) && *a->edit_error); a->edit->composition_length=0;
+
+    check_book_preparation(a);
 
     CeZoteroItem item={0}; item.id="A"; item.item_key="A"; item.title="Book";
     item.csl_json="{\"id\":\"A\",\"type\":\"book\",\"title\":\"An authoritative book\",\"author\":[{\"family\":\"Doe\",\"given\":\"Jane\"}],\"issued\":{\"date-parts\":[[2020]]},\"publisher\":\"Press\"}";

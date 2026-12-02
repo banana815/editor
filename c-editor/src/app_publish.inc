@@ -57,9 +57,9 @@ static char *publish_atom_html(void *context,const cJSON *atom,char *error,size_
     }
     return result;
 }
-static bool publish_has_images(App *a) {
-    CeBlockInfo b; for(size_t i=0;i<ce_document_block_count(a->doc);i++)
-        if(ce_document_block_info(a->doc,i,&b) && b.kind==CE_BLOCK_IMAGE) return true;
+static bool publish_has_images(const CeDocument *doc) {
+    CeBlockInfo b; for(size_t i=0;i<ce_document_block_count(doc);i++)
+        if(ce_document_block_info(doc,i,&b) && b.kind==CE_BLOCK_IMAGE) return true;
     return false;
 }
 typedef struct {
@@ -74,18 +74,14 @@ static void publish_source_free(PublishSource *source) {
 
 /* All publication formats evaluate the current draft and regenerate citations
  * from authoritative sources before passing a private document to a renderer. */
-static bool publish_source(App *a,PublishSource *source) {
+static bool publish_source_document(App *a,CeDocument *document,PublishSource *source) {
     a->edit_error[0]=0;
-    if(!a->active || a->edit->composition_length || a->edit->composition_snapshot) {
-        SDL_strlcpy(a->edit_error,"请先打开文章并完成输入法输入，再复制或导出",sizeof a->edit_error);
-        return false;
-    }
-    if(publish_has_images(a) && !images_ready(a)) {
+    if(publish_has_images(document) && !images_ready(a)) {
         SDL_strlcpy(a->edit_error,a->images.store.error,sizeof a->edit_error); return false;
     }
     CeCitationSession *session=NULL;
-    bool ok=ce_citation_session_build(a->doc,&a->library.library,NULL,&session,a->edit_error,sizeof a->edit_error) &&
-        ce_citation_session_snapshot(session,a->doc,&a->library.library,&source->snapshot,a->edit_error,sizeof a->edit_error);
+    bool ok=ce_citation_session_build(document,&a->library.library,NULL,&session,a->edit_error,sizeof a->edit_error) &&
+        ce_citation_session_snapshot(session,document,&a->library.library,&source->snapshot,a->edit_error,sizeof a->edit_error);
     ce_citation_session_free(session);
     if(ok) {
         source->document=ce_document_new();
@@ -94,6 +90,14 @@ static bool publish_source(App *a,PublishSource *source) {
     }
     if(!ok && !*a->edit_error) SDL_strlcpy(a->edit_error,"内存不足，无法准备待导出的文章",sizeof a->edit_error);
     return ok;
+}
+
+static bool publish_source(App *a,PublishSource *source) {
+    if(!a->active || a->edit->composition_length || a->edit->composition_snapshot) {
+        SDL_strlcpy(a->edit_error,"请先打开文章并完成输入法输入，再复制或导出",sizeof a->edit_error);
+        return false;
+    }
+    return publish_source_document(a,a->doc,source);
 }
 
 static char *publish_prepare(App *a,CePublishFormat format) {
@@ -133,7 +137,7 @@ static void publish_copy_complete(bool success,const char *plain,const char *htm
 #endif
 static void publish_action(App *a,CePublishFormat format,bool copy) {
     if(!copy && a->export_job) { message(a,"正在导出，请先完成文件选择"); return; }
-    if(!copy && publish_has_images(a)) { publish_bundle_action(a,format); return; }
+    if(!copy && publish_has_images(a->doc)) { publish_bundle_action(a,format); return; }
     char *source=publish_prepare(a,format);
     if(!source) { message(a,a->edit_error); return; }
     if(copy) {

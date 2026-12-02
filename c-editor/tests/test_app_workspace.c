@@ -1,5 +1,33 @@
 #define SDL_MAIN_HANDLED 1
 #include "note_store.h"
+#include "platform_export.h"
+#include <assert.h>
+#include <string.h>
+/* Drive the real polling path without opening a native file chooser. */
+static bool book_test_dialog;
+static PlatformExport *book_test_job;
+static PlatformExportStatus book_test_status;
+static PlatformExport *book_test_export_bytes(SDL_Window *window,const char *filename,const void *bytes,
+                                              size_t length,PlatformExportKind kind) {
+    if(!book_test_dialog) return platform_export_bytes(window,filename,bytes,length,kind);
+    assert(kind==PLATFORM_EXPORT_EPUB && !book_test_job && length>=4 && !memcmp(bytes,"PK",2));
+    book_test_status=PLATFORM_EXPORT_PENDING;
+    return book_test_job=SDL_malloc(1);
+}
+static PlatformExportStatus book_test_export_status(PlatformExport *job,const char **detail) {
+    if(!book_test_job || job!=book_test_job) return platform_export_status(job,detail);
+    if(detail) *detail=book_test_status==PLATFORM_EXPORT_FAILED?"Fixture write failure":"Fixture save dialog";
+    return book_test_status;
+}
+static void book_test_export_free(PlatformExport *job) {
+    if(book_test_job && job==book_test_job) {
+        assert(book_test_status!=PLATFORM_EXPORT_PENDING);
+        SDL_free(book_test_job); book_test_job=NULL;
+    } else platform_export_free(job);
+}
+#define platform_export_bytes book_test_export_bytes
+#define platform_export_status book_test_export_status
+#define platform_export_free book_test_export_free
 static unsigned excerpt_read_calls;
 static size_t excerpt_read_bytes;
 static NoteResult counted_excerpt_read(NoteStore *s,const char *name,size_t cap,char **data,size_t *size,int *truncated) {
@@ -11,6 +39,9 @@ static NoteResult counted_excerpt_read(NoteStore *s,const char *name,size_t cap,
 #define note_store_read_prefix counted_excerpt_read
 #include "../src/app.c"
 #undef note_store_read_prefix
+#undef platform_export_free
+#undef platform_export_status
+#undef platform_export_bytes
 #undef main
 #include <assert.h>
 
@@ -395,6 +426,7 @@ static void check_position_geometry(App *a) {
 }
 
 #include "article_excerpt_checks.inc"
+#include "book_picker_checks.inc"
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
     check_writing_viewport();
@@ -474,6 +506,7 @@ int main(int argc,char **argv) {
     check_prompt_sheets(a,argv[1]);
     check_position_geometry(a);
     article_excerpt_checks(a);
+    book_picker_checks(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS);
     return 0;
 }

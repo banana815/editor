@@ -32,24 +32,34 @@ static bool publish_epub_book(App *a,const char *title,const char *modified,unsi
     return ok;
 }
 
+static bool epub_timestamp(char modified[32]) {
+    SDL_Time now; SDL_DateTime utc;
+    if(!SDL_GetCurrentTime(&now) || !SDL_TimeToDateTime(now,&utc,false)) return false;
+    SDL_snprintf(modified,32,"%04d-%02d-%02dT%02d:%02d:%02dZ",utc.year,utc.month,utc.day,
+                 utc.hour,utc.minute,utc.second);
+    return true;
+}
+
+static PlatformExport *epub_save(App *a,const char *title,const unsigned char *book,size_t size) {
+    char filename[256];
+    size_t stem=SDL_min(strlen(title),sizeof filename-sizeof ".epub");
+    while(stem && ((unsigned char)title[stem]&0xc0)==0x80) --stem;
+    SDL_snprintf(filename,sizeof filename,"%.*s.epub",(int)stem,title);
+    return platform_export_bytes(a->window,note_store_valid_export_name(filename)?filename:"合订稿.epub",
+                                 book,size,PLATFORM_EXPORT_EPUB);
+}
+
 static void publish_epub_action(App *a) {
     if(a->export_job) { message(a,"正在导出，请先完成文件选择"); return; }
-    SDL_Time now; SDL_DateTime utc;
-    if(!SDL_GetCurrentTime(&now) || !SDL_TimeToDateTime(now,&utc,false)) {
-        message(a,"无法读取 EPUB 出版时间"); return;
-    }
-    char modified[32],title[256],filename[256];
-    SDL_snprintf(modified,sizeof modified,"%04d-%02d-%02dT%02d:%02d:%02dZ",utc.year,utc.month,utc.day,
-                 utc.hour,utc.minute,utc.second);
+    char modified[32],title[256];
+    if(!epub_timestamp(modified)) { message(a,"无法读取 EPUB 出版时间"); return; }
     article_title(a->active,title);
     unsigned char *book=NULL; size_t size=0;
-    if(publish_epub_book(a,title,modified,&book,&size)) {
-        size_t stem=SDL_min(strlen(title),sizeof filename-sizeof ".epub");
-        while(stem && ((unsigned char)title[stem]&0xc0)==0x80) --stem;
-        SDL_snprintf(filename,sizeof filename,"%.*s.epub",(int)stem,title);
-        a->export_job=platform_export_bytes(a->window,filename,book,size,PLATFORM_EXPORT_EPUB);
-    }
+    if(publish_epub_book(a,title,modified,&book,&size))
+        a->export_job=epub_save(a,title,book,size);
     free(book);
     if(a->export_job) message(a,"请选择 EPUB 电子书的导出位置");
     else message(a,*a->edit_error?a->edit_error:"未能生成 EPUB 电子书");
 }
+
+#include "app_book_export.inc"

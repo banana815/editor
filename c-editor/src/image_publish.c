@@ -65,11 +65,20 @@ static char *bundle_url(void *context,const cJSON *node,char *error,size_t capac
 char *ce_image_publish_resources(const CeDocument *doc,CePublishFormat format,CePublishAtomHtml atom,void *context,
                                  CeImageStore *store,CePublishPng to_png,CeBundle *out,char *error,size_t capacity) {
     if(!out) return NULL;
-    ImageBundle bundle={.store=store,.to_png=to_png};
+    ImageBundle bundle={.store=store,.to_png=to_png,.entries=out->entries,.count=out->count};
+    for(size_t i=0;i<out->count;i++) bundle.total+=out->entries[i].size;
     char *source=ce_document_publish_images(doc,format,atom,context,bundle_url,&bundle,error,capacity);
-    CeBundle assets={bundle.entries,bundle.count};
-    if(source) *out=assets;
-    else ce_bundle_free(&assets);
+    /* realloc may move the shared catalog. Keep earlier chapters' images on
+     * failure and discard only the additions from the incomplete chapter. */
+    out->entries=bundle.entries;
+    if(source) out->count=bundle.count;
+    else {
+        for(size_t i=out->count;i<bundle.count;i++) {
+            free((void *)bundle.entries[i].name);
+            free((void *)bundle.entries[i].data);
+        }
+        if(!out->count) { free(out->entries); out->entries=NULL; }
+    }
     return source;
 }
 bool ce_image_publish_bundle(const CeDocument *doc,CePublishFormat format,CePublishAtomHtml atom,void *context,CeImageStore *store,

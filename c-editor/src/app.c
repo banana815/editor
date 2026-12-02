@@ -19,6 +19,7 @@
 #include "platform_image_clipboard.h"
 #include "app_preview_state.h"
 #include "app_tool_state.h"
+#include "app_book_picker.h"
 #include <time.h>
 #include "rich_layout.h"
 #include "text_raster.h"
@@ -51,7 +52,7 @@
 typedef enum { PROMPT_NONE, PROMPT_NEW, PROMPT_FIND, PROMPT_LINK, PROMPT_DELETE,
     PROMPT_REPLACE_QUERY, PROMPT_REPLACE_VALUE, PROMPT_SEARCH_ALL,
     PROMPT_FOLDER, PROMPT_TAGS, PROMPT_GOAL, PROMPT_NEW_FOLDER, PROMPT_TAG_FILTER, PROMPT_RESTORE_NAME,
-    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_SYNOPSIS,
+    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_SYNOPSIS, PROMPT_BOOK_TITLE,
     PROMPT_LIBRARY_SEARCH, PROMPT_CITATION_PAGE, PROMPT_CITATION_NOTE, PROMPT_LIBRARY_SOURCE } Prompt;
 typedef enum { LIB_CLOSE, LIB_IMPORT, LIB_ITEMS, LIB_CURRENT, LIB_SEARCH,
     LIB_COLLECTIONS, LIB_ALL, LIB_DESCENDANTS, LIB_PAGE, LIB_NOTE, LIB_INSERT,
@@ -64,7 +65,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_DELETE, ACT_REFRESH, ACT_PARAGRAPH, ACT_CLEAR, ACT_LEFT, ACT_CENTER,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
-    ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB,
+    ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK,
     ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned; } ArticleRow;
@@ -106,6 +107,8 @@ typedef struct {
     bool rich_valid, rich_dirty, rich_dark;
     size_t preedit_block_start, preedit_block_end;
     PlatformExport *export_job;
+    struct BookExportJob *book_export;
+    BookPicker book;
     PlatformImport *import_job;
     PlatformLibrarySource *source_job;
     char *source_pending_config;
@@ -246,6 +249,14 @@ typedef struct {
     Button buttons[4];
 } App;
 
+static bool book_export_start(App *a,const char *title,char *const *names,size_t count);
+static void book_export_cancel(App *a);
+static void book_export_tick(App *a);
+static size_t book_export_done_count(const App *a);
+static void book_picker_export_done(App *a,bool success);
+static void book_picker_begin(App *a);
+static void book_picker_submit(App *a,const char *title);
+static void book_picker_layout(App *a);
 static void reveal_cursor(App *a);
 static void writing_zoom(App *a,Action which);
 static void scroll_editor_to(App *a,float position);
@@ -783,7 +794,8 @@ static void close_prompt(App *a) {
     EditBox_SetFocus(a->prompt, false);
     SDL_ClearComposition(a->window);
     a->prompt_mode = PROMPT_NONE;
-    EditBox_SetFocus(a->edit, a->active != NULL && !a->library_open && !a->manager_open && !a->search_open);
+    EditBox_SetFocus(a->edit, a->active != NULL && !a->library_open && !a->manager_open && !a->search_open && !a->book.open);
+    if(a->book.open) { layout(a); platform_web_input_request_focus(); }
 }
 static void mark_changed(App *a) { a->rich_dirty = true; a->edited_at = SDL_GetTicks(); update_title(a); }
 #include "app_images.inc"
@@ -819,6 +831,7 @@ static void commit_prompt_value(App *a) {
     if (a->prompt->composition_length || a->prompt->composition_snapshot) { message(a, "请先完成输入法选词"); return; }
     if(a->prompt_mode==PROMPT_PICKER) { picker_accept(a); return; }
     const char *value = a->prompt->text->text ? a->prompt->text->text : "";
+    if(a->prompt_mode==PROMPT_BOOK_TITLE) { book_picker_submit(a,value); return; }
     if(a->prompt_mode==PROMPT_SYNOPSIS) {
         if(!a->active || !manager_ready(a)) return;
         if(strcmp(value,ce_writing_article_synopsis(&a->writing_store,a->active))) {
@@ -986,6 +999,7 @@ static void action(App *a, Action which) {
     }
     if (which == ACT_NEW) { show_prompt(a, PROMPT_NEW); return; }
     if (which == ACT_PICKER) { picker_begin(a); return; }
+    if (which == ACT_EXPORT_BOOK) { book_picker_begin(a); return; }
     if (which == ACT_MANAGE) { manager_show(a,0); return; }
     if (which == ACT_SEARCH_ALL) { search_begin_all(a); return; }
     if (which == ACT_REFRESH) { if (refresh_files(a)) message(a, "笔记列表已刷新"); return; }
@@ -1952,6 +1966,7 @@ static PromptCopy prompt_copy(const App *a) {
         [PROMPT_SEARCH_ALL]={"搜索全部文章","输入正文中的文字","搜索"},
         [PROMPT_FOLDER]={"文章文件夹","留空可回到未分类","保存"},
         [PROMPT_TAGS]={"文章标签","用逗号分隔多个标签","保存"},
+        [PROMPT_BOOK_TITLE]={"合订本书名","","导出 EPUB"},
         [PROMPT_SYNOPSIS]={"文章提要","仅在文章库显示，最多 160 个字符。留空使用正文摘录。","保存"},
         [PROMPT_GOAL]={"写作目标","↑ 选择字符，↓ 选择词数。输入 0 关闭目标。","保存"},
         [PROMPT_NEW_FOLDER]={"新建文件夹","输入文件夹名称","创建"},
@@ -2132,7 +2147,7 @@ static void layout(App *a) {
         a->editor_area=(SDL_FRect){left+24+(available-column)/2,top+30,column,SDL_max(40,a->height-top-workspace_footer_height(a)-44)};
         preview_layout(a,left,top);
     }
-    if(preview_visible(a) && (a->preview.keyboard || a->preview.area.w>=a->width) && !a->outline_keyboard && !a->article_nav.keyboard && !a->tools &&
+    if(preview_visible(a) && (a->preview.keyboard || a->preview.area.w>=a->width) && !a->outline_keyboard && !a->article_nav.keyboard && !a->tools && !a->book.open &&
        !a->focus_options_open && !a->manager_open && !a->search_open && !a->library_open && a->prompt_mode==PROMPT_NONE) {
         if(a->edit->composition_snapshot) position_cancel_preedit(a);
         preview_take_keyboard(a);
@@ -2157,10 +2172,11 @@ static void layout(App *a) {
         }
         else reveal_cursor(a);
     }
+    if(a->book.open) book_picker_layout(a);
     if(a->prompt_mode==PROMPT_PICKER) picker_layout(a);
     else prompt_layout(a);
     int input_target = a->prompt_mode != PROMPT_NONE ? (a->prompt->has_focus ? 2 : 0) :
-        (a->tools || a->outline_keyboard || a->article_nav.keyboard || a->focus_options_open ||
+        (a->book.open || a->tools || a->outline_keyboard || a->article_nav.keyboard || a->focus_options_open ||
          (preview_visible(a) && a->preview.keyboard && !a->manager_open && !a->library_open && !a->search_open)) ?
         PLATFORM_WEB_INPUT_MENU : (a->edit->has_focus ? 1 : 0);
     SDL_FRect input_area=input_target==2?a->prompt_input_area:a->editor_area;
@@ -2277,7 +2293,7 @@ static void touch_cancel(App *a) {
     a->touch_ui_active=false; a->touch_menu_visible=false; a->touch_menu_pressed=-1;
     a->library_dragging=false; a->resizing_sidebar=false;
     a->picker_pressed=0;
-    a->tools_pointer=false;
+    a->tools_pointer=false; a->book.pressed=false;
     a->article_nav.outside=a->outline_outside=false; outline_cancel_pointer(a);
     a->preview.pointer=false; a->preview.pressed_control=0;
     if(a->edit) a->edit->highlighting=false;
@@ -2345,7 +2361,7 @@ static bool touch_route(App *a,SDL_Event *event) {
        finger.windowID!=SDL_GetWindowID(a->window)) return true;
     if(a->touch.contact_count && a->touch_revision!=a->citation_revision) touch_cancel(a);
     bool down=event->type==SDL_EVENT_FINGER_DOWN,up=event->type==SDL_EVENT_FINGER_UP;
-    bool eligible=a->active && !a->tools && !(a->article_nav.keyboard && (a->width<700 || a->focus)) && !(outline_is_visible(a) && outline_overlays(a)) &&
+    bool eligible=a->active && !a->tools && !a->book.open && !(a->article_nav.keyboard && (a->width<700 || a->focus)) && !(outline_is_visible(a) && outline_overlays(a)) &&
         !a->focus_options_open && !a->library_open && !a->manager_open && !a->search_open && a->prompt_mode==PROMPT_NONE &&
         contains(a->editor_area,finger.x,finger.y) &&
         !(preview_visible(a) && contains(a->preview.area,finger.x,finger.y)) &&
@@ -2366,10 +2382,13 @@ static bool touch_route(App *a,SDL_Event *event) {
         finger.touchID,finger.fingerID,finger.timestamp?finger.timestamp/1000000:SDL_GetTicks(),
         finger.x,finger.y,eligible};
     CeTouchResult result=ce_touch_event(&a->touch,&input); touch_apply(a,result);
-    if(result.handled) return true;
+    if(result.handled) {
+        if(a->book.open) a->book.pressed=false;
+        return true;
+    }
     if(down) {
         a->touch_ui_active=true; a->touch_ui_device=finger.touchID; a->touch_ui_finger=finger.fingerID;
-        a->touch_articles=menu<0 && !a->tools && article_list_visible(a) && !a->library_open && !a->manager_open &&
+        a->touch_articles=menu<0 && !a->tools && !a->book.open && article_list_visible(a) && !a->library_open && !a->manager_open &&
             !a->search_open && a->prompt_mode==PROMPT_NONE && contains(a->sidebar_area,finger.x,finger.y) &&
             finger.y>=a->sidebar_area.y+SIDEBAR_LIST_TOP;
         a->touch_articles_moved=false; a->touch_articles_scroll=a->sidebar_scroll;
@@ -2573,6 +2592,7 @@ static void prompt_button(App *a,SDL_FRect box,const char *name,SDL_Color bg,SDL
                                           box.w,box.h},fg);
     if(temporary) TTF_DestroyText(text);
 }
+#include "app_book_picker.inc"
 static void prompt_draw(App *a) {
     if(a->prompt_mode==PROMPT_NONE) return;
     SDL_FRect sheet=a->prompt_area;
@@ -2800,6 +2820,7 @@ static void draw(App *a) {
     focus_options_draw(a);
     if(a->tools) tools_draw(a);
     manager_draw(a); search_draw(a);
+    if(a->book.open) book_picker_draw(a);
     if(a->prompt_mode==PROMPT_PICKER) picker_draw(a);
     else prompt_draw(a);
     if(a->screenshot && a->frames==2) {
@@ -2951,6 +2972,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         return SDL_APP_CONTINUE;
     }
     if(event->type==SDL_EVENT_DROP_FILE) {
+        if(a->book.open) return SDL_APP_CONTINUE;
         if(!preview_allows_image_drop(a,event->drop.x,event->drop.y)) return SDL_APP_CONTINUE;
         if(a->article_nav.keyboard) return SDL_APP_CONTINUE;
         if(a->tools) tools_set_open(a,false);
@@ -3016,6 +3038,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         }
         return SDL_APP_CONTINUE;
     }
+    if(a->book.open) { book_picker_event(a,event); return SDL_APP_CONTINUE; }
     if(manager_event(a,event) || search_event(a,event)) return SDL_APP_CONTINUE;
     if(a->library_open) { library_event(a,event); return SDL_APP_CONTINUE; }
     if(a->tools && tools_event(a,event)) return SDL_APP_CONTINUE;
@@ -3223,6 +3246,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
     touch_tick(a);
     images_poll(a);
     recovery_poll(a);
+    book_export_tick(a);
     library_import_poll(a);
     library_source_poll(a);
     document_import_finish(a);
@@ -3239,8 +3263,11 @@ SDL_AppResult SDL_AppIterate(void *state) {
     }
     if (a->export_job) {
         const char *result = NULL;
-        if (platform_export_status(a->export_job, &result) != PLATFORM_EXPORT_PENDING) {
-            message(a, result); platform_export_free(a->export_job); a->export_job = NULL;
+        PlatformExportStatus status=platform_export_status(a->export_job,&result);
+        if(status!=PLATFORM_EXPORT_PENDING) {
+            message(a,result);
+            book_picker_save_result(a,status,result);
+            platform_export_free(a->export_job); a->export_job=NULL;
         }
     }
     if(a->active && !a->recovery.busy && !a->saving && (ce_document_is_modified(a->doc) || a->citation_normalized_pending) && !a->edit->composition_length && SDL_GetTicks()-a->edited_at>=1000) {
@@ -3264,6 +3291,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
 void SDL_AppQuit(void *state, SDL_AppResult result) {
     (void)result; App *a=state; if(!a) return;
     if(a->active && !ce_document_is_modified(a->doc)) position_checkpoint(a);
+    book_export_cancel(a); book_picker_clear(&a->book);
     ce_positions_close(&a->positions);
     platform_web_input_destroy();
     images_destroy(a); recovery_shutdown(a);

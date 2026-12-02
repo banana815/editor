@@ -156,6 +156,13 @@ The six writing workflows introduced in 0.4.0 remain available:
    and BMP illustrations are converted to PNG. Private article properties
    stay in your workspace. EPUB export reports an error if a local link has
    no destination in the book.
+   For a collection, choose **工具 → 发布 → 合订 EPUB**. Select articles from
+   the current folder, tag or status filter, or switch to the entire library.
+   Space toggles the highlighted article. Enter opens the chapter list, where
+   Alt+Up/Down reorders and Delete removes a chapter. Enter again to name the
+   book. Each chapter has its own table-of-contents entry and heading links.
+   All chapters share the packaged illustrations. The active article contributes
+   its current draft. Esc during preparation returns to the chapter list.
    The HTML copy is a body fragment; the HTML file includes a document wrapper
    and charset declaration. Headings, nested lists, text marks, links and
    alignment are supported. Markdown uses HTML where needed for styled spans,

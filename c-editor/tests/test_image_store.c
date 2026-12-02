@@ -15,6 +15,29 @@ static void codec(const void *data,size_t size,const char *ext) {
     assert(info.width==2 && info.height==1 && !strcmp(info.extension,ext)); free(pixels);
     assert(!ce_image_decode(data,8,&info,NULL,error,sizeof error));
 }
+static void shared_resources(CeImageStore *store,const CeDocument *first,const char *image) {
+    CeBundle shared={0},empty={0};
+    char *one=ce_image_publish_resources(first,CE_PUBLISH_XHTML,NULL,NULL,store,NULL,&shared,error,sizeof error);
+    assert(one && shared.count==1);
+    const unsigned char *original=shared.entries[0].data;
+    char *two=ce_image_publish_resources(first,CE_PUBLISH_XHTML,NULL,NULL,store,NULL,&shared,error,sizeof error);
+    assert(two && !strcmp(one,two) && shared.count==1 && shared.entries[0].data==original);
+    free(one); free(two);
+
+    char jpeg[83],missing[83]; strcpy(missing,image); missing[14]=missing[14]=='0'?'1':'0';
+    assert(ce_image_store_add(store,image_jpeg,sizeof image_jpeg,jpeg,NULL));
+    char *good=ce_image_node_json(jpeg,"","",0),*bad=ce_image_node_json(missing,"","",0);
+    assert(good && bad);
+    char json[2048]; snprintf(json,sizeof json,"{\"type\":\"doc\",\"content\":[%s,%s]}",good,bad);
+    free(good); free(bad);
+    CeDocument *partial=ce_document_new();
+    assert(partial && ce_document_import(partial,json,CE_FORMAT_JSON,error,sizeof error));
+    assert(!ce_image_publish_resources(partial,CE_PUBLISH_XHTML,NULL,NULL,store,NULL,&shared,error,sizeof error));
+    assert(shared.count==1 && shared.entries[0].data==original);
+    assert(!ce_image_publish_resources(partial,CE_PUBLISH_XHTML,NULL,NULL,store,NULL,&empty,error,sizeof error));
+    assert(!empty.count && !empty.entries);
+    ce_bundle_free(&shared); ce_document_free(partial);
+}
 int main(int argc,char **argv) {
     assert(argc==2); codec(image_png,sizeof image_png,"png"); codec(image_jpeg,sizeof image_jpeg,"jpg"); codec(image_bmp,sizeof image_bmp,"bmp");
     unsigned char bomb[sizeof image_png]; memcpy(bomb,image_png,sizeof bomb); memset(bomb+16,255,8);
@@ -31,6 +54,7 @@ int main(int argc,char **argv) {
     assert(note_store_create_asset(&store.files,"../outside.png","bad",3)==NOTE_INVALID_NAME);
     char *node=ce_image_node_json(uri,"<alt> & 中文","Caption <script>",320); assert(node);
     CeDocument *doc=ce_document_new(); assert(doc && ce_document_insert_node(doc,0,node)); free(node);
+    shared_resources(&store,doc,uri);
     char *before=ce_document_export_json(doc);
     assert(!ce_document_publish(doc,CE_PUBLISH_HTML,NULL,NULL,error,sizeof error));
     char *html=ce_document_publish_images(doc,CE_PUBLISH_HTML,NULL,NULL,ce_image_publish_url,&store,error,sizeof error);
