@@ -1,7 +1,8 @@
 typedef struct { Action action; const char *name; } ToolCommand;
 static const ToolCommand tool_text_commands[]={
     {ACT_BOLD,"粗体"},{ACT_ITALIC,"斜体"},{ACT_UNDERLINE,"下划线"},{ACT_HIGHLIGHT,"高亮"},
-    {ACT_RED,"红色文字"},{ACT_LINK,"链接"},{ACT_CLEAR,"清除格式"}
+    {ACT_RED,"红色文字"},{ACT_LINK,"链接"},{ACT_CLEAR,"清除格式"},
+    {ACT_ZOOM_IN,"放大正文"},{ACT_ZOOM_OUT,"缩小正文"},{ACT_ZOOM_RESET,"默认字号"}
 };
 static const ToolCommand tool_block_commands[]={
     {ACT_PARAGRAPH,"正文"},{ACT_HEADING,"二级标题"},{ACT_BULLETS,"无序列表"},{ACT_NUMBERS,"有序列表"},
@@ -125,6 +126,9 @@ static const char *tools_shortcut(Action action) {
         case ACT_ITALIC: return TOOLS_MOD "I";
         case ACT_UNDERLINE: return TOOLS_MOD "U";
         case ACT_LINK: return TOOLS_MOD "K";
+        case ACT_ZOOM_IN: return TOOLS_MOD "+";
+        case ACT_ZOOM_OUT: return TOOLS_MOD "-";
+        case ACT_ZOOM_RESET: return TOOLS_MOD "0";
         case ACT_PARAGRAPH: return TOOLS_MOD "Alt+0";
         case ACT_HEADING: return TOOLS_MOD "Alt+2";
         case ACT_NEW: return TOOLS_MOD "N";

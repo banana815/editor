@@ -42,7 +42,7 @@ static void picker_text(App *a,const char *value,bool composing) {
     layout(a);
 }
 static const char *picker_name(App *a) {
-    assert(a->picker_selected<picker_rows(a));
+    assert(a->picker_selected<a->picker_count);
     return a->files.names[a->picker_files[a->picker_selected]];
 }
 static void check_picker(App *a) {
@@ -127,6 +127,19 @@ static void check_picker(App *a) {
     x=a->picker_list.x+20; y=a->picker_list.y+20;
     finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_UP,x,y);
     assert(a->prompt_mode==PROMPT_NONE && !strcmp(a->active,"旅途.md") && a->edit->has_focus);
+}
+static void check_long_picker(App *a) {
+    for(int i=1;i<=21;i++) {
+        char name[64];
+        SDL_snprintf(name,sizeof name,"田野札记 %02d.md",i);
+        fixture(a,name,"draft");
+    }
+    assert(refresh_files(a));
+    key(a,SDLK_P,SDL_KMOD_CTRL); picker_text(a,"田野札记",false);
+    assert(a->picker_count==21 && a->picker_list.h<=PICKER_VISIBLE_ROWS*PICKER_ROW_HEIGHT);
+    for(int i=0;i<21;i++) key(a,SDLK_PAGEDOWN,0);
+    assert(a->picker_selected==20 && a->picker_scroll>0 && !strcmp(picker_name(a),"田野札记 21.md"));
+    key(a,SDLK_RETURN,0); assert(!strcmp(a->active,"田野札记 21.md"));
 }
 int main(int argc,char **argv) {
 #ifdef _MSC_VER
@@ -227,5 +240,6 @@ int main(int argc,char **argv) {
     char *raw=NULL; size_t size;
     assert(note_store_read(&a->positions.sidecar,"positions.json",&raw,&size)==NOTE_OK && !strcmp(raw,future));
     note_store_free(raw);
+    check_long_picker(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); return 0;
 }

@@ -2,6 +2,8 @@
 #define CE_ARTICLE_PICKER_H
 
 #include "note_store.h"
+#include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 
 /* Preserve names such as ".md" and "  .txt" which have no visible stem. */
@@ -18,23 +20,53 @@ static inline unsigned char article_picker_fold(unsigned char c) {
 /* NoteStore filenames are limited to 255 UTF-8 bytes. Compile the ASCII fold
  * and prefix table once so even repeated-prefix queries scan titles linearly. */
 typedef struct {
-    unsigned char bytes[255],prefix[255];
+    unsigned char bytes[255],prefix[255],word_prefix[255];
     size_t length;
+    struct { unsigned char start,length; } words[128]; /* At most 128 space-separated terms in 255 bytes. */
+    size_t word_count;
 } ArticlePickerQuery;
 
-static inline unsigned article_picker_rank(const char *name,const ArticlePickerQuery *query) {
-    size_t length=article_picker_title_length(name),matched=0;
-    if(query->length>length) return 3;
-    for(size_t i=0;i<length;i++) {
+static inline void article_picker_prefix(const unsigned char *bytes,size_t n,unsigned char *table) {
+    size_t matched=0;
+    table[0]=0;
+    for(size_t i=1;i<n;i++) {
+        while(matched && bytes[matched]!=bytes[i]) matched=table[matched-1];
+        if(bytes[matched]==bytes[i]) ++matched;
+        table[i]=(unsigned char)matched;
+    }
+}
+
+/* Return the byte after the first match, or SIZE_MAX. */
+static inline size_t article_picker_find(const char *name,size_t start,size_t end,
+    const unsigned char *bytes,const unsigned char *prefix,size_t n) {
+    size_t matched=0;
+    for(size_t i=start;i<end;i++) {
         unsigned char c=article_picker_fold((unsigned char)name[i]);
-        while(matched && query->bytes[matched]!=c) matched=query->prefix[matched-1];
-        if(query->bytes[matched]==c) ++matched;
-        if(matched==query->length) {
-            if(length==matched) return 0;
-            return i+1==matched?1:2;
+        while(matched && bytes[matched]!=c) matched=prefix[matched-1];
+        if(bytes[matched]==c && ++matched==n) return i+1;
+    }
+    return SIZE_MAX;
+}
+
+enum { PICKER_EXACT,PICKER_PREFIX,PICKER_SUBSTRING,PICKER_WORDS,PICKER_NO_MATCH };
+
+static inline unsigned article_picker_rank(const char *name,const ArticlePickerQuery *query) {
+    size_t length=article_picker_title_length(name);
+    if(query->length<=length) {
+        size_t end=article_picker_find(name,0,length,query->bytes,query->prefix,query->length);
+        if(end!=SIZE_MAX) {
+            if(length==query->length) return PICKER_EXACT;
+            return end==query->length?PICKER_PREFIX:PICKER_SUBSTRING;
         }
     }
-    return 3;
+    if(query->word_count<2) return PICKER_NO_MATCH;
+    size_t pos=0;
+    for(size_t i=0;i<query->word_count;i++) {
+        size_t start=query->words[i].start;
+        pos=article_picker_find(name,pos,length,query->bytes+start,query->word_prefix+start,query->words[i].length);
+        if(pos==SIZE_MAX) return PICKER_NO_MATCH;
+    }
+    return PICKER_WORDS;
 }
 
 /* Return the total independent of output capacity. All indices refer to
@@ -64,30 +96,40 @@ static inline size_t article_picker_match(const NoteList *files,const char *quer
     ArticlePickerQuery term;
     for(term.length=0;query[term.length];term.length++) {
         if(term.length==sizeof term.bytes) return 0;
-        unsigned char c=article_picker_fold((unsigned char)query[term.length]);
-        size_t prefix=term.length?term.prefix[term.length-1]:0;
-        while(prefix && term.bytes[prefix]!=c) prefix=term.prefix[prefix-1];
-        if(term.length && term.bytes[prefix]==c) ++prefix;
-        term.bytes[term.length]=c;
-        term.prefix[term.length]=(unsigned char)prefix;
+        term.bytes[term.length]=article_picker_fold((unsigned char)query[term.length]);
+    }
+    article_picker_prefix(term.bytes,term.length,term.prefix);
+    term.word_count=0;
+    for(size_t start=0;start<term.length;) {
+        if(term.bytes[start]==' ') { ++start;continue; }
+        size_t end=start+1;
+        while(end<term.length && term.bytes[end]!=' ') ++end;
+        if(start || end<term.length) article_picker_prefix(term.bytes+start,end-start,term.word_prefix+start);
+        term.words[term.word_count].start=(unsigned char)start;
+        term.words[term.word_count].length=(unsigned char)(end-start);
+        ++term.word_count;
+        start=end;
     }
 
-    size_t counts[3]={0},first=files->count;
+    size_t counts[PICKER_NO_MATCH]={0},first=files->count;
     for(size_t i=0;i<files->count;i++) {
         unsigned rank=article_picker_rank(files->names[i],&term);
-        if(rank<3) {
+        if(rank<PICKER_NO_MATCH) {
             ++counts[rank];
             if(first==files->count) first=i;
         }
     }
-    size_t total=counts[0]+counts[1]+counts[2];
+    size_t next[PICKER_NO_MATCH],total=0;
+    for(unsigned rank=0;rank<PICKER_NO_MATCH;rank++) {
+        next[rank]=total; total+=counts[rank];
+    }
     if(capacity>total) capacity=total;
     /* Place each result directly in its rank's range. The second scan stops
      * as soon as the caller's visible rows are filled. */
-    size_t next[3]={0,counts[0],counts[0]+counts[1]},filled=0;
+    size_t filled=0;
     for(size_t i=first;i<files->count && filled<capacity;i++) {
         unsigned rank=article_picker_rank(files->names[i],&term);
-        if(rank<3 && next[rank]<capacity) {
+        if(rank<PICKER_NO_MATCH && next[rank]<capacity) {
             indices[next[rank]++]=i;
             ++filled;
         }

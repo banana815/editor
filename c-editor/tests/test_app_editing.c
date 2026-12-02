@@ -317,6 +317,47 @@ static void test_typewriter(App *a) {
     action(a,ACT_TYPEWRITER); assert(a->scroll<=normal_bottom);
     key_editing(a,SDLK_HOME,SDL_KMOD_CTRL);
 }
+static void test_writing_zoom(App *a) {
+    char manuscript[10000]="";
+    for(int i=0;i<60;i++)
+        SDL_strlcat(manuscript,"河岸散步，树影摇晃。We walk along the river and the wind moves through the willow trees. 🌿\n",sizeof manuscript);
+    reset_editing(a,manuscript,CE_FORMAT_TEXT);
+    Uint64 revision=ce_document_revision(a->doc);
+    int end=(int)ce_document_length(a->doc);
+    tools_select(a,end,end-1);
+    reveal_cursor(a);
+    manual_editor_scroll(a,-a->editor_area.h*2.5f);
+    assert(a->scroll_manual);
+    float scroll=a->scroll;
+    CeWritingPosition reading={0};
+    assert(position_capture_anchor(a,&reading));
+    SDL_FRect before,after;
+    assert(EditBox_CaretRect(a->edit,reading.anchor,&before));
+    key_editing(a,SDLK_EQUALS,SDL_KMOD_CTRL|SDL_KMOD_SHIFT);
+    assert(TTF_GetFontSize(a->edit->font)==22 && TTF_GetFontSize(a->writing_emoji_font)==22);
+    assert(EditBox_CaretRect(a->edit,reading.anchor,&after) && after.h>before.h);
+    assert(a->scroll_manual && SDL_fabsf(after.y-a->scroll-(before.y-scroll))<.01f);
+    assert(TTF_GetFontSize(a->font)==20 && TTF_GetFontSize(a->prompt->font)==20 && TTF_GetFontSize(a->ui_font)==16);
+    for(int i=0;i<10;i++) key_editing(a,SDLK_KP_PLUS,SDL_KMOD_GUI);
+    assert(TTF_GetFontSize(a->writing_font)==36 && tool_state(a,ACT_ZOOM_IN)==TOOL_DISABLED);
+    for(int i=0;i<15;i++) key_editing(a,SDLK_MINUS,SDL_KMOD_CTRL);
+    assert(TTF_GetFontSize(a->writing_font)==14 && tool_state(a,ACT_ZOOM_OUT)==TOOL_DISABLED);
+    key_editing(a,SDLK_0,SDL_KMOD_CTRL);
+    assert(tool_state(a,ACT_ZOOM_RESET)==TOOL_ON && SDL_fabsf(a->scroll-scroll)<.01f);
+    assert(a->edit->cursor==end-1 && a->edit->highlight1==end && a->edit->highlight2==end-1);
+    assert(ce_document_revision(a->doc)==revision);
+
+    key_editing(a,SDLK_HOME,SDL_KMOD_CTRL);
+    action(a,ACT_LINE_UPPER); action(a,ACT_ZOOM_IN);
+    assert_line_position(a,0,1.0f/3);
+    SDL_Event ime={0}; ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text="选词";
+    assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && a->edit->composition_snapshot);
+    key_editing(a,SDLK_KP_MINUS,SDL_KMOD_GUI);
+    assert(TTF_GetFontSize(a->edit->font)==22 && a->edit->composition_snapshot);
+    key_editing(a,SDLK_ESCAPE,0); action(a,ACT_TYPEWRITER);
+    key_editing(a,SDLK_KP_0,SDL_KMOD_GUI);
+    assert(TTF_GetFontSize(a->edit->font)==20 && ce_document_revision(a->doc)==revision);
+}
 static void test_links(App *a) {
     reset_editing(a,"<p>Start <a href=\"https://example.test/old\">one<strong>中文</strong>three</a> tail</p>",CE_FORMAT_HTML);
     char *before=ce_document_export_json(a->doc); assert(before);
@@ -420,7 +461,8 @@ int main(int argc,char **argv) {
     free(a->active); a->active=copy_string("editing.json"); assert(a->active);
     NoteResult created=note_store_create(&a->store,a->active,"",0);
     assert(created==NOTE_OK || created==NOTE_EXISTS);
-    test_groups(a); test_preedit_geometry(a); test_vertical_navigation(a); test_typewriter(a); test_links(a); test_mouse(a); test_clicked_link(a); test_failed_group(a);
+    test_groups(a); test_preedit_geometry(a); test_vertical_navigation(a); test_typewriter(a); test_writing_zoom(a);
+    test_links(a); test_mouse(a); test_clicked_link(a); test_failed_group(a);
     test_tool_selection_state(a); test_outline_context(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); puts("editing history, links and mouse selections passed"); return 0;
 }

@@ -1,4 +1,5 @@
 #include "document_outline.h"
+#include "writing_stats.h"
 #include "cJSON.h"
 #include "csl_json.h"
 #include <stdio.h>
@@ -31,11 +32,21 @@ bool ce_outline_build(const CeDocument *doc,CeOutline *out) {
             next.entries[stack[--depth]].section_end=info.start;
         }
         CeOutlineEntry *entry=&next.entries[next.count];
-        *entry=(CeOutlineEntry){i,info.start,info.end,ce_document_length(doc),
-            depth?stack[depth-1]:SIZE_MAX,level,0,false};
+        *entry=(CeOutlineEntry){.block_index=i,.start=info.start,.end=info.end,
+            .section_end=ce_document_length(doc),.parent=depth?stack[depth-1]:SIZE_MAX,.level=level};
         if(!ce_document_block_json_hash(doc,i,&entry->key)) { ce_outline_free(&next); return false; }
         if(depth) next.entries[stack[depth-1]].children=true;
         stack[depth++]=next.count++;
+    }
+    /* Count disjoint passages once. Descendants have already contributed by
+     * the time we visit their parent, including in a collapsed section. */
+    const char *text=ce_document_text(doc);
+    size_t end=ce_document_length(doc);
+    for(size_t i=next.count;i>0;i--) {
+        CeOutlineEntry *entry=&next.entries[i-1];
+        entry->characters+=ce_writing_stats(text+entry->start,end-entry->start).characters;
+        if(entry->parent!=SIZE_MAX) next.entries[entry->parent].characters+=entry->characters;
+        end=entry->start;
     }
     ce_outline_free(out); *out=next; return true;
 }

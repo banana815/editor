@@ -1,7 +1,7 @@
 /* Result indices address the full file list, including notes outside the
  * sidebar's current filter. All geometry is local to the safe-area viewport. */
 #include "app_picker_viewport.inc"
-enum { PICKER_ROW_HEIGHT=44 };
+enum { PICKER_ROW_HEIGHT=44, PICKER_VISIBLE_ROWS=8 };
 
 /* Clipboard and native/DOM text commits converge here. A preedit belongs
  * to the IME until it commits; rewriting it would discard its snapshot. */
@@ -31,12 +31,8 @@ static void picker_normalize_query(EditBox *edit) {
     free(clean);
 }
 
-static size_t picker_rows(const App *a) {
-    return SDL_min(a->picker_count,SDL_arraysize(a->picker_files));
-}
-
 static void picker_scroll_to(App *a,float position) {
-    float last=SDL_max(0,(float)picker_rows(a)*PICKER_ROW_HEIGHT-a->picker_list.h);
+    float last=SDL_max(0,(float)a->picker_count*PICKER_ROW_HEIGHT-a->picker_list.h);
     a->picker_scroll=SDL_clamp(position,0,last);
 }
 
@@ -68,9 +64,9 @@ static void picker_layout(App *a) {
     }
     float frame=2*edge+header+gap+field+summary;
     float list_max=SDL_max(1,available-frame);
-    size_t possible=SDL_max((size_t)1,SDL_min(a->files.count,SDL_arraysize(a->picker_files)));
+    size_t possible=SDL_max((size_t)1,SDL_min(a->files.count,(size_t)PICKER_VISIBLE_ROWS));
     float max_sheet=frame+SDL_min(list_max,(float)possible*PICKER_ROW_HEIGHT);
-    float height=SDL_min(list_max,(float)SDL_max((size_t)1,picker_rows(a))*PICKER_ROW_HEIGHT);
+    float height=SDL_min(max_sheet-frame,(float)SDL_max((size_t)1,a->picker_count)*PICKER_ROW_HEIGHT);
     /* Keep the field and the first row anchored as the result count changes. */
     a->prompt_area=(SDL_FRect){SDL_floorf(visible.x+(visible.w-width)/2),SDL_floorf(visible.y+(visible.h-max_sheet)/2),width,frame+height};
     float x=a->prompt_area.x+pad,y=a->prompt_area.y+edge;
@@ -101,11 +97,11 @@ static void picker_layout(App *a) {
 static size_t picker_row_at(const App *a,float x,float y) {
     if(!contains(a->picker_list,x,y)) return SIZE_MAX;
     size_t row=(size_t)((y-a->picker_list.y+a->picker_scroll)/PICKER_ROW_HEIGHT);
-    return row<picker_rows(a)?row:SIZE_MAX;
+    return row<a->picker_count?row:SIZE_MAX;
 }
 
 static bool picker_event(App *a,SDL_Event *event) {
-    size_t n=picker_rows(a);
+    size_t n=a->picker_count;
     bool composing=a->prompt->composition_snapshot || a->prompt->composition_length;
     if(event->type==SDL_EVENT_KEY_DOWN) {
         SDL_Keycode key=event->key.key;
@@ -205,7 +201,7 @@ static void picker_draw(App *a) {
     clipped_font_label(a,a->font,"快速打开",(SDL_FRect){list.x,close.y+SDL_max(0,(close.h-31)/2),close.x-list.x-4,close.h},fg);
     clipped_label(a,"关闭",(SDL_FRect){close.x+SDL_max(0,(close.w-32)/2),close.y+SDL_max(0,(close.h-23)/2),close.w,close.h},muted);
 
-    size_t n=picker_rows(a);
+    size_t n=a->picker_count;
     if(*a->prompt_error && a->prompt_detail) {
         SDL_Color status=a->picker_pending?muted:
             a->dark?(SDL_Color){238,170,156,255}:(SDL_Color){150,57,46,255};
@@ -219,24 +215,24 @@ static void picker_draw(App *a) {
         SDL_SetRenderClipRect(a->renderer,outer);
     } else if(n) {
         char count[96];
-        if(a->picker_count>n) SDL_snprintf(count,sizeof count,"前 %zu 篇 · 共 %zu 篇",n,a->picker_count);
-        else SDL_snprintf(count,sizeof count,"%zu 篇文章",n);
+        SDL_snprintf(count,sizeof count,"%zu 篇文章",n);
         float y=summary.y+SDL_max(0,(summary.h-20)/2);
         small_label(a,count,(SDL_FRect){summary.x+2,y,summary.w-4,summary.h},muted);
         if(summary.w>=410)
             small_label(a,"↑ ↓ 选择 · Enter 打开",(SDL_FRect){summary.x+summary.w-144,y,144,summary.h},muted);
     }
     picker_clip(a,list,outer);
-    if(!n) clipped_label(a,a->files.count?"没有匹配的文章":"暂无文章",
+    if(!n && !*a->prompt_error) clipped_label(a,a->files.count?"没有匹配的文章":"暂无文章",
         (SDL_FRect){list.x+10,list.y+8,list.w-20,list.h},muted);
     size_t hover=SIZE_MAX;
     if(!a->picker_pressed && SDL_GetMouseFocus()==a->window) {
         float wx,wy,x,y; SDL_GetMouseState(&wx,&wy);
         if(SDL_RenderCoordinatesFromWindow(a->renderer,wx,wy,&x,&y)) hover=picker_row_at(a,x,y);
     }
-    for(size_t i=0;i<n;i++) {
+    size_t first=(size_t)(a->picker_scroll/PICKER_ROW_HEIGHT);
+    for(size_t i=first;i<n;i++) {
         float y=list.y+(float)i*PICKER_ROW_HEIGHT-a->picker_scroll;
-        if(y+PICKER_ROW_HEIGHT<=list.y || y>=list.y+list.h) continue;
+        if(y>=list.y+list.h) break;
         size_t index=a->picker_files[i];
         if(index>=a->files.count) continue;
         const char *name=a->files.names[index],*dot=strrchr(name,'.');
@@ -257,9 +253,11 @@ static void picker_draw(App *a) {
         small_label(a,detail,(SDL_FRect){list.x+list.w-trail-12,y+13,trail,21},muted);
         if(temporary) TTF_DestroyText(meta);
     }
-    if(n*PICKER_ROW_HEIGHT>list.h) {
-        float ratio=list.h/(n*PICKER_ROW_HEIGHT);
-        fill(a,(SDL_FRect){list.x+list.w-2,list.y+a->picker_scroll*ratio,2,list.h*ratio},muted);
+    float content=(float)n*PICKER_ROW_HEIGHT;
+    if(content>list.h) {
+        float thumb=SDL_clamp(list.h*list.h/content,SDL_min(12.0f,list.h),list.h);
+        float offset=a->picker_scroll/(content-list.h)*(list.h-thumb);
+        fill(a,(SDL_FRect){list.x+list.w-2,list.y+offset,2,thumb},muted);
     }
     SDL_SetRenderClipRect(a->renderer,outer);
     /* Draw the query last so IME candidates can overlap the result list. */

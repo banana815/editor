@@ -109,6 +109,17 @@ int main(void) {
     assert(outline.entries[0].children && outline.entries[1].children && !outline.entries[2].children);
     assert(outline.entries[1].section_end==outline.entries[3].start);
     assert(outline.entries[0].section_end==outline.entries[4].start);
+    /* Parent totals include nested headings. Spaces and the futureWidget's
+     * object scalar are excluded, and each Han character counts once. */
+    assert(outline.entries[0].characters==28 && outline.entries[1].characters==15);
+    assert(outline.entries[2].characters==3 && outline.entries[3].characters==7);
+    assert(outline.entries[4].characters==5);
+    assert(ce_document_insert(doc,outline.entries[2].end," 新🙂"));
+    assert(ce_outline_build(doc,&outline));
+    assert(outline.entries[0].characters==30 && outline.entries[1].characters==17 &&
+           outline.entries[2].characters==5 && outline.entries[3].characters==7);
+    assert(ce_document_undo(doc) && ce_outline_build(doc,&outline));
+    assert(outline.entries[0].characters==28 && outline.entries[2].characters==3);
     char *before=ce_document_export_json(doc),error[256]; size_t offset=SIZE_MAX;
     assert(before && ce_outline_move(doc,2,6,true,&offset,error,sizeof error));
     assert(!strcmp(ce_document_text(doc),"A\nintro\nA2\nbody2\nA1 中文\nlist body\nA1a\n\xef\xbf\xbc\nB\nlast"));

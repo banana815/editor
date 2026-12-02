@@ -7,6 +7,7 @@ typedef struct {
     unsigned level;
     uint64_t key;
     bool children;
+    size_t characters; /* Heading and subtree, using the writing statistics counter. */
 } CeOutlineEntry;
 typedef struct { CeOutlineEntry *entries; size_t count; } CeOutline;
 

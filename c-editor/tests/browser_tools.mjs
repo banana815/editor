@@ -2,7 +2,7 @@
 // use real clicks so file choosers and clipboard commands retain user activation.
 const tabs=['text','paragraph','edit','article','publish'];
 const buttons={
-    bold:['text',0],
+    bold:['text',0],zoomIn:['text',7],
     save:['article',2],delete:['article',7],lineUpper:['article',9],
     preview:['publish',0],json:['publish',1],html:['publish',5],image:['publish',6],
     imageAlt:['publish',7],imageCaption:['publish',8],imageWidth:['publish',9]

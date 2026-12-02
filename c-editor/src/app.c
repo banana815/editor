@@ -60,7 +60,7 @@ typedef enum { LIB_CLOSE, LIB_IMPORT, LIB_ITEMS, LIB_CURRENT, LIB_SEARCH,
 typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_ITALIC, ACT_UNDERLINE, ACT_HIGHLIGHT, ACT_RED, ACT_LINK, ACT_BULLETS,
     ACT_NUMBERS, ACT_HEADING, ACT_FIND, ACT_THEME, ACT_TYPEWRITER,
-    ACT_LINE_UPPER, ACT_LINE_MIDDLE, ACT_LINE_LOWER, ACT_JSON,
+    ACT_LINE_UPPER, ACT_LINE_MIDDLE, ACT_LINE_LOWER, ACT_ZOOM_IN, ACT_ZOOM_OUT, ACT_ZOOM_RESET, ACT_JSON,
     ACT_DELETE, ACT_REFRESH, ACT_PARAGRAPH, ACT_CLEAR, ACT_LEFT, ACT_CENTER,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
@@ -81,12 +81,14 @@ typedef struct {
     bool manual,trailing;
 } PositionObservation;
 enum { ARTICLE_ROW_HEIGHT = 72, SIDEBAR_LIST_TOP = 44 };
+enum { WRITING_FONT_MIN=14, WRITING_FONT_DEFAULT=20, WRITING_FONT_MAX=36, WRITING_FONT_STEP=2 };
 
 typedef struct EditorClipboardRequest EditorClipboardRequest;
 typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
     TTF_Font *font, *ui_font, *emoji_font, *emoji_ui_font;
+    TTF_Font *writing_font, *writing_emoji_font;
     TTF_Font *caption_font, *emoji_caption_font;
     TTF_TextEngine *engine;
     /* Bounded cache for short interface strings, shared across panels. */
@@ -150,7 +152,7 @@ typedef struct {
     float prompt_detail_scroll, prompt_drag_y;
     bool prompt_submitting, prompt_detail_drag;
     uint64_t prompt_generation;
-    size_t picker_files[8],picker_count,picker_selected,picker_pressed;
+    size_t *picker_files,picker_capacity,picker_count,picker_selected,picker_pressed;
     Uint64 picker_revision;
     SDL_FRect picker_list,picker_title_button;
     float picker_scroll,picker_press_x,picker_press_y,picker_press_scroll;
@@ -242,6 +244,7 @@ typedef struct {
 } App;
 
 static void reveal_cursor(App *a);
+static void writing_zoom(App *a,Action which);
 static void scroll_editor_to(App *a,float position);
 static void editing_break(App *a);
 static void layout(App *a);
@@ -527,6 +530,15 @@ static TTF_Text *ui_text(App *a, TTF_Font *font, const char *str, bool *temporar
     }
     return text;
 }
+static int ui_label_width(App *a,TTF_Font *font,const char *label_text) {
+    bool temporary;
+    TTF_Text *text=ui_text(a,font,label_text,&temporary);
+    int width=0;
+    if(text) TTF_GetTextSize(text,&width,NULL);
+    if(temporary) TTF_DestroyText(text);
+    return width;
+}
+
 static void draw_label(App *a,TTF_Font *font,const char *str,float x,float y,SDL_Color color) {
     if(!str || !*str) return;
     bool temporary;
@@ -716,11 +728,22 @@ static void picker_update(App *a) {
     if(a->picker_revision==a->prompt->text_revision) return;
     picker_normalize_query(a->prompt);
     picker_cancel_pending(a);
-    a->picker_count=article_picker_match(&a->files,a->prompt->text->text,a->active,a->previous_article,
-        a->picker_files,SDL_arraysize(a->picker_files));
     a->picker_revision=a->prompt->text_revision;
     a->picker_scroll=0;
     a->picker_selected=a->picker_pressed=0;
+    if(a->files.count>a->picker_capacity) {
+        size_t *indices=a->files.count<=SIZE_MAX/sizeof *indices?
+            realloc(a->picker_files,a->files.count*sizeof *indices):NULL;
+        if(!indices) {
+            a->picker_count=0;
+            SDL_strlcpy(a->prompt_error,"内存不足，无法列出文章",sizeof a->prompt_error);
+            return;
+        }
+        a->picker_files=indices;
+        a->picker_capacity=a->files.count;
+    }
+    a->picker_count=article_picker_match(&a->files,a->prompt->text->text,a->active,a->previous_article,
+        a->picker_files,a->picker_capacity);
 }
 static void prompt_check_edit(App *a) {
     if(!a->prompt_invalid_value) return;
@@ -772,7 +795,7 @@ static void picker_begin(App *a) {
 }
 static void picker_accept(App *a) {
     picker_update(a);
-    if(a->picker_selected>=SDL_min(a->picker_count,SDL_arraysize(a->picker_files))) return;
+    if(a->picker_selected>=a->picker_count) return;
     const char *name=a->files.names[a->picker_files[a->picker_selected]];
     if(!a->active || strcmp(name,a->active)) {
         if(a->saving || platform_persist_pending() || !save_document(a)) {
@@ -969,6 +992,7 @@ static void action(App *a, Action which) {
         }
     }
     switch (which) {
+        case ACT_ZOOM_IN: case ACT_ZOOM_OUT: case ACT_ZOOM_RESET: writing_zoom(a,which); break;
         case ACT_PREVIEW: preview_toggle(a); break;
         case ACT_IMAGE: images_insert_picker(a); break;
         case ACT_IMAGE_ALT: images_property_prompt(a,0); break;
@@ -1993,6 +2017,16 @@ static SDL_Rect writing_viewport(int window_w,int window_h,int pixel_w,int pixel
     return (SDL_Rect){SDL_min(left,logical->w-1),SDL_min(top,logical->h-1),
                       SDL_max(1,right-left),SDL_max(1,bottom-top)};
 }
+static bool remember_reflow_anchor(App *a) {
+    if(!a->reflow_valid || a->reflow_revision!=ce_document_revision(a->doc) ||
+       a->reflow_session!=a->citation_revision) {
+        a->reflow_valid=position_capture_anchor(a,&a->reflow_anchor);
+        a->reflow_revision=ce_document_revision(a->doc);
+        a->reflow_session=a->citation_revision;
+    }
+    return a->reflow_valid;
+}
+
 static void layout(App *a) {
     SDL_FRect previous=a->editor_area;
     /* Layout uses window points. The renderer scales these coordinates to the
@@ -2069,12 +2103,7 @@ static void layout(App *a) {
         a->touch_menu_buttons[i]=(SDL_FRect){(a->width-touch_button*4)/2+(float)i*touch_button,
             SDL_max(top,a->height-78.0f),touch_button-3,40};
     bool reflow=a->active && a->scroll_manual && previous.w!=a->editor_area.w;
-    if(reflow && (!a->reflow_valid || a->reflow_revision!=ce_document_revision(a->doc) ||
-                  a->reflow_session!=a->citation_revision)) {
-        a->reflow_valid=position_capture_anchor(a,&a->reflow_anchor);
-        a->reflow_revision=ce_document_revision(a->doc);
-        a->reflow_session=a->citation_revision;
-    }
+    if(reflow) remember_reflow_anchor(a);
     a->edit->rect = a->editor_area;
     a->edit->rect.y -= a->scroll;
     a->edit->rect.h += a->scroll;
@@ -2163,6 +2192,36 @@ static void manual_editor_scroll(App *a,float delta) {
     if(a->scroll!=previous) a->scroll_manual=true;
 }
 #include "app_position_view.inc"
+static void writing_zoom(App *a,Action which) {
+    if(a->edit->composition_snapshot || a->edit->composition_length) return;
+    float current=TTF_GetFontSize(a->writing_font),size=WRITING_FONT_DEFAULT;
+    if(which==ACT_ZOOM_IN) size=SDL_min(current+WRITING_FONT_STEP,WRITING_FONT_MAX);
+    if(which==ACT_ZOOM_OUT) size=SDL_max(current-WRITING_FONT_STEP,WRITING_FONT_MIN);
+    if(size==current) return;
+
+    SDL_FRect caret;
+    rich_prepare(a,a->edit);
+    bool reading=a->scroll_manual && remember_reflow_anchor(a);
+    bool writing=!a->scroll_manual && EditBox_CaretRect(a->edit,a->edit->cursor,&caret);
+    float caret_y=writing?caret.y-a->scroll:0;
+    if(!TTF_SetFontSize(a->writing_emoji_font,size) || !TTF_SetFontSize(a->writing_font,size)) {
+        TTF_SetFontSize(a->writing_emoji_font,current);
+        message(a,"未能调整正文字号");
+        return;
+    }
+    a->rich_dirty=true;
+    if(a->scroll_manual) {
+        if(reading && position_restore_anchor(a,&a->reflow_anchor)) a->reflow_valid=true;
+        else scroll_editor_to(a,a->scroll);
+    } else {
+        if(writing && !a->typewriter && EditBox_CaretRect(a->edit,a->edit->cursor,&caret))
+            scroll_editor_to(a,caret.y-caret_y);
+        reveal_cursor(a);
+    }
+    char status[64];
+    SDL_snprintf(status,sizeof status,"正文字号 %d pt",(int)size);
+    message(a,status);
+}
 #include "app_positions.inc"
 static void editor_handle_event(App *a,SDL_Event *event) {
     /* Typewriter headroom is part of the editor. A click above the first line
@@ -2757,7 +2816,7 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
         font=font_path?font_path:EDITOR_FONT_PATH;
 #endif
     }
-    a->font=TTF_OpenFont(font,20); a->ui_font=TTF_OpenFont(font,16);
+    a->font=TTF_OpenFont(font,WRITING_FONT_DEFAULT); a->ui_font=TTF_OpenFont(font,16);
     SDL_free(font_path);
     char *emoji_path=NULL;
 #ifdef __EMSCRIPTEN__
@@ -2769,11 +2828,14 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
     if(base) SDL_asprintf(&emoji_path,"%sassets/emoji.ttf",base);
     const char *emoji=emoji_path?emoji_path:"assets/emoji.ttf";
 #endif
-    a->emoji_font=TTF_OpenFont(emoji,20); a->emoji_ui_font=TTF_OpenFont(emoji,16);
+    a->emoji_font=TTF_OpenFont(emoji,WRITING_FONT_DEFAULT); a->emoji_ui_font=TTF_OpenFont(emoji,16);
     SDL_free(emoji_path);
     if(a->ui_font) a->caption_font=TTF_CopyFont(a->ui_font);
+    if(a->font) a->writing_font=TTF_CopyFont(a->font);
+    if(a->emoji_font) a->writing_emoji_font=TTF_CopyFont(a->emoji_font);
     if(a->emoji_ui_font) a->emoji_caption_font=TTF_CopyFont(a->emoji_ui_font);
-    if(!a->caption_font || !a->emoji_caption_font ||
+    if(!a->writing_font || !a->writing_emoji_font || !TTF_AddFallbackFont(a->writing_font,a->writing_emoji_font) ||
+       !a->caption_font || !a->emoji_caption_font ||
        !TTF_SetFontSize(a->caption_font,13) || !TTF_SetFontSize(a->emoji_caption_font,13) ||
        !TTF_AddFallbackFont(a->caption_font,a->emoji_caption_font) ||
        !a->font || !a->ui_font || !a->emoji_font || !a->emoji_ui_font ||
@@ -2784,12 +2846,12 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
     a->doc=ce_document_new();
     if(!a->font || !a->ui_font || !a->engine || !a->doc) { SDL_Log("Font/model: %s",SDL_GetError()); return SDL_APP_FAILURE; }
     SDL_FRect box={260,160,800,540};
-    a->edit=EditBox_Create(a->window,a->renderer,a->engine,a->font,&box);
+    a->edit=EditBox_Create(a->window,a->renderer,a->engine,a->writing_font,&box);
     a->prompt=EditBox_Create(a->window,a->renderer,a->engine,a->font,&box);
     if(!a->edit || !a->prompt) return SDL_APP_FAILURE;
-    a->rich=ce_rich_layout_create(a->renderer,a->font);
+    a->rich=ce_rich_layout_create(a->renderer,a->writing_font);
     if(!a->rich) return SDL_APP_FAILURE;
-    ce_rich_layout_set_fallback(a->rich,a->emoji_font);
+    ce_rich_layout_set_fallback(a->rich,a->writing_emoji_font);
     a->rich_dirty=true;
     EditBox_SetLayout(a->edit,&rich_hooks,a);
     char *default_path=notes?NULL:SDL_GetPrefPath("NoteLab","notes");
@@ -3152,7 +3214,7 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
     search_results_clear(a); free(a->replace_query); free(a->replace_text); free(a->all_search_query);
     ce_document_free(a->doc); note_store_list_free(&a->files); note_store_destroy(&a->store);
     note_store_destroy(&a->library_store); free(a->notes_root); free(a->base_notes_root);
-    free(a->active); free(a->previous_article); free(a->search_keyword);
+    free(a->active); free(a->previous_article); free(a->search_keyword); free(a->picker_files);
     free(a->typing_color); free(a->typing_highlight); free(a->typing_link);
     free(a->saving_name); free(a->saving_snapshot);
     platform_export_free(a->export_job);
@@ -3167,6 +3229,8 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
     if(a->emoji_caption_font) TTF_CloseFont(a->emoji_caption_font);
     if(a->engine) TTF_DestroyRendererTextEngine(a->engine);
     if(a->ui_font) TTF_CloseFont(a->ui_font);
+    if(a->writing_font) TTF_CloseFont(a->writing_font);
+    if(a->writing_emoji_font) TTF_CloseFont(a->writing_emoji_font);
     if(a->font) TTF_CloseFont(a->font);
     if(a->emoji_ui_font) TTF_CloseFont(a->emoji_ui_font);
     if(a->emoji_font) TTF_CloseFont(a->emoji_font);

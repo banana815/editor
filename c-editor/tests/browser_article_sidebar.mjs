@@ -165,6 +165,18 @@ export async function checkArticleSidebar({cdp,evaluate,rendered,reload,activeAr
     await tap(90,lastRow);await activeArticle(ordered.at(-1));
     assert.equal(await durable(siblingPath),siblingBytes);
     pass('Touch scrolling advances by four article rows without opening one, tapping opens the intended draft, and dismissing the drawer preserves the selected manuscript text');
+    await key('p','KeyP',80,2);
+    await cdp('Input.insertText',{text:'观察'});await rendered();
+    const matches=ordered.filter(name=>name.includes('观察'));
+    assert.equal(matches.length,40);
+    for(let i=0;i<8;i++)await key('PageDown','PageDown',34);
+    await key('ArrowUp','ArrowUp',38);await key('Enter','Enter',13);
+    await activeArticle(matches.at(-2));
+    pass('Quick Open pages through all 40 matching titles and opens a draft beyond the first eight rows');
+    await key('p','KeyP',80,2);
+    await cdp('Input.insertText',{text:'北岸 灯塔'});await rendered();
+    await key('Enter','Enter',13);await activeArticle('北岸观察 · 灯塔');
+    pass('Separated Chinese title fragments open the matching field note without its intervening words');
     proof.articleSidebar={articles:ordered.length,desktopTitle:twinInk.title,phoneTitle:phone.title,desktopExcerpt:twinInk.excerpt,phoneExcerpt:phone.excerpt,
         manuscriptBefore:beforeLandmark,manuscriptAfter:restoredLandmark,deepCurrent:deep.current,deepCandidate:deep.candidate};
 }

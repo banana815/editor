@@ -1,18 +1,9 @@
-static int article_label_width(App *a,TTF_Font *font,const char *label_text) {
-    bool temporary;
-    TTF_Text *text=ui_text(a,font,label_text,&temporary);
-    int width=0;
-    if(text) TTF_GetTextSize(text,&width,NULL);
-    if(temporary) TTF_DestroyText(text);
-    return width;
-}
-
 /* Clip each side of the original shaped run at a cluster boundary. Keeping
  * filename endings distinguishes drafts whose long titles share a prefix. */
 static void article_list_label(App *a,TTF_Font *font,const char *name,SDL_FRect box,
                                SDL_Color color,bool keep_ending) {
     if(!*name || box.w<=0 || box.h<=0) return;
-    int dots=article_label_width(a,font,"…");
+    int dots=ui_label_width(a,font,"…");
     bool temporary;
     TTF_Text *text=ui_text(a,font,name,&temporary);
     int width=0,height=0;
@@ -83,7 +74,7 @@ static void article_list_draw(App *a,SDL_Rect clip,SDL_Color text,SDL_Color mute
         const char *format=extension && !SDL_strcasecmp(extension,".md")?"MD":
                            extension && !SDL_strcasecmp(extension,".txt")?"TXT":NULL;
         if(format) {
-            int format_width=article_label_width(a,a->caption_font,format);
+            int format_width=ui_label_width(a,a->caption_font,format);
             small_label(a,format,(SDL_FRect){width-16-format_width,title_y+3,(float)format_width,22},muted);
             title_box.w-=format_width+8;
         }

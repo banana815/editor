@@ -202,7 +202,13 @@ static void outline_draw(App *a,SDL_Rect side,SDL_Color text) {
             SDL_RenderLines(a->renderer,chev,3);
         }
         float x=indent+22;
-        outline_title(a,e,(SDL_FRect){x,y+(OUTLINE_ROW_HEIGHT-24)/2,right-33-x,24},text);
+        float text_width=right-33-x;
+        outline_title(a,e,(SDL_FRect){x,y+1,text_width,24},text);
+        char length[48];
+        SDL_snprintf(length,sizeof length,"%zu 字符",e->characters);
+        float caption_right=right-27;
+        float caption_x=SDL_max(left+12,SDL_min(x,caption_right-ui_label_width(a,a->caption_font,length)));
+        small_label(a,length,(SDL_FRect){caption_x,y+23,caption_right-caption_x,20},muted);
         for(int r=0;r<3;r++) for(int c=0;c<2;c++)
             fill(a,(SDL_FRect){right-22+4*c,y+17+4*r,2,2},glyphs);
         if(v->pointer && v->handle && v->moved && index==v->target)

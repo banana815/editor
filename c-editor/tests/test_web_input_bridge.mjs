@@ -44,6 +44,10 @@ for(const focused of [canvas,input]) {
     for(const modifier of ['ctrlKey','metaKey']) {
         const link=commandEvent('k',{[modifier]:true});window.dispatch('keydown',link);
         assert.ok(link.prevented&&!link.stopped,'edit link shortcut reaches SDL without opening browser search');
+        for(const key of ['+','=','-','0']) {
+            const e=commandEvent(key,{[modifier]:true,shiftKey:key==='+'});window.dispatch('keydown',e);
+            assert.ok(e.prevented&&!e.stopped,'manuscript zoom reaches SDL without scaling the whole page');
+        }
         for(const shiftKey of [false,true]) {
             const e=commandEvent(shiftKey?'H':'h',{[modifier]:true,shiftKey}); window.dispatch('keydown',e);
             assert.ok(e.prevented&&!e.stopped,'replace and replace-all cancel browser history while reaching SDL');
@@ -77,6 +81,10 @@ for(const modifier of ['ctrlKey','metaKey']) {
     const minimize=commandEvent('m',{[modifier]:true});window.dispatch('keydown',minimize);
     assert.ok(!minimize.prevented&&!minimize.stopped,'unshifted minimize remains browser-owned');
 }
+Module.editorInputUpdate(2,20,20,500,40);input.focus();
+const promptZoom=commandEvent('-',{ctrlKey:true});
+window.dispatch('keydown',promptZoom);
+assert.ok(!promptZoom.prevented&&!promptZoom.stopped,'prompt keeps browser zoom');
 document.activeElement=null;
 const outside=commandEvent('F',{ctrlKey:true,shiftKey:true});window.dispatch('keydown',outside);
 assert.ok(!outside.prevented,'shortcuts outside editor remain browser-owned');

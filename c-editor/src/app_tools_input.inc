@@ -47,6 +47,15 @@ static void tools_run_action(App *a,Action selected) {
 /* The manuscript and its menu use the same editing accelerators. */
 static bool writing_shortcut_action(const SDL_KeyboardEvent *key,Action *cmd) {
     switch(key->key) {
+        case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS:
+            if(key->mod&SDL_KMOD_ALT) return false;
+            *cmd=ACT_ZOOM_IN; break;
+        case SDLK_MINUS: case SDLK_KP_MINUS:
+            if(key->mod&(SDL_KMOD_ALT|SDL_KMOD_SHIFT)) return false;
+            *cmd=ACT_ZOOM_OUT; break;
+        case SDLK_0: case SDLK_KP_0:
+            if(key->mod&(SDL_KMOD_ALT|SDL_KMOD_SHIFT)) return false;
+            *cmd=ACT_ZOOM_RESET; break;
         case SDLK_N: *cmd=ACT_NEW; break;
         case SDLK_S: *cmd=ACT_SAVE; break;
         case SDLK_Z: *cmd=key->mod&SDL_KMOD_SHIFT?ACT_REDO:ACT_UNDO; break;

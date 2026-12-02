@@ -54,7 +54,7 @@ static bool recovery_prepare(RecoveryActivation *p,const char *root) {
         if(processed){const char *replacement=ce_citation_prepared_json(ce_citation_session_prepared(p->session));p->normalized=strcmp(original,replacement)!=0;ok=ce_document_import(p->document,replacement,CE_FORMAT_JSON,a->edit_error,sizeof a->edit_error);}free(original);if(!ok)return false;
         if(!ce_writing_article_get(&p->writing,p->active,&p->article))return false;
     }
-    ce_document_mark_saved(p->document);p->edit=EditBox_Create(a->window,a->renderer,a->engine,a->font,&a->edit->rect);
+    ce_document_mark_saved(p->document);p->edit=EditBox_Create(a->window,a->renderer,a->engine,a->writing_font,&a->edit->rect);
     if(!p->edit||!EditBox_SetText(p->edit,ce_document_text(p->document)))return false;EditBox_SetLayout(p->edit,&rich_hooks,a);
     size_t base_len=strlen(a->base_notes_root);const char *old="";
     if(strcmp(a->notes_root,a->base_notes_root)){if(strncmp(a->notes_root,a->base_notes_root,base_len)||a->notes_root[base_len]!='/')return false;old=a->notes_root+base_len+1;}

@@ -57,8 +57,10 @@ drawn by the editor.
 - **快速打开** opens from the title arrow on the compact desktop toolbar. Choose
   **切换** on a narrow screen, or **工具 → 文章 → 切换文章** at any width.
   Type part of a title to search across folders. Exact titles come first, followed
-  by titles that start with or contain the query. The picker shows up to eight
-  suggestions and the total match count. Use the arrow keys and Enter, or tap a
+  by titles that start with or contain the query. Space-separated fragments
+  also match in order, so `河岸 手记` can find `河岸的冬季手记`. The picker shows the total
+  match count and up to eight rows at once. Scroll or use Page Up and Page Down
+  to reach every match. Use the arrow keys and Enter, or tap a
   result. With a blank query, Enter returns to the previous article when available.
   Escape returns to the original text selection.
 - **专注** centers the writing column and hides the sidebar, toolbar and
@@ -67,7 +69,9 @@ drawn by the editor.
   typewriter scrolling or paragraph focus independently. A configured character
   goal and messages needing attention stay visible. Escape closes the options,
   then exits focus. **退出专注** returns directly to the workspace.
-- **大纲** shows the article's H1–H6 headings. The current section follows the
+- **大纲** shows the article's H1–H6 headings. Each heading displays the
+  non-whitespace character count for its title, body and all subsections.
+  Folding a section keeps its full count visible. The current section follows the
   caret while writing and the top visible passage when you scroll through the
   manuscript. A folded parent represents its hidden subsections. Swipe the list
   to browse, tap a disclosure arrow to fold or expand, or select a title to jump.
@@ -95,6 +99,8 @@ drawn by the editor.
 | Toggle focus | Ctrl/Cmd+Shift+F; Escape exits |
 | Toggle typewriter scrolling | F8 |
 | Toggle paragraph focus | Shift+F8 |
+| Enlarge / reduce manuscript text | Ctrl/Cmd + Plus / Minus |
+| Restore the default manuscript size | Ctrl/Cmd+0 |
 | Toggle the outline | Ctrl/Cmd+Shift+O |
 | Toggle the tools palette | Ctrl/Cmd+Shift+T |
 | Toggle publishing preview | Ctrl/Cmd+Shift+E |
@@ -110,6 +116,10 @@ drawn by the editor.
 | Quick open by article title | Ctrl/Cmd+P |
 | Search all article bodies | Ctrl/Cmd+Shift+P |
 | Article management | Ctrl/Cmd+Shift+M |
+
+Choose **工具 → 文字 → 放大正文 / 缩小正文** to adjust the manuscript in 2 pt steps
+from 14 to 36 pt. **默认字号** restores 20 pt. The size applies across articles
+for this session. Menus and publication preview keep their own sizes.
 
 At the beginning of a top-level body paragraph, type one to six `#` characters
 and then a space to turn it into the corresponding heading. The conversion is

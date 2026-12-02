@@ -74,12 +74,15 @@ static void outline_navigation_regressions(App *a,const char *root) {
     assert(outline_is_visible(a) && a->outline_keyboard && a->outline_view.selected==1);
     OutlineView *v=&a->outline_view;
     assert(v->count==22 && outline_context_row(a)==1);
+    size_t root_count=v->index.entries[0].characters;
+    assert(root_count==ce_writing_stats(ce_document_text(a->doc),v->index.entries[0].section_end).characters);
     outline_test_key(a,SDLK_RIGHT,0); assert(v->selected==2);
     outline_test_key(a,SDLK_LEFT,0); assert(v->selected==1 && v->count==22);
     outline_test_key(a,SDLK_LEFT,0); assert(v->selected==1 && v->count==21);
     outline_test_key(a,SDLK_RIGHT,0); assert(v->selected==1 && v->count==22);
     outline_test_key(a,SDLK_HOME,0); outline_test_key(a,SDLK_LEFT,0);
     assert(v->selected==0 && v->count==19 && outline_context_row(a)==0);
+    assert(v->index.entries[v->visible[0]].characters==root_count);
     outline_test_key(a,SDLK_RIGHT,0); outline_test_key(a,SDLK_DOWN,0);
     outline_test_key(a,SDLK_DOWN,0); assert(v->selected==2 && outline_context_row(a)==1);
     screenshot(a,root,"outline-phone");

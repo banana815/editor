@@ -36,6 +36,13 @@ int main(void) {
     expect(&files,"aaab",NULL,NULL,(size_t[]){12},1);
     expect(&files," River",NULL,NULL,(size_t[]){0,5},2);
 
+    char *journals[]={"旧河岸的 Winter 手记.md","河岸 手记.md","河岸 手记 · Winter.md",
+        "手记：河岸.md","河岸 · Winter field notes 手记.md","西河岸 手记.md"};
+    NoteList journal={journals,6};
+    expect(&journal,"河岸 手记",NULL,NULL,(size_t[]){1,2,5,0,4},5);
+    expect(&journal,"岸 winter 手",NULL,NULL,(size_t[]){0,4},2);
+    expect(&journal,"河岸 河岸",NULL,NULL,NULL,0);
+
     char long_name[256],long_query[258];
     memset(long_name,'a',sizeof long_name);
     memcpy(long_name+252,".md",4);

@@ -2,6 +2,7 @@
 // Fixture seeding and assertions use FS/IndexedDB; all edits use production UI.
 import assert from 'node:assert/strict';
 import {checkArticleSidebar} from './browser_article_sidebar.mjs';
+import {checkManuscriptZoom} from './browser_manuscript_zoom.mjs';
 import {browserTools,toolsTargets} from './browser_tools.mjs';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
@@ -470,6 +471,7 @@ try {
         return state?.name===draft+'.json' && state.manual && !state.caretVisible && state.anchor>0 &&
             Math.abs(state.highlight2-state.highlight1)===Buffer.byteLength(selection) && await idle();
     },'idle capture durably saves the offscreen UTF-8 selection and independent reading anchor');
+    await checkManuscriptZoom({evaluate,key,chooseTool,paintedInk,selection,proof,pass});
     await pickArticle('River journal');await persistedArticle('River journal');await pickArticle(draft);
     async function readingOffset(){const y=await paintedLineY();return y===null?null:y-await editorTop();}
     const returned=await readingOffset();
