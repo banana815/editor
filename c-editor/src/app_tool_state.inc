@@ -95,6 +95,7 @@ static ToolState tool_state(App *a,Action which) {
     }
     if(!a->active || !a->doc || !a->edit) return TOOL_DISABLED;
     switch(which) {
+        case ACT_MATERIAL: return a->article_info.material?TOOL_ON:TOOL_OFF;
         case ACT_ZOOM_IN: return TTF_GetFontSize(a->writing_font)<CE_WRITING_FONT_MAX?TOOL_OFF:TOOL_DISABLED;
         case ACT_ZOOM_OUT: return TTF_GetFontSize(a->writing_font)>CE_WRITING_FONT_MIN?TOOL_OFF:TOOL_DISABLED;
         case ACT_ZOOM_RESET: return TTF_GetFontSize(a->writing_font)==CE_WRITING_FONT_DEFAULT?TOOL_ON:TOOL_OFF;

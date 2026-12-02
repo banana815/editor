@@ -68,9 +68,9 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK,
-    ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
+    ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
-typedef struct { size_t file; char *folder; unsigned char status; bool pinned; } ArticleRow;
+typedef struct { size_t file; char *folder; unsigned char status; bool pinned,material; } ArticleRow;
 typedef struct {
     size_t selected;
     float focus_scroll;
@@ -216,8 +216,8 @@ typedef struct {
     CeWritingStore writing_store;
     CeArticleInfo article_info;
     bool manager_open, paragraph_focus, manager_diff;
-    int manager_mode, manager_selected, status_filter;
-    SDL_FRect manager_area, manager_buttons[17], manager_rows, manager_preview, manager_close;
+    int manager_mode, manager_selected, status_filter, material_filter;
+    SDL_FRect manager_area, manager_buttons[18], manager_rows, manager_preview, manager_close;
     float manager_scroll, manager_preview_scroll, manager_preview_height;
     CeArchiveList manager_archives;
     char *manager_preview_text, *manager_archive_data, *manager_archive_name;
@@ -311,6 +311,7 @@ static bool article_list_candidate(const App *a,size_t row) {
     return a->article_nav.keyboard && row==a->article_nav.selected;
 }
 static void manager_load_article(App *a);
+static bool manager_save_info(App *a);
 static bool manager_checkpoint(App *a,bool force);
 static void manager_show(App *a,int mode);
 static bool manager_prompt_accept(App *a,const char *value);
@@ -1054,12 +1055,18 @@ static void action(App *a, Action which) {
     if (!a->active) { message(a, "请先新建或打开笔记"); return; }
     if(a->preview.keyboard) {
         switch(which) {
-            case ACT_PREVIEW: case ACT_SAVE: case ACT_JSON: case ACT_COPY_MD: case ACT_COPY_HTML:
+            case ACT_MATERIAL: case ACT_PREVIEW: case ACT_SAVE: case ACT_JSON: case ACT_COPY_MD: case ACT_COPY_HTML:
             case ACT_EXPORT_MD: case ACT_EXPORT_HTML: case ACT_EXPORT_EPUB: break;
             default: preview_return_to_writer(a); break;
         }
     }
     switch (which) {
+        case ACT_MATERIAL:
+            if(manager_ready(a)) {
+                a->article_info.material=!a->article_info.material;
+                if(manager_save_info(a)) passive_message(a,a->article_info.material?"已标记为素材稿":"已恢复为正文稿");
+            }
+            break;
         case ACT_SYNOPSIS: {
             if(!manager_ready(a)) break;
             const char *text=ce_writing_article_synopsis(&a->writing_store,a->active);
@@ -2505,7 +2512,8 @@ static void draw_sidebar(App *a,SDL_Color surface,SDL_Color text) {
     const char *heading="文章大纲";
     bool showing_outline=outline_is_visible(a);
     if(!showing_outline) {
-        heading=*a->folder_filter?a->folder_filter:(*a->tag_filter || a->status_filter)?"筛选文章":"文章库";
+        heading=*a->folder_filter?a->folder_filter:(*a->tag_filter || a->status_filter)?"筛选文章":
+            a->material_filter==1?"正文稿":a->material_filter==2?"素材稿":"文章库";
         label(a,"导入",a->note_import_button.x+11,area.y+9,accent);
     }
     float header_end=showing_outline?area.w-6:a->note_import_button.x;

@@ -53,6 +53,10 @@ drawn by the editor.
   of up to 160 Unicode scalar values. It replaces the opening excerpt in the
   article list. Clear it to show the excerpt again. Trash recovery and workspace
   backups retain the synopsis. Word counts and publication exports use the manuscript.
+  Mark an interview, outline or research note with **工具 → 文章 → 素材稿**.
+  The sidebar labels material articles. In **文章管理**, the manuscript-type
+  filter cycles through all articles, writing and material. It works together
+  with the current folder, tag and status filters. Press M there to cycle it.
   Pinned articles appear first. Scroll with the wheel or by swiping, tap an
   article to open it, or select the list header to manage articles and filters.
   Ctrl/Cmd+Shift+L opens keyboard navigation. Use the arrow keys, Page Up/Down,
@@ -170,6 +174,8 @@ The six writing workflows introduced in 0.4.0 remain available:
    no destination in the book.
    For a collection, choose **工具 → 发布 → 合订 EPUB**. Select articles from
    the current folder, tag or status filter, or switch to the entire library.
+   **全选正文** selects the manuscripts in that range. To include a material
+   article, select it individually. Explicit selections keep their order.
    Space toggles the highlighted article. Enter opens the chapter list, where
    Alt+Up/Down reorders and Delete removes a chapter. Enter again to name the
    book. Each chapter has its own table-of-contents entry and heading links.

@@ -2,7 +2,7 @@
  * source bytes; previewing never touches the active model or its savepoint. */
 enum { MAN_FOLDER, MAN_TAGS, MAN_PIN, MAN_STATUS, MAN_GOAL, MAN_PARAGRAPH,
        MAN_HISTORY, MAN_TRASH, MAN_NEW_FOLDER, MAN_FOLDERS, MAN_TAG_FILTER,
-       MAN_STATUS_FILTER, MAN_CLEAR_FILTER, MAN_RESTORE, MAN_DIFF, MAN_BACKUP, MAN_RECOVER };
+       MAN_STATUS_FILTER, MAN_CLEAR_FILTER, MAN_RESTORE, MAN_DIFF, MAN_BACKUP, MAN_RECOVER, MAN_MATERIAL_FILTER };
 static bool manager_ready(App *a) {
     if(a->writing_store.ready) return true;
     if(ce_writing_store_open(&a->writing_store,a->notes_root)) return true;
@@ -20,24 +20,25 @@ static void article_rows_free(ArticleRow *rows,size_t count) {
 typedef struct {
     ArticleRow *rows;
     const char *folder,*tag;
-    int status;
+    int status,material_filter;
     size_t pinned,back;
 } ArticleRowBuilder;
 static bool article_collect_row(size_t file,const CeArticleInfo *info,void *context) {
     ArticleRowBuilder *b=context;
     if((*b->folder && strcmp(info->folder,b->folder)) || (*b->tag && !strstr(info->tags,b->tag)) ||
-       (b->status && info->status!=(unsigned)b->status-1)) return true;
+       (b->status && info->status!=(unsigned)b->status-1) ||
+       (b->material_filter && b->material_filter!=(info->material?2:1))) return true;
     char *folder=*info->folder?copy_string(info->folder):NULL;
     if(*info->folder && !folder) return false;
     size_t row=info->pinned?b->pinned++:--b->back;
-    b->rows[row]=(ArticleRow){file,folder,(unsigned char)info->status,info->pinned};
+    b->rows[row]=(ArticleRow){file,folder,(unsigned char)info->status,info->pinned,info->material};
     return true;
 }
 static bool article_rows(const NoteList *files,CeWritingStore *store,const char *folder,
-                         const char *tag,int status,ArticleRow **rows,size_t *count) {
+                         const char *tag,int status,int material_filter,ArticleRow **rows,size_t *count) {
     ArticleRow *next=calloc(files->count?files->count:1,sizeof *next);
     if(!next) return false;
-    ArticleRowBuilder b={next,folder,tag,status,0,files->count};
+    ArticleRowBuilder b={next,folder,tag,status,material_filter,0,files->count};
     if(!ce_writing_visit_articles(store,files,article_collect_row,&b)) {
         article_rows_free(next,files->count);
         return false;
@@ -58,7 +59,7 @@ static size_t article_find_row(const NoteList *files,const ArticleRow *rows,size
 static bool manager_filter_rows(App *a,const NoteList *previous) {
     ArticleRow *next=NULL; size_t count=0;
     CeWritingStore *store=manager_ready(a)?&a->writing_store:NULL;
-    if(!article_rows(&a->files,store,a->folder_filter,a->tag_filter,a->status_filter,&next,&count)) {
+    if(!article_rows(&a->files,store,a->folder_filter,a->tag_filter,a->status_filter,a->material_filter,&next,&count)) {
         message(a,"无法更新文章列表"); return false;
     }
     ArticleNavigation *nav=&a->article_nav;
@@ -207,7 +208,13 @@ static void manager_action(App *a,int action) {
     if(action==MAN_NEW_FOLDER) { manager_prompt(a,PROMPT_NEW_FOLDER,""); return; }
     if(action==MAN_TAG_FILTER) { manager_prompt(a,PROMPT_TAG_FILTER,a->tag_filter); return; }
     if(action==MAN_STATUS_FILTER) { a->status_filter=(a->status_filter+1)%4; manager_filter_files(a); return; }
-    if(action==MAN_CLEAR_FILTER) { *a->folder_filter=*a->tag_filter=0; a->status_filter=0; manager_filter_files(a); return; }
+    if(action==MAN_MATERIAL_FILTER) {
+        int old=a->material_filter;
+        a->material_filter=(old+1)%3;
+        if(!manager_filter_files(a)) a->material_filter=old;
+        return;
+    }
+    if(action==MAN_CLEAR_FILTER) { *a->folder_filter=*a->tag_filter=0; a->status_filter=a->material_filter=0; manager_filter_files(a); return; }
     if(action==MAN_PARAGRAPH) { a->paragraph_focus=!a->paragraph_focus; appearance_save(a); return; }
     if(action==MAN_RESTORE) {
         if(a->manager_selected<0) { message(a,"请选择左侧版本进行预览"); return; }
@@ -234,6 +241,7 @@ static void manager_layout(App *a) {
         for(size_t i=0;i<13;i++) a->manager_buttons[i]=(SDL_FRect){x+12+(i%2)*(cell+12),84+(i/2)*60-a->manager_scroll,cell,52};
         a->manager_buttons[MAN_BACKUP]=(SDL_FRect){x+12+cell+12,84+6*60-a->manager_scroll,cell,52};
         a->manager_buttons[MAN_RECOVER]=(SDL_FRect){x+12,84+7*60-a->manager_scroll,cell,52};
+        a->manager_buttons[MAN_MATERIAL_FILTER]=(SDL_FRect){x+12+cell+12,84+7*60-a->manager_scroll,cell,52};
     } else {
         float restore_width=width<360?100:116;
         a->manager_buttons[MAN_RESTORE]=(SDL_FRect){x+12,18,restore_width,36};
@@ -274,7 +282,15 @@ static void manager_draw(App *a) {
         SDL_strlcpy(names[12],"清除文章筛选",sizeof names[12]);
         SDL_Rect clip={(int)a->manager_area.x+8,76,(int)a->manager_area.w-16,(int)a->manager_area.h-72}; SDL_SetRenderClipRect(a->renderer,&clip);
         for(size_t i=0;i<13;i++) { SDL_FRect box=a->manager_buttons[i]; fill(a,box,surface); clipped_label(a,names[i],(SDL_FRect){box.x+8,box.y+12,box.w-16,30},text); }
-        for(int i=MAN_BACKUP;i<=MAN_RECOVER;i++) {SDL_FRect box=a->manager_buttons[i];fill(a,box,surface);clipped_label(a,i==MAN_BACKUP?"备份整个资料库":"恢复资料库副本",(SDL_FRect){box.x+8,box.y+12,box.w-16,30},text);}
+        const char *types[]={"类型筛选：全部","类型筛选：正文","类型筛选：素材"};
+        const char *extra[]={"备份整个资料库","恢复资料库副本",types[a->material_filter]};
+        for(int i=MAN_BACKUP;i<=MAN_MATERIAL_FILTER;i++) {
+            SDL_FRect box=a->manager_buttons[i];
+            fill(a,box,surface);
+            clipped_label(a,extra[i-MAN_BACKUP],(SDL_FRect){box.x+8,box.y+12,box.w-16,30},text);
+            if(i==MAN_MATERIAL_FILTER && box.w>=170)
+                small_label(a,"M",(SDL_FRect){box.x+box.w-24,box.y+17,18,22},secondary_ink(a));
+        }
         SDL_SetRenderClipRect(a->renderer,NULL);
     } else {
         if(a->manager_buttons[MAN_RESTORE].w) { fill(a,a->manager_buttons[MAN_RESTORE],surface); label(a,"恢复此版本",a->manager_buttons[MAN_RESTORE].x+9,25,text); }
@@ -313,7 +329,10 @@ static bool manager_event(App *a,SDL_Event *event) {
     manager_layout(a);
     if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST) a->manager_pointer=false;
     if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) manager_close(a);
-    else if(event->type==SDL_EVENT_MOUSE_WHEEL) {
+    else if(!a->manager_mode && event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_M &&
+            !(event->key.mod&(SDL_KMOD_ALT|SDL_KMOD_CTRL|SDL_KMOD_GUI|SDL_KMOD_SHIFT))) {
+        if(!event->key.repeat) manager_action(a,MAN_MATERIAL_FILTER);
+    } else if(event->type==SDL_EVENT_MOUSE_WHEEL) {
         if(a->manager_mode && contains(a->manager_preview,event->wheel.mouse_x,event->wheel.mouse_y)) a->manager_preview_scroll-=event->wheel.y*40;
         else a->manager_scroll-=event->wheel.y*40;
         manager_layout(a);

@@ -109,6 +109,21 @@ static void book_picker_checks(App *a) {
     book_test_dialog=false;
     assert(!b->open && a->edit->has_focus && ce_document_revision(a->doc)==revision);
     assert(a->edit->cursor==cursor && a->edit->highlight1==h1 && a->edit->highlight2==h2);
+    CeArticleInfo info={0};
+    assert(ce_writing_article_get(&a->writing_store,filenames[11],&info));
+    info.material=true; assert(ce_writing_article_set(&a->writing_store,filenames[11],&info));
+    assert(refresh_files(a)); action(a,ACT_EXPORT_BOOK);
+    assert(b->open && b->visible_count==11);
+    tap(a,b->buttons[BOOK_ALL]); assert(b->count==10);
+    for(size_t i=0;i<b->count;i++) assert(strcmp(book_test_chapter(b,i),filenames[11]));
+    press(a,SDLK_END,0); press(a,SDLK_SPACE,0);
+    assert(b->count==11 && !strcmp(book_test_chapter(b,10),filenames[11]));
+    tap(a,b->buttons[BOOK_ALL]); assert(b->count==11); /* Keep explicit material choices. */
+    press(a,SDLK_ESCAPE,0);
+    a->material_filter=2; assert(refresh_files(a)); action(a,ACT_EXPORT_BOOK);
+    assert(b->open && b->visible_count==1 && !book_enabled(a,BOOK_ALL));
+    press(a,SDLK_SPACE,0); assert(b->count==1 && !strcmp(book_test_chapter(b,0),filenames[11]));
+    press(a,SDLK_ESCAPE,0); a->material_filter=0;
     free(a->active); a->active=NULL;
     for(size_t i=1;i<SDL_arraysize(filenames);i++) assert(note_store_delete(&a->store,filenames[i])==NOTE_OK);
     a->tag_filter[0]=0; assert(refresh_files(a));

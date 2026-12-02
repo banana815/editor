@@ -46,7 +46,7 @@ static bool recovery_prepare(RecoveryActivation *p,const char *root) {
     char *json=NULL;size_t size=0;NoteResult read=note_store_read(&p->library_store,"library.json",&json,&size);
     if(read!=NOTE_NOT_FOUND){CeZoteroLibrary library={0};bool ok=read==NOTE_OK&&!memchr(json,0,size)&&ce_zotero_cache_import(json,&library,a->edit_error,sizeof a->edit_error)&&ce_library_panel_replace(&p->library,&library);free(json);ce_zotero_library_free(&library);if(!ok)return false;}
     size_t count=0;
-    if(!article_rows(&p->files,&p->writing,"","",0,&p->visible,&count))return false;
+    if(!article_rows(&p->files,&p->writing,"","",0,0,&p->visible,&count))return false;
     if(count){p->active=copy_string(p->files.names[p->visible[0].file]);char *data=NULL;if(!p->active||note_store_read(&p->notes,p->active,&data,&size)!=NOTE_OK)return false;
         bool ok=ce_document_import(p->document,data,CE_FORMAT_AUTO,a->edit_error,sizeof a->edit_error);free(data);if(!ok)return false;
         char *original=ce_document_export_json(p->document);if(!original)return false;
@@ -90,7 +90,7 @@ static void recovery_activation_saved(bool success,const char *error,void *conte
     ce_document_free(a->doc);a->doc=p->document;p->document=NULL;ce_citation_session_free(a->citation_session);a->citation_session=p->session;p->session=NULL;
     a->citation_style=ce_citation_session_profile(a->citation_session);a->citation_normalized_pending=p->normalized;SDL_strlcpy(a->citation_warning,p->citation_warning,sizeof a->citation_warning);++a->citation_revision;
     EditBox_Destroy(a->edit);a->edit=p->edit;p->edit=NULL;free(a->active);a->active=p->active;p->active=NULL;free(a->notes_root);a->notes_root=p->root;p->root=NULL;
-    a->article_info=p->article;*a->folder_filter=*a->tag_filter=0;a->status_filter=0;a->history_at=0;a->scroll=a->sidebar_scroll=0;a->scroll_manual=false;
+    a->article_info=p->article;*a->folder_filter=*a->tag_filter=0;a->status_filter=a->material_filter=0;a->history_at=0;a->scroll=a->sidebar_scroll=0;a->scroll_manual=false;
     a->library_unsaved=a->library_restore_failed=a->persistence_error=false;*a->library_warning=0;a->typing_mask=0;a->rich_dirty=true;a->rich_valid=false;a->stats_valid=a->article_stats_valid=false;
     a->touch_menu_visible=false;a->edited_at=SDL_GetTicks();platform_web_input_cancel();images_attach(a,a->rich);EditBox_SetFocus(a->edit,a->active!=NULL);update_title(a);a->recovery.busy=false;
     ce_history_reset(&a->history); a->history_direction=0;

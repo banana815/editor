@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {readFile,readdir,writeFile} from 'node:fs/promises';
 import {join,posix} from 'node:path';
 import {createHash} from 'node:crypto';
+import {checkMaterialDraft} from './browser_material_draft.mjs';
 
 export async function checkBookCollection({cdp,evaluate,reload,click,key,chooseTool,
-    submit,promptReady,until,downloadDir,build,unzip,image,screenshot,pass,proof}) {
+    submit,promptReady,until,downloadDir,build,unzip,image,screenshot,durable,pass,proof}) {
     const names=['01 北岸','02 航线','03 暂存','04 附言','05 故障稿'];
     const folder='海岸专题',title='沿海札记 & 航线',privateNote='给编辑的私有计划';
     const relative='.notelab-restored/compilation-proof',root='/notes/'+relative;
@@ -18,7 +19,7 @@ export async function checkBookCollection({cdp,evaluate,reload,click,key,chooseT
         return [name+'.json',i===4?'bad\0file':JSON.stringify({type:'doc',content})];
     });
     const catalog={version:1,folders:[folder],articles:Object.fromEntries(names.map((name,i)=>[
-        name+'.json',{folder:i<3?folder:'',synopsis:privateNote,tags:'private-outline-tag'}
+        name+'.json',{folder:i<3?folder:'',synopsis:privateNote,tags:i===2?'extra-notes':'private-outline-tag',status:i===2?1:0}
     ]))};
     await evaluate(`new Promise((r,j)=>{
         FS.mkdirTree(${JSON.stringify(root+'/.notelab-writing/assets')});
@@ -28,6 +29,8 @@ export async function checkBookCollection({cdp,evaluate,reload,click,key,chooseT
         FS.writeFile('/notes/.notelab-recovery/active.txt',${JSON.stringify(relative)});FS.syncfs(false,e=>e?j(e):r());
     })`);
     await reload();await until(()=>evaluate(`document.title===${JSON.stringify(names[0]+'.json — Note Lab')}`),'opened anthology fixture');
+    await checkMaterialDraft({cdp,evaluate,reload,click,key,chooseTool,submit,until,durable,
+        root,names,privateNote,downloadDir,build,unzip,screenshot,proof,pass});
     await key('m','KeyM',77,10);await click(650,350);await click(200,166); // First named folder
     await key('Home','Home',36,2);await key('ArrowRight','ArrowRight',39,8);await key('ArrowRight','ArrowRight',39,8);
     async function selection() {
@@ -42,7 +45,8 @@ export async function checkBookCollection({cdp,evaluate,reload,click,key,chooseT
     await chooseTool('collection');await space();await enter();await escape();await escape();
     assert.equal(await selection(),'编辑','cancel restores the exact manuscript selection');
 
-    await chooseTool('collection');await tab();await tab();await space();await enter(); // All three in current folder
+    await chooseTool('collection');await space(); // Explicitly add the marked source manuscript.
+    await tab();await tab();await space();await enter(); // Append the two ordinary drafts in the folder.
     await end();await key('Delete','Delete',46);await key('ArrowUp','ArrowUp',38,1); // Remove 03, move 02 above 01
     await escape();await tab();await space(); // Show all drafts without changing the order
     await end();await up();await space(); // Add 04 from outside the current folder
@@ -72,7 +76,7 @@ export async function checkBookCollection({cdp,evaluate,reload,click,key,chooseT
     const bytes=await until(()=>readFile(join(downloadDir,title+'.epub')),'corrected book downloads');
     await writeFile(join(build,'browser-longform-collection.epub'),bytes);
     const entriesByPath=unzip(bytes),xml=new TextDecoder('utf-8',{fatal:true});
-    for(const data of entriesByPath.values())for(const secret of [privateNote,'private-outline-tag','Omit this entire field report.'])
+    for(const data of entriesByPath.values())for(const secret of [privateNote,'private-outline-tag','Omit this entire field report.','"material"','素材稿'])
         assert.ok(!data.includes(Buffer.from(secret)),'unselected text and private metadata stay out of the anthology');
     const parse=(path,read)=>evaluate(`(()=>{const doc=new DOMParser().parseFromString(${JSON.stringify(xml.decode(entriesByPath.get(path)))},'application/xml');
         if(doc.querySelector('parsererror'))throw Error(doc.documentElement.textContent);

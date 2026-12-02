@@ -132,6 +132,7 @@ static void article_synopsis_checks(App *a) {
     assert(!strcmp(article_excerpt(a,row),"first 中文") && ce_document_revision(a->doc)==revision);
     a->edit->highlight1=a->edit->highlight2=-1;
 }
+#include "material_controls_checks.inc"
 int main(int argc,char **argv) {
 #ifdef _WIN32
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);_CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
@@ -145,6 +146,7 @@ int main(int argc,char **argv) {
     strcpy(a->article_info.folder,"博客");strcpy(a->article_info.tags,"草稿,写作");a->article_info.pinned=true;a->article_info.goal=100;
     assert(manager_save_info(a));manager_load_article(a);assert(a->article_info.pinned&&a->article_info.goal==100);
     article_synopsis_checks(a);
+    material_controls_checks(a);
     manager_show(a,0);screenshot(a,argv[1],"article-management");manager_close(a);
     strcpy(a->folder_filter,"博客");manager_filter_files(a);assert(a->visible_count>=1&&!strcmp(a->files.names[a->visible_files[0].file],"managed.json"));
     strcpy(a->folder_filter,"不存在");manager_filter_files(a);assert(a->visible_count==0);*a->folder_filter=0;manager_filter_files(a);

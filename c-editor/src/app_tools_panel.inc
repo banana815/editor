@@ -18,7 +18,7 @@ static const ToolCommand tool_article_commands[]={
     {ACT_SEARCH_ALL,"搜索文章"},{ACT_SIDEBAR,"显示侧栏"},{ACT_REFRESH,"刷新文章列表"},{ACT_DELETE,"删除文章"},
     {ACT_TYPEWRITER,"打字机模式"},{ACT_LINE_UPPER,"打字行靠上"},{ACT_LINE_MIDDLE,"打字行居中"},
     {ACT_LINE_LOWER,"打字行靠下"},{ACT_THEME,"深色外观"},{ACT_SYNOPSIS,"文章提要"},{ACT_LINE_MARKER,"当前行标记"},
-    {ACT_HISTORY_BACK,"后退到上一篇"},{ACT_HISTORY_FORWARD,"前进到下一篇"}
+    {ACT_HISTORY_BACK,"后退到上一篇"},{ACT_HISTORY_FORWARD,"前进到下一篇"},{ACT_MATERIAL,"素材稿"}
 };
 static const ToolCommand tool_publish_commands[]={
     {ACT_PREVIEW,"预览"},{ACT_JSON,"导出 JSON"},{ACT_COPY_MD,"复制 Markdown"},{ACT_COPY_HTML,"复制 HTML"},

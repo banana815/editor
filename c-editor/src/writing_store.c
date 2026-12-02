@@ -53,6 +53,7 @@ static bool article_decode(const cJSON *item,CeArticleInfo *out) {
     if(status) info.status=(unsigned)status->valuedouble;
     if(goal) info.goal=(size_t)goal->valuedouble;
     info.goal_words=cJSON_IsString(unit) && !strcmp(unit->valuestring,"words");
+    info.material=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item,"material"));
     info.pinned=cJSON_IsTrue(pinned); if(out) *out=info; return true;
 }
 static bool catalog_valid(const cJSON *catalog) {
@@ -203,9 +204,13 @@ bool ce_writing_article_set(CeWritingStore *s,const char *name,const CeArticleIn
     const char *old_unit=str(item,"goalUnit");
     bool changed_goal=(old_goal?(size_t)old_goal->valuedouble:0)!=info->goal ||
         (old_unit && !strcmp(old_unit,"words"))!=info->goal_words;
+    /* An absent or opaque legacy material field reads as ordinary writing.
+     * An unrelated edit preserves its representation until the flag changes. */
+    bool changed_material=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item,"material"))!=info->material;
     if(!cJSON_IsObject(item) || !set_field(item,"folder",cJSON_CreateString(info->folder)) ||
        !set_field(item,"tags",cJSON_CreateString(info->tags)) || !set_field(item,"status",cJSON_CreateNumber(info->status)) ||
        !set_field(item,"goal",cJSON_CreateNumber((double)info->goal)) ||
+       (changed_material && !set_field(item,"material",cJSON_CreateBool(info->material))) ||
        (changed_goal && !set_field(item,"goalUnit",cJSON_CreateString(info->goal_words?"words":"characters"))) ||
        !set_field(item,"pinned",cJSON_CreateBool(info->pinned)) || !add_folder(next,info->folder)) {
         cJSON_Delete(next); return fail(s,"Cannot prepare article properties; original preserved");

@@ -10,6 +10,7 @@ typedef struct {
     bool pinned;
     size_t goal;
     bool goal_words; /* Absent goalUnit in older catalogs means characters. */
+    bool material; /* Private article property. Only a boolean true marks source material. */
 } CeArticleInfo;
 typedef struct {
     NoteStore catalog_store, versions, trash;

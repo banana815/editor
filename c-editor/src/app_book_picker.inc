@@ -8,6 +8,13 @@ static void book_picker_clear(BookPicker *b) {
     *b=(BookPicker){0};
 }
 
+static bool book_read_kind(size_t index,const CeArticleInfo *info,void *context) {
+    BookPicker *b=context;
+    b->files[index].material=info->material;
+    if(!info->material) ++b->manuscripts;
+    return true;
+}
+
 static void book_picker_begin(App *a) {
     if(a->book.open || a->book_export || a->export_job || !a->files.count) return;
     if(!position_cancel_preedit(a)) { message(a,"请先完成输入法选词"); return; }
@@ -26,9 +33,15 @@ static void book_picker_begin(App *a) {
     if(next.file_count!=a->files.count) {
         book_picker_clear(&next); message(a,"内存不足，无法打开合订选稿"); return;
     }
-    for(size_t i=0;i<a->visible_count;i++) next.visible[i]=a->visible_files[i].file;
+    next.manual_selection=!manager_ready(a) ||
+        !ce_writing_visit_articles(&a->writing_store,&a->files,book_read_kind,&next);
+    for(size_t i=0;i<a->visible_count;i++) {
+        size_t file=a->visible_files[i].file;
+        next.visible[i]=file;
+        if(!next.files[file].material) ++next.visible_manuscripts;
+    }
     next.visible_count=a->visible_count;
-    next.filtered=*a->folder_filter || *a->tag_filter || a->status_filter;
+    next.filtered=*a->folder_filter || *a->tag_filter || a->status_filter || a->material_filter;
     next.open=true; next.restore_input=a->edit->has_focus;
     a->book=next;
     EditBox_SetFocus(a->edit,false);
@@ -163,7 +176,8 @@ static bool book_enabled(const App *a,BookControl which) {
     switch(which) {
         case BOOK_LIST: case BOOK_CLOSE: return true;
         case BOOK_SCOPE: return !b->arrange && b->filtered;
-        case BOOK_ALL: return !b->arrange && book_rows(b);
+        case BOOK_ALL: return !b->arrange && !b->manual_selection &&
+            (b->all_files?b->manuscripts:b->visible_manuscripts)>0;
         case BOOK_UP: return b->arrange && b->row>0;
         case BOOK_DOWN: return b->arrange && b->row+1<b->count;
         case BOOK_REMOVE: return b->arrange && b->count;
@@ -186,7 +200,9 @@ static void book_activate(App *a,BookControl which) {
         case BOOK_ALL:
             for(size_t i=0;i<book_rows(b);i++) {
                 size_t file=book_file(b,i);
-                if(!b->files[file].included) { b->order[b->count++]=file; b->files[file].included=true; }
+                if(!b->files[file].included && !b->files[file].material) {
+                    b->order[b->count++]=file; b->files[file].included=true;
+                }
             }
             break;
         case BOOK_UP: case BOOK_DOWN: {
@@ -309,7 +325,7 @@ static void book_picker_draw(App *a) {
     heading.y+=SDL_max(0,(heading.h-30)/2);
     clipped_font_label(a,a->font,b->arrange?"合订本 · 编排章节":"合订本 · 选择文章",heading,fg);
     static const char *const buttons[BOOK_CONTROL_COUNT]={
-        [BOOK_ALL]="全选此列表",[BOOK_UP]="上移",[BOOK_DOWN]="下移",[BOOK_REMOVE]="移除",
+        [BOOK_ALL]="全选正文",[BOOK_UP]="上移",[BOOK_DOWN]="下移",[BOOK_REMOVE]="移除",
         [BOOK_BACK]="返回选稿"
     };
     for(int i=1;i<BOOK_CONTROL_COUNT;i++) {
@@ -329,11 +345,12 @@ static void book_picker_draw(App *a) {
     char summary[144];
     if(b->awaiting_save) SDL_strlcpy(summary,"请选择 EPUB 保存位置",sizeof summary);
     else if(a->book_export) SDL_snprintf(summary,sizeof summary,"正在准备电子书 · %zu / %zu 篇",book_export_done_count(a),b->count);
+    else if(b->manual_selection && !b->arrange) SDL_snprintf(summary,sizeof summary,"已选 %zu 篇 · 分类读取失败，可逐篇勾选",b->count);
     else SDL_snprintf(summary,sizeof summary,b->arrange?"共 %zu 章":"已选 %zu 篇",b->count);
     SDL_FRect info=b->summary;
     info.y+=SDL_max(0,(info.h-20)/2);
     small_label(a,summary,info,muted);
-    if(!a->book_export && !b->awaiting_save && info.w>390) {
+    if(!a->book_export && !b->awaiting_save && !b->manual_selection && info.w>390) {
         SDL_FRect hint={info.x+info.w-270,info.y,270,info.h};
         small_label(a,b->arrange?"Alt + ↑ / ↓ 调整顺序 · Delete 移除":"↑ / ↓ 浏览 · 空格勾选 · Enter 编排",hint,muted);
     }
@@ -370,7 +387,12 @@ static void book_picker_draw(App *a) {
                 SDL_RenderLine(a->renderer,box.x+6,box.y+11,box.x+13,box.y+4);
             }
         }
-        article_list_label(a,a->ui_font,file->name,(SDL_FRect){list.x+leading,y+10,list.w-leading-10,26},fg,true);
+        float right=list.x+list.w-10;
+        if(file->material) {
+            right-=48;
+            small_label(a,"素材稿",(SDL_FRect){right,y+12,48,24},muted);
+        }
+        article_list_label(a,a->ui_font,file->name,(SDL_FRect){list.x+leading,y+10,right-list.x-leading,26},fg,true);
     }
     float content=(float)n*BOOK_ROW_HEIGHT;
     if(content>list.h) {
