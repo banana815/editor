@@ -123,9 +123,14 @@ try {
     await until(async()=>cites(await read())[0]?.attrs.cslRenderJson && await idle(),'initial formal cache');
     const baseline=await read();
     await evaluate(`(()=>{const update=Module.editorInputUpdate;Module.editorInputUpdate=(...args)=>{window.lastInputTarget=args[0];return update(...args);};window.touchStack=false;window.touchStacks=[];window.addEventListener('pointerup',()=>{touchStack=true;},true);window.addEventListener('pointerup',()=>{touchStack=false;});})()`);
-    await tap(40,65);await tap(60,229);await tap(40,65);
-    await until(()=>evaluate('lastInputTarget===0'),'failed note open leaves original C editor unfocused');
+    await tap(40,65);
+    await until(()=>evaluate('lastInputTarget===3'),'article drawer takes input from the manuscript');
+    await tap(60,229);
+    assert.equal(await evaluate('lastInputTarget'),3,'failed open leaves the article drawer active');
+    assert.match(await evaluate('document.title'),/^000 Touch\.json/);
     assert.deepEqual(await read(),baseline,'failed note open preserves the original document');
+    await tap(40,65);
+    await until(()=>evaluate('lastInputTarget===1'),'dismissing the article drawer returns input to the manuscript');
 
     await evaluate(`(()=>{window.touchFocuses=0;const input=document.getElementById('editor-input'),focus=input.focus.bind(input);input.focus=(...args)=>{touchFocuses++;touchStacks.push(touchStack);return focus(...args);};input.blur();canvas.focus();window.touchWrites=[];Object.defineProperty(navigator,'clipboard',{configurable:true,value:{write(items){touchWrites.push({trusted:navigator.userActivation.isActive,item:items[0]});return Promise.resolve();}}});})()`);
     const area=await evaluate(`(()=>{const r=canvas.getBoundingClientRect(),a=Module.editorInputArea;return {x:r.left+a.x*r.width/canvas.width,y:r.top+a.y*r.height/canvas.height,w:a.w*r.width/canvas.width,h:a.h*r.height/canvas.height};})()`);
