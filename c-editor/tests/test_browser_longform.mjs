@@ -2,6 +2,7 @@
 // Fixture seeding and assertions use FS/IndexedDB; all edits use production UI.
 import assert from 'node:assert/strict';
 import {browserTools} from './browser_tools.mjs';
+import {checkEpubDownload} from './browser_epub.mjs';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
@@ -179,7 +180,11 @@ try {
     }
     harbor.content.push(p('归航原句'));
     const originalHarbor=JSON.stringify(harbor);
-    const originalAlpha=JSON.stringify({type:'doc',attrs:{untouched:'longform-fixture'},content:[h(1,'Introduction'),p('Opening body'),h(2,'Details'),p('Nested body'),h(1,'Conclusion'),p('Ending body')]}),originalBeta=JSON.stringify({type:'doc',content:[p(''),{type:'paragraph',content:[{type:'text',text:'Reference link',marks:[{type:'link',attrs:{href:'https://example.invalid/blog-reference'}}]}]}]});
+    const originalAlpha=JSON.stringify({type:'doc',attrs:{untouched:'longform-fixture'},content:[h(1,'Introduction'),p('Opening body'),h(2,'Details'),p('Nested body'),h(1,'Conclusion'),p('Ending body')]});
+    const originalBeta=JSON.stringify({type:'doc',content:[
+        p(''),{type:'paragraph',content:[{type:'text',text:'Reference link',marks:[{type:'link',attrs:{href:'https://example.invalid/blog-reference'}}]}]},
+        h(1,'海岸 <日志>'),p('A field sketch from the inlet.'),h(2,'旧港 & 航线'),p('潮汐日记')
+    ]});
     const json=async path=>JSON.parse(await raw(path));
     const allNodes=node=>[node,...(node.content||[]).flatMap(allNodes)];
     async function persistWhere(path,predicate,label){await until(async()=>predicate(await json(path))&&await idle(),label);assert.equal(await durable(path),await raw(path));}
@@ -623,6 +628,7 @@ try {
     await persistWhere(restoredNote,doc=>treeText(doc).includes('Restored edit '),'editing reopened restored workspace');assert.equal(await raw(beta),beforePreview);
     await screenshot('browser-longform-restored-validation.png');
     pass('Whole-workspace backup restores pictures, history, synopsis and word goals to an independent copy that stays active after reload');
+    await checkEpubDownload({chooseTool,until,downloadDir,build,unzip,evaluate,image,synopsis,pass,proof});
     // Load the exact exported HTML and ZIP assets in Chromium, not a synthetic
     // equivalent. No remote requests: only local images and an unclicked link.
     const exportRoot=join(build,'longform-export');await mkdir(join(exportRoot,'assets'),{recursive:true});

@@ -150,6 +150,12 @@ The six writing workflows introduced in 0.4.0 remain available:
    source for a blog's Markdown/HTML source editor. **导出 Markdown** and **导出 HTML**
    create `.md` and UTF-8 `.html` files through the platform save/download flow
    for text-only articles; articles containing images export as ZIP bundles.
+   Choose **工具 → 发布 → 导出 EPUB** to save the current manuscript as an EPUB 3
+   book. The article name supplies the title. Headings form a linked table of
+   contents, including subsections. PNG and JPEG illustrations are embedded,
+   and BMP illustrations are converted to PNG. Private article properties
+   stay in your workspace. EPUB export reports an error if a local link has
+   no destination in the book.
    The HTML copy is a body fragment; the HTML file includes a document wrapper
    and charset declaration. Headings, nested lists, text marks, links and
    alignment are supported. Markdown uses HTML where needed for styled spans,

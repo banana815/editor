@@ -692,7 +692,7 @@ bool ce_csl_bibliography_html(const CeCslBibliographyEntry *const *entries, size
         ok = columns && metrics.label_width_milli_em ? css_units(&w, label_column)
                                                      : write_text(&w, columns ? "1px" : "0");
     if (ok)
-        ok = write_text(&w, "\"><col></colgroup>");
+        ok = write_text(&w, "\"/><col/></colgroup>");
     size_t emitted = 0;
     for (size_t i = 0; i < count && ok; ++i) {
         const CeCslBibliographyEntry *e = entries[i];

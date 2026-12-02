@@ -2,6 +2,12 @@
 
 更新于 2026-12-02。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-02 单篇 EPUB 出版
+
+从「工具 → 发布 → 导出 EPUB」生成一本 EPUB 3。目录使用正文标题和层级，没有标题时链接到稿件首页。图片随书打包，同图只存一份；BMP 转成 PNG。书中保留图片说明、外部链接、代码和重新生成的引文与书目，私有提要、标签和目标留在文章库中。
+
+Chromium 实际下载的图文稿有两级中文目录和三处共用同一文件的插图。该文件及原生应用生成的另一份含 APA 引文、两行引述和书目的 EPUB 均通过 [W3C EPUBCheck 5.4.0](https://www.w3.org/publishing/epubcheck/)，零错误、零警告。Linux Debug 全量测试 54/54、ASan/UBSan 出版专项 5/5 和独立 CSL Release 测试 43/43 通过。上批文章提要和全文搜索的 [GitHub Web 构建、浏览器测试和 WebAssembly CTest](https://github.com/banana815/editor/actions/runs/46929719507/job/143634695607) 已通过。
+
 ## 2026-12-02 文章提要、写作目标与可取消的全文搜索
 
 「工具 → 文章 → 文章提要」可以保存私有单行提要，清空后文章库恢复显示首段摘录。目标可以按字符或词数计算。旧资料库只有目标数值时仍按字符数显示。Chromium 检查使用同一篇中英混合稿，目标均设为 20；按字符统计为 12/20，按词统计为 4/20。提要与目标随回收站、整库备份和恢复保留，实际下载的 HTML、Markdown、正文 JSON 均未包含私有提要。

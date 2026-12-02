@@ -124,7 +124,7 @@ int note_store_valid_name(const char *name) {
 int note_store_valid_export_name(const char *name) {
     if(!valid_base_name(name)) return 0;
     const char *dot=strrchr(name,'.');
-    return supported_extension(name) || (dot && (equal_ci(dot,".html") || equal_ci(dot,".zip")));
+    return supported_extension(name) || (dot && (equal_ci(dot,".html") || equal_ci(dot,".zip") || equal_ci(dot,".epub")));
 }
 
 int note_store_valid_asset_name(const char *name) {

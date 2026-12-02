@@ -20,7 +20,7 @@ int main(int argc,char **argv) {
 
     CeZoteroItem item={0}; item.id="A"; item.item_key="A"; item.title="Book";
     item.csl_json="{\"id\":\"A\",\"type\":\"book\",\"title\":\"An authoritative book\",\"author\":[{\"family\":\"Doe\",\"given\":\"Jane\"}],\"issued\":{\"date-parts\":[[2020]]},\"publisher\":\"Press\"}";
-    char *id=NULL; assert(ce_citation_insert(a->doc,0,&item,"12","quoted <script>text</script>",&id,error,sizeof error)); free(id);
+    char *id=NULL; assert(ce_citation_insert(a->doc,0,&item,"12","quoted <script>text</script>\nsecond line",&id,error,sizeof error)); free(id);
     char *json=ce_document_export_json(a->doc); cJSON *tree=cJSON_Parse(json); free(json); assert(tree);
     cJSON *node; cJSON_ArrayForEach(node,cJSON_GetObjectItemCaseSensitive(tree,"content")) {
         cJSON *type=cJSON_GetObjectItemCaseSensitive(node,"type");
@@ -37,10 +37,25 @@ int main(int argc,char **argv) {
     if(!html) fprintf(stderr,"%s\n",a->edit_error);
     assert(html && strstr(html,"Doe") && strstr(html,"2020") && strstr(html,"An authoritative book"));
     assert(strstr(html,"quoted &lt;script&gt;text&lt;/script&gt;") && !strstr(html,"POISON_CACHE") && !strstr(html,"cslJson"));
-    assert(strstr(html,"class=\"references\"")); free(html); unchanged(a,before); free(before);
+    assert(strstr(html,"class=\"references\"")); free(html);
+    unsigned char *book=NULL; size_t size=0;
+    bool published=publish_epub_book(a,"引文手记","2026-12-02T16:00:00Z",&book,&size);
+    if(!published) fprintf(stderr,"EPUB export: %s\n",a->edit_error);
+    assert(published);
+    CeBundle bundle={0}; assert(ce_bundle_read(book,size,&bundle,error,sizeof error));
+    char *page=NULL;
+    for(size_t i=0;i<bundle.count;i++) if(!strcmp(bundle.entries[i].name,"manuscript.xhtml"))
+        page=SDL_strndup((const char *)bundle.entries[i].data,bundle.entries[i].size);
+    assert(page && strstr(page,"Doe") && strstr(page,"2020") && strstr(page,"An authoritative book") &&
+           strstr(page,"&lt;script&gt;text&lt;/script&gt;<br/>second line") &&
+           !strstr(page,"POISON_CACHE") && !strstr(page,"cslJson"));
+    SDL_free(page); ce_bundle_free(&bundle); free(book);
+    unchanged(a,before); free(before);
     assert(!ce_document_can_undo(a->doc) && !ce_document_is_modified(a->doc));
     assert(ce_document_import(a->doc,"{\"type\":\"doc\",\"content\":[{\"type\":\"zoteroCitationBlock\",\"attrs\":{\"citationId\":\"missing\",\"cslRenderJson\":\"POISON\"}}]}",CE_FORMAT_JSON,error,sizeof error));
     before=ce_document_export_json(a->doc); assert(!publish_prepare(a,CE_PUBLISH_HTML) && *a->edit_error);
+    book=NULL;
+    assert(!publish_epub_book(a,"引文手记","2026-12-02T16:00:00Z",&book,&size) && !book && *a->edit_error);
     unchanged(a,before); free(before);
     SDL_AppQuit(a,SDL_APP_SUCCESS); return 0;
 }

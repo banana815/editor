@@ -46,7 +46,7 @@ include(cmake/SQLite.cmake)
 include(cmake/Notices.cmake)
 
 add_library(editor_core STATIC src/document.c src/document_outline.c src/document_slice.c src/note_store.c src/zotero.c src/citations.c src/library_panel.c
-  src/image_codec.c src/image_store.c src/image_publish.c src/image_clipboard.c
+  src/image_codec.c src/image_store.c src/image_publish.c src/epub_export.c src/image_clipboard.c
   src/bundle_archive.c src/workspace_backup.c src/document_diff.c
   src/bibliography_archive.c src/bibliography_selection.c
   src/citation_styles.c src/citation_digest.c src/citation_cache.c
@@ -106,7 +106,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   add_test(NAME citation_styles COMMAND test_citation_styles)
   add_test(NAME citation_style_embedding COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_citation_style_embedding.py")
-  foreach(module document_longform bundle_archive document_diff document_outline document_search document_publish writing_stats citation_digest citation_cache citation_process citation_session touch_gesture document_slice document_list_edit bibliography_archive bibliography_selection)
+  foreach(module document_longform epub_export bundle_archive document_diff document_outline document_search document_publish writing_stats citation_digest citation_cache citation_process citation_session touch_gesture document_slice document_list_edit bibliography_archive bibliography_selection)
     add_executable(test_${module} tests/test_${module}.c)
     target_link_libraries(test_${module} PRIVATE editor_core)
     add_test(NAME ${module} COMMAND test_${module})
@@ -137,7 +137,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
       add_test(NAME web_input_bridge COMMAND "${EDITOR_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_input_bridge.mjs")
     endif()
   endif()
-  foreach(test_target test_writing_positions test_article_picker test_image_store test_document_longform test_bundle_archive test_document_diff test_workspace_backup test_document_outline test_writing_store test_document_search test_document_publish test_writing_stats test_document test_document_faults test_note_store test_zotero test_citations test_citation_styles test_citation_digest test_citation_cache test_citation_process test_citation_session test_touch_gesture test_document_slice test_document_list_edit test_bibliography_archive test_bibliography_selection test_library_panel test_persistence_native test_persistence_queue)
+  foreach(test_target test_writing_positions test_article_picker test_image_store test_document_longform test_epub_export test_bundle_archive test_document_diff test_workspace_backup test_document_outline test_writing_store test_document_search test_document_publish test_writing_stats test_document test_document_faults test_note_store test_zotero test_citations test_citation_styles test_citation_digest test_citation_cache test_citation_process test_citation_session test_touch_gesture test_document_slice test_document_list_edit test_bibliography_archive test_bibliography_selection test_library_panel test_persistence_native test_persistence_queue)
     if(NOT TARGET ${test_target})
       continue()
     endif()

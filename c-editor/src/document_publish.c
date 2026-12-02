@@ -1,44 +1,47 @@
 #include "document_publish.h"
 #include "cJSON.h"
+#include <expat.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define LIMIT ((size_t)16*1024*1024)
-typedef struct { char *data; size_t size, capacity; bool failed; } PublishBuffer;
-typedef struct { CePublishAtomHtml atom; void *context; CePublishImageUrl image; void *image_context; char *error; size_t capacity; } Publisher;
+#include "publish_buffer.h"
+typedef struct {
+    CePublishAtomHtml atom; void *context;
+    CePublishImageUrl image; void *image_context;
+    char *error; size_t capacity;
+    bool xhtml;
+    size_t headings;
+} Publisher;
 static bool publish_fail(Publisher *p,const char *message) {
     if(p->error && p->capacity) snprintf(p->error,p->capacity,"%s",message);
     return false;
 }
-static bool putn(PublishBuffer *b,const char *s,size_t n) {
-    if(b->failed || n>LIMIT-b->size) { b->failed=true; return false; }
-    size_t needed=b->size+n+1;
-    if(needed>b->capacity) {
-        size_t cap=b->capacity?b->capacity:128;
-        while(cap<needed) cap=cap>LIMIT/2?LIMIT+1:cap*2;
-        char *next=realloc(b->data,cap);
-        if(!next) { b->failed=true; return false; }
-        b->data=next; b->capacity=cap;
-    }
-    memcpy(b->data+b->size,s,n); b->size+=n; b->data[b->size]=0; return true;
-}
-static bool puts_b(PublishBuffer *b,const char *s) { return putn(b,s,strlen(s)); }
 static const cJSON *item(const cJSON *n,const char *key) { return cJSON_GetObjectItemCaseSensitive(n,key); }
 static const char *value(const cJSON *n,const char *key) {
     const cJSON *v=item(n,key); return cJSON_IsString(v)?v->valuestring:"";
 }
-static bool escape(PublishBuffer *b,const char *s,bool markdown) {
+typedef enum { HTML_TEXT, XHTML_TEXT, MARKDOWN_TEXT, ATTRIBUTE, HTML_CODE, XHTML_CODE } EscapeMode;
+static bool escape(PublishBuffer *b,const char *s,EscapeMode mode) {
     for(;*s;s++) {
         if(*s=='&') puts_b(b,"&amp;");
         else if(*s=='<') puts_b(b,"&lt;");
         else if(*s=='>') puts_b(b,"&gt;");
         else if(*s=='\"') puts_b(b,"&quot;");
-        else if(*s=='\n') puts_b(b,markdown?"  \n":"<br>");
+        else if(*s=='\n') {
+            switch(mode) {
+                case HTML_TEXT: puts_b(b,"<br>"); break;
+                case XHTML_TEXT: puts_b(b,"<br/>"); break;
+                case MARKDOWN_TEXT: puts_b(b,"  \n"); break;
+                case ATTRIBUTE: puts_b(b,"&#10;"); break;
+                case HTML_CODE: case XHTML_CODE: puts_b(b,"\n"); break;
+            }
+        } else if(*s=='\t' && mode==ATTRIBUTE) puts_b(b,"&#9;");
+        else if(*s=='\r' && (mode==ATTRIBUTE || mode==XHTML_CODE || mode==XHTML_TEXT)) puts_b(b,"&#13;");
         else {
-            if(markdown && strchr("\\`*_{}[]()#+-.!|~=",*s)) puts_b(b,"\\");
+            if(mode==MARKDOWN_TEXT && strchr("\\`*_{}[]()#+-.!|~=",*s)) puts_b(b,"\\");
             putn(b,s,1);
         }
     }
@@ -79,7 +82,7 @@ static bool valid_block_child(Publisher *p,const cJSON *parent,const cJSON *chil
 static bool inline_node(Publisher *p,PublishBuffer *b,const cJSON *node,bool markdown,unsigned depth) {
     const char *type=value(node,"type");
     if(depth>64) return publish_fail(p,"文档层级过深，无法发布");
-    if(!strcmp(type,"hardBreak")) return puts_b(b,markdown?"  \n":"<br>");
+    if(!strcmp(type,"hardBreak")) return puts_b(b,markdown?"  \n":p->xhtml?"<br/>":"<br>");
     if(strcmp(type,"text") || !cJSON_IsString(item(node,"text")))
         return publish_fail(p,"包含不支持的行内内容，请使用 JSON 保留原文");
     const cJSON *marks=item(node,"marks"),*mark;
@@ -102,15 +105,15 @@ static bool inline_node(Publisher *p,PublishBuffer *b,const cJSON *node,bool mar
             else {
                 if(!safe_color(color)) return publish_fail(p,"包含无法安全发布的颜色格式");
                 puts_b(b,!strcmp(mt,"highlight")?"<mark style=\"background-color:":"<span style=\"color:");
-                escape(b,color,false); puts_b(b,"\">");
+                escape(b,color,ATTRIBUTE); puts_b(b,"\">");
             }
         } else if(!strcmp(mt,"link")) {
             const char *href=value(a,"href");
             if(!safe_link(href)) return publish_fail(p,"包含不支持或不安全的链接，请先修改链接");
-            puts_b(b,"<a href=\""); escape(b,href,false); puts_b(b,"\">");
+            puts_b(b,"<a href=\""); escape(b,href,ATTRIBUTE); puts_b(b,"\">");
         } else return publish_fail(p,"包含不支持的文本格式，请使用 JSON 保留原文");
     }
-    escape(b,text,markdown);
+    escape(b,text,markdown?MARKDOWN_TEXT:p->xhtml?XHTML_TEXT:HTML_TEXT);
     for(int i=cJSON_GetArraySize(marks)-1;i>=0;i--) {
         const char *mt=value(cJSON_GetArrayItem(marks,i),"type");
         puts_b(b,!strcmp(mt,"bold")?(md_marks?"**":"</strong>"):
@@ -146,11 +149,14 @@ static bool image_node(Publisher *p,PublishBuffer *b,const cJSON *node) {
     bool safe=!strncmp(url,"data:image/png;base64,",22) || !strncmp(url,"data:image/jpeg;base64,",23) ||
         !strncmp(url,"data:image/bmp;base64,",22) || (!strncmp(url,"assets/",7) && safe_link(url));
     if(!safe) { free(url); return publish_fail(p,"图片发布地址无效"); }
-    puts_b(b,"<figure><img src=\""); escape(b,url,false); free(url); puts_b(b,"\" alt=\""); escape(b,alt,false);
+    if(p->xhtml && strncmp(url,"assets/",7)) {
+        free(url); return publish_fail(p,"EPUB 图片须打包为本地资源");
+    }
+    puts_b(b,"<figure><img src=\""); escape(b,url,ATTRIBUTE); free(url); puts_b(b,"\" alt=\""); escape(b,alt,p->xhtml?ATTRIBUTE:HTML_TEXT);
     puts_b(b,"\" style=\"max-width:100%;height:auto\"");
     if(width && width->valueint) { char n[40]; snprintf(n,sizeof n," width=\"%d\"",width->valueint); puts_b(b,n); }
-    puts_b(b,">");
-    if(*caption) { puts_b(b,"<figcaption>"); escape(b,caption,false); puts_b(b,"</figcaption>"); }
+    puts_b(b,p->xhtml?"/>":">");
+    if(*caption) { puts_b(b,"<figcaption>"); escape(b,caption,p->xhtml?XHTML_TEXT:HTML_TEXT); puts_b(b,"</figcaption>"); }
     return puts_b(b,"</figure>\n");
 }
 static bool code_text(Publisher *p,PublishBuffer *b,const cJSON *node,bool html) {
@@ -161,7 +167,7 @@ static bool code_text(Publisher *p,PublishBuffer *b,const cJSON *node,bool html)
         if(!strcmp(type,"hardBreak")) { puts_b(b,"\n"); continue; }
         if(strcmp(type,"text") || !cJSON_IsString(item(child,"text")) || cJSON_GetArraySize(item(child,"marks"))) return publish_fail(p,"代码块格式无效");
         if(!html) puts_b(b,text);
-        else for(;*text;text++) { if(*text=='\n') puts_b(b,"\n"); else { char one[]={*text,0}; escape(b,one,false); } }
+        else escape(b,text,p->xhtml?XHTML_CODE:HTML_CODE);
     }
     return !b->failed;
 }
@@ -171,8 +177,15 @@ static bool html_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsigned d
     const cJSON *attrs=item(node,"attrs"),*content=item(node,"content"),*child;
     if(!strcmp(type,"zoteroCitationBlock") || !strcmp(type,"zoteroEndnoteSection")) return atom(p,b,node);
     if(!strcmp(type,"image")) return image_node(p,b,node);
-    if(!strcmp(type,"horizontalRule")) return puts_b(b,"<hr>\n");
-    if(!strcmp(type,"codeBlock")) return puts_b(b,"<pre><code>") && code_text(p,b,node,true) && puts_b(b,"</code></pre>\n");
+    if(!strcmp(type,"horizontalRule")) return puts_b(b,p->xhtml?"<hr/>\n":"<hr>\n");
+    if(!strcmp(type,"codeBlock")) {
+        const char *lang=value(attrs,"language");
+        puts_b(b,"<pre><code");
+        if(p->xhtml && *lang) {
+            puts_b(b," class=\"language-"); escape(b,lang,ATTRIBUTE); puts_b(b,"\"");
+        }
+        return puts_b(b,">") && code_text(p,b,node,true) && puts_b(b,"</code></pre>\n");
+    }
     if(!strcmp(type,"blockquote")) tag="blockquote";
     else if(!strcmp(type,"paragraph")) tag="p";
     else if(!strcmp(type,"heading")) {
@@ -186,6 +199,11 @@ static bool html_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsigned d
     else if(strcmp(type,"doc") || depth) return publish_fail(p,"包含不支持的文档结构，请使用 JSON 保留原文");
     if(tag) {
         puts_b(b,"<"); puts_b(b,tag);
+        if(p->xhtml && !strcmp(type,"heading")) {
+            char id[48];
+            snprintf(id,sizeof id," id=\"section-%zu\"",++p->headings);
+            puts_b(b,id);
+        }
         const char *align=value(attrs,"textAlign");
         if(*align) {
             if(strcmp(align,"left") && strcmp(align,"right") && strcmp(align,"center") && strcmp(align,"justify"))
@@ -281,23 +299,97 @@ static bool markdown_node(Publisher *p,PublishBuffer *b,const cJSON *node,unsign
         if(!valid_block_child(p,node,child) || !markdown_node(p,b,child,depth+1)) return false;
     return !b->failed;
 }
+#define XHTML_NS "http://www.w3.org/1999/xhtml"
+typedef struct {
+    XML_Parser parser;
+    size_t headings;
+    bool inside_link;
+    const char *problem;
+} XhtmlCheck;
+
+static bool xhtml_link_target(const char *href,size_t headings) {
+    if(!safe_link(href)) return false;
+    if(prefix_ci(href,"http://") || prefix_ci(href,"https://")) {
+        const char *host=strstr(href,"://")+3;
+        return *host && *host!='/' && *host!='?' && *host!='#';
+    }
+    if(prefix_ci(href,"mailto:")) return href[7]!=0;
+    if(strncmp(href,"#section-",9) || href[9]<'1' || href[9]>'9') return false;
+    size_t n=0;
+    for(const char *p=href+9;*p;p++) {
+        if(*p<'0' || *p>'9' || n>headings/10) return false;
+        n=n*10+(unsigned)(*p-'0');
+    }
+    return n<=headings;
+}
+static bool xhtml_link_encoding(const char *href) {
+    for(const unsigned char *p=(const unsigned char *)href;*p;p++) {
+        if(*p<=0x20) return false;
+        if(*p=='%') {
+            if(!isxdigit(p[1]) || !isxdigit(p[2])) return false;
+            p+=2;
+        }
+    }
+    return true;
+}
+
+static void XMLCALL xhtml_start(void *context,const char *name,const char **attributes) {
+    if(strcmp(name,XHTML_NS "|a")) return;
+    XhtmlCheck *check=context;
+    if(check->inside_link) check->problem="EPUB 不支持嵌套的链接";
+    check->inside_link=true;
+    for(size_t i=0;attributes[i];i+=2) {
+        if(strcmp(attributes[i],"href")) continue;
+        if(!xhtml_link_encoding(attributes[i+1]))
+            check->problem="EPUB 链接含空白或无效的百分号编码，请将空格写为 %20，百分号写为 %25";
+        else if(!xhtml_link_target(attributes[i+1],check->headings))
+            check->problem="EPUB 链接找不到目标，请使用完整网址、邮件地址或本书的 #section-N 章节链接";
+    }
+    if(check->problem) XML_StopParser(check->parser,XML_FALSE);
+}
+static void XMLCALL xhtml_end(void *context,const char *name) {
+    if(!strcmp(name,XHTML_NS "|a")) ((XhtmlCheck *)context)->inside_link=false;
+}
+
+/* XML 1.0 also restricts Unicode characters in text and attributes. Check
+ * the assembled fragment, including fresh citation/bibliography markup, in
+ * the namespace in which the packaging layer will embed it. */
+static bool validate_xhtml(Publisher *p,const PublishBuffer *body) {
+    XhtmlCheck check={.parser=XML_ParserCreateNS("UTF-8",'|'),.headings=p->headings};
+    if(!check.parser) return publish_fail(p,"内存不足，无法校验 EPUB 正文");
+    XML_SetUserData(check.parser,&check);
+    XML_SetElementHandler(check.parser,xhtml_start,xhtml_end);
+    const char root[]="<body xmlns=\"" XHTML_NS "\">";
+    bool ok=XML_Parse(check.parser,root,(int)sizeof root-1,XML_FALSE)==XML_STATUS_OK;
+    for(size_t offset=0;ok && offset<body->size;) {
+        size_t chunk=body->size-offset;
+        if(chunk>32768) chunk=32768;
+        ok=XML_Parse(check.parser,body->data+offset,(int)chunk,XML_FALSE)==XML_STATUS_OK;
+        offset+=chunk;
+    }
+    if(ok) ok=XML_Parse(check.parser,"</body>",7,XML_TRUE)==XML_STATUS_OK;
+    XML_ParserFree(check.parser);
+    return ok || publish_fail(p,check.problem?check.problem:"正文或引文含有 XML 不支持的字符或格式，无法导出 EPUB");
+}
 char *ce_document_publish(const CeDocument *document,CePublishFormat format,CePublishAtomHtml resolver,
                           void *context,char *error,size_t capacity) {
     return ce_document_publish_images(document,format,resolver,context,NULL,NULL,error,capacity);
 }
 char *ce_document_publish_images(const CeDocument *document,CePublishFormat format,CePublishAtomHtml resolver,
                                  void *context,CePublishImageUrl images,void *image_context,char *error,size_t capacity) {
-    Publisher p={resolver,context,images,image_context,error,capacity}; PublishBuffer out={0};
+    Publisher p={resolver,context,images,image_context,error,capacity,format==CE_PUBLISH_XHTML,0};
+    PublishBuffer out={0};
     if(error && capacity) *error=0;
     if(!document) { publish_fail(&p,"没有可发布的文档"); return NULL; }
     char *json=ce_document_export_json(document);
-    if(!json || strlen(json)>LIMIT) { free(json); publish_fail(&p,"文档过大或内存不足，未发布"); return NULL; }
+    if(!json || strlen(json)>CE_PUBLISH_LIMIT) { free(json); publish_fail(&p,"文档过大或内存不足，未发布"); return NULL; }
     cJSON *root=cJSON_Parse(json); free(json);
     bool ok=root && !strcmp(value(root,"type"),"doc") &&
-        (format==CE_PUBLISH_HTML?html_node(&p,&out,root,0):
+        (format==CE_PUBLISH_HTML || p.xhtml?html_node(&p,&out,root,0):
          format==CE_PUBLISH_MARKDOWN && markdown_node(&p,&out,root,0));
     cJSON_Delete(root);
     if(ok) ok=puts_b(&out,"");
+    if(ok && p.xhtml) ok=validate_xhtml(&p,&out);
     if(!ok) {
         free(out.data);
         if(!error || !capacity || !*error) publish_fail(&p,"内存不足、输出过大或格式无效，未发布");

@@ -11,6 +11,37 @@ static size_t image_index(App *a) {
 static void unchanged(App *a,const char *expected) {
     char *actual=ce_document_export_json(a->doc);assert(actual && !strcmp(actual,expected));free(actual);
 }
+static void check_epub_bmp(App *a) {
+    char uri[83],error[256],title[]="岸边与颜色";
+    CeImageInfo info;
+    assert(ce_image_store_add(&a->images.store,image_bmp,sizeof image_bmp,uri,&info));
+    char *node=ce_image_node_json(uri,"红绿","插图",0),*json=NULL;
+    assert(node && SDL_asprintf(&json,"{\"type\":\"doc\",\"content\":[%s,%s]}",node,node)>0);
+    assert(ce_document_import(a->doc,json,CE_FORMAT_JSON,error,sizeof error));
+    sync_view(a);
+    free(node); SDL_free(json);
+    char *before=ce_document_export_json(a->doc);
+    unsigned char *book=NULL; size_t size=0;
+    assert(publish_epub_book(a,title,"2026-12-02T09:12:07Z",&book,&size));
+    CeBundle bundle={0};
+    assert(ce_bundle_read(book,size,&bundle,error,sizeof error));
+    int resources=0;
+    for(size_t i=0;i<bundle.count;i++) {
+        const CeBundleEntry *e=&bundle.entries[i];
+        if(strncmp(e->name,"assets/",7)) continue;
+        ++resources;
+        assert(!strcmp(strrchr(e->name,'.'),".png"));
+        unsigned char *rgba=NULL;
+        assert(ce_image_decode(e->data,e->size,&info,&rgba,error,sizeof error));
+        const unsigned char colors[]={255,0,0,255,0,255,0,255};
+        assert(info.width==2 && info.height==1 && !strcmp(info.extension,"png") &&
+               !memcmp(rgba,colors,sizeof colors));
+        free(rgba);
+    }
+    assert(resources==1);
+    unchanged(a,before);
+    ce_bundle_free(&bundle); free(book); free(before);
+}
 int main(int argc,char **argv) {
     assert(argc>=3);void *state=NULL;char *args[]={"image-test","--notes",argv[1],"--font",argv[2]};
     assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE);App *a=state;char error[256];
@@ -38,6 +69,7 @@ int main(int argc,char **argv) {
     before=ce_document_export_json(a->doc);assert(!images_receive(a,image_jpeg,sizeof image_jpeg));unchanged(a,before);free(before);
     image_index(a);images_property_prompt(a,2);before=ce_document_export_json(a->doc);
     assert(images_prompt_accept(a,"99999"));unchanged(a,before);free(before);a->prompt_mode=PROMPT_NONE;
+    check_epub_bmp(a);
     free(a->active);a->active=NULL;SDL_AppQuit(a,SDL_APP_SUCCESS);
     puts("Image insertion undo, metadata editing, actual rendering, snapshot guards and safe publication passed");return 0;
 }
