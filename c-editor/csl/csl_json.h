@@ -49,4 +49,8 @@ bool ce_csl_json_parse_strict_with_numbers(const char *text, size_t size, cJSON 
 char *ce_csl_json_print_exact(const cJSON *value);
 char *ce_csl_json_print_exact_with_limit(const cJSON *value, size_t max_bytes);
 
+/* FNV-1a 64 over the same compact bytes (excluding the NUL). Streams once
+ * without allocating. Uses the print limits and leaves *hash intact on error. */
+bool ce_csl_json_hash_exact_with_limit(const cJSON *value, size_t max_bytes, uint64_t *hash);
+
 #endif

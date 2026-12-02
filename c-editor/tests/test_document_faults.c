@@ -178,6 +178,46 @@ static void sweep_exact_json_export(void) {
     fault_free(before); ce_document_free(d); assert(!fault_live && !fault_bytes);
     printf("document exact-integer JSON export: %zu sticky allocation failures passed\n",calls);
 }
+static void check_idle_dirty(CeDocument *d,bool expected) {
+    size_t calls=fault_calls,rejected=fault_rejected,bytes=fault_bytes;
+    fault_at=calls+1;
+    for(int i=0;i<1000;i++) assert(ce_document_is_modified(d)==expected);
+    fault_at=0;
+    assert(fault_calls==calls && fault_rejected==rejected && fault_bytes==bytes);
+}
+static void test_dirty_savepoint(void) {
+    const char *saved="{\"type\":\"doc\",\"legacy\":4503599627370501,"
+        "\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"same\"}]}]}";
+    const char *other="{\"type\":\"doc\",\"legacy\":4503599627370502,"
+        "\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"same\"}]}]}";
+    CeDocument *d=ce_document_new(); assert(d && ce_document_import(d,saved,CE_FORMAT_JSON,NULL,0));
+    check_idle_dirty(d,false);
+    assert(ce_document_insert(d,4,"文")); check_idle_dirty(d,true);
+    assert(ce_document_delete(d,4,7)); check_idle_dirty(d,false);
+    assert(ce_document_undo(d)); check_idle_dirty(d,true);
+    assert(ce_document_redo(d)); check_idle_dirty(d,false);
+    assert(ce_document_apply_json(d,other) && !strcmp(ce_document_text(d),"same")); check_idle_dirty(d,true);
+    uint64_t revision=ce_document_revision(d);
+    fault_at=fault_calls+1; ce_document_mark_saved(d); fault_at=0;
+    assert(ce_document_revision(d)==revision); check_idle_dirty(d,true);
+    assert(ce_document_undo(d)); check_idle_dirty(d,false);
+    assert(ce_document_redo(d)); check_idle_dirty(d,true);
+    ce_document_mark_saved(d); check_idle_dirty(d,false);
+    assert(ce_document_apply_json(d,saved)); check_idle_dirty(d,true);
+    assert(ce_document_undo(d)); check_idle_dirty(d,false);
+    ce_document_free(d); assert(!fault_live && !fault_bytes);
+
+    /* Fail the final export allocation after an in-place style change. The
+     * same persistent OOM also prevents reconstruction of the original tree. */
+    d=ce_document_new(); assert(d);
+    fault_calls=0; assert(ce_document_set_alignment(d,0,0,"center")); size_t last=fault_calls;
+    ce_document_free(d); d=ce_document_new(); assert(d);
+    fault_calls=fault_rejected=0; fault_at=last;
+    assert(!ce_document_set_alignment(d,0,0,"center")); fault_at=0;
+    assert(fault_rejected>=2); check_idle_dirty(d,true);
+    char *actual=ce_document_export_json(d); assert(actual && strstr(actual,"center"));
+    fault_free(actual); ce_document_free(d); assert(!fault_live && !fault_bytes);
+}
 static void sweep_constructor(void) {
     fault_calls=0;
     CeDocument *d=ce_document_new(); assert(d);
@@ -196,7 +236,7 @@ static void sweep_constructor(void) {
 }
 int main(void) {
     cJSON_Hooks hooks={fault_malloc,fault_free};cJSON_InitHooks(&hooks);
-    sweep_constructor();
+    sweep_constructor(); test_dirty_savepoint();
     sweep(APPLY,false);sweep(APPLY_EMPTY,false);sweep(UNDO,false);sweep(REDO,false);sweep(UNDO,true);
     sweep(IMPORT_METADATA,false);sweep_metadata_export();sweep_exact_json_export();
     cJSON_InitHooks(NULL);

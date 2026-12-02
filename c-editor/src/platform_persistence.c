@@ -17,6 +17,7 @@ static PersistRequest *queued_tail;
 static PersistRequest *active_head;
 static bool flushing;
 static bool delivering_callbacks;
+static bool preferences_queued,preferences_flushing,preferences_retry;
 static char flush_error[768];
 
 EM_JS(void, platform_storage_js_pending, (int pending), {
@@ -61,18 +62,20 @@ EM_JS(void, platform_storage_js_begin, (char *message, int capacity), {
 
 bool platform_persist_pending(void)
 {
-    return flushing || delivering_callbacks || queued_head != NULL;
+    return active_head != NULL || delivering_callbacks || queued_head != NULL;
 }
 
 static void start_next_flush(void)
 {
-    if (flushing || delivering_callbacks || queued_head == NULL) return;
+    if (flushing || delivering_callbacks || (!queued_head && !preferences_queued)) return;
     active_head = queued_head;
     queued_head = NULL;
     queued_tail = NULL;
     flushing = true;
+    preferences_flushing=preferences_queued;
+    preferences_queued=false;
     flush_error[0] = '\0';
-    platform_storage_js_pending(1);
+    platform_storage_js_pending(platform_persist_pending());
     platform_storage_js_begin(flush_error, (int)sizeof(flush_error));
 }
 
@@ -87,6 +90,9 @@ EMSCRIPTEN_KEEPALIVE void platform_persistence_complete(int success)
     request = active_head;
     active_head = NULL;
     flushing = false;
+    if(success) preferences_retry=false;
+    else if(preferences_flushing) preferences_retry=true;
+    preferences_flushing=false;
     delivering_callbacks = true;
     message = success ? "" : (flush_error[0] ? flush_error :
         "Browser storage could not be saved. Keep this page open and retry, "
@@ -106,6 +112,13 @@ EMSCRIPTEN_KEEPALIVE void platform_persistence_complete(int success)
      * affects only its batch; subsequent writes still get their own attempt. */
     start_next_flush();
     platform_storage_js_pending(platform_persist_pending() ? 1 : 0);
+}
+
+void platform_persist_preferences(bool changed) {
+    if(!changed && !preferences_retry) return;
+    preferences_retry=false;
+    preferences_queued=true;
+    start_next_flush();
 }
 
 void platform_persist(PlatformPersistCallback callback, void *userdata)
@@ -129,6 +142,8 @@ void platform_persist(PlatformPersistCallback callback, void *userdata)
 }
 
 #else
+
+void platform_persist_preferences(bool changed) { (void)changed; }
 
 void platform_persist(PlatformPersistCallback callback, void *userdata)
 {

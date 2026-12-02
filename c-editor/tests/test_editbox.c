@@ -1,4 +1,6 @@
 #include "editbox.h"
+#include "text_raster.h"
+#include <SDL3_ttf/SDL_textengine.h>
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -58,7 +60,7 @@ static void probe_selection(void *p,int start,int end,EditBoxRectCallback callba
 static bool probe_draw(void *p,float x,float y,int start,int end) {
     (void)x; (void)y; (void)start; (void)end; ((HookProbe*)p)->draws++; return true;
 }
-static const EditBoxLayout probe_hooks={probe_prepare,probe_caret,probe_hit,probe_step,probe_selection,probe_draw};
+static const EditBoxLayout probe_hooks={probe_prepare,probe_caret,probe_hit,probe_step,probe_selection,probe_draw,NULL};
 static void test_layout_hooks(EditBox *edit) {
     assert(EditBox_SetText(edit,"abcd"));
     HookProbe probe={true,0,0,0}; EditBox_SetLayout(edit,&probe_hooks,&probe);
@@ -146,6 +148,139 @@ static void test_keyboard_boundaries(EditBox *edit) {
         key_mod(edit,SDLK_RIGHT,mod); assert(edit->cursor==18);
         select_range(edit,0,3); key_mod(edit,SDLK_DELETE,mod); expect(edit," two\nthree four");
     }
+}
+
+/* Negative text offsets ask SDL_ttf to crop the first glyph's source. Compare
+ * its remaining strokes to the same glyph cropped by the renderer at 2x. */
+static void test_cropped_glyph(EditBox *edit) {
+    SDL_Renderer *renderer=edit->renderer;
+    assert(EditBox_SetText(edit,"墨"));
+    assert(TTF_SetTextColor(edit->text,0,0,0,255));
+    SDL_Rect clip={31,29,30,30},pixels={62,58,60,60};
+    assert(SDL_SetRenderDrawColor(renderer,255,255,255,255) && SDL_RenderClear(renderer));
+    assert(SDL_SetRenderClipRect(renderer,&clip));
+    assert(ce_draw_text_sharp(renderer,edit->text,25,20)==1);
+    assert(SDL_SetRenderClipRect(renderer,NULL));
+    SDL_Surface *reference=SDL_RenderReadPixels(renderer,&pixels); assert(reference);
+    assert(SDL_RenderClear(renderer));
+    assert(TTF_SetTextPosition(edit->text,-6,-9));
+    assert(ce_draw_text_sharp(renderer,edit->text,31,29)==1);
+    TTF_TextData *data=edit->text->internal;
+    assert(data->num_ops==1 && data->ops[0].cmd==TTF_DRAW_COMMAND_COPY);
+    assert(data->ops[0].copy.src.x>0 && data->ops[0].copy.src.y>0);
+    SDL_Surface *cropped=SDL_RenderReadPixels(renderer,&pixels); assert(cropped);
+    int ink=0,error=0;
+    for(int y=0;y<reference->h;y++) for(int x=0;x<reference->w;x++) {
+        Uint8 a,b;
+        assert(SDL_ReadSurfacePixel(reference,x,y,&a,NULL,NULL,NULL));
+        assert(SDL_ReadSurfacePixel(cropped,x,y,&b,NULL,NULL,NULL));
+        ink+=255-a; error+=SDL_abs((int)a-b);
+    }
+    /* Source texels round independently in the software texture sampler. */
+    assert(ink>0 && error<ink/4);
+    SDL_DestroySurface(reference); SDL_DestroySurface(cropped);
+    assert(TTF_SetTextPosition(edit->text,0,0));
+}
+
+static bool same_pixels(const SDL_Surface *a,const SDL_Surface *b) {
+    if(a->format!=b->format || a->w!=b->w || a->h!=b->h) return false;
+    for(int y=0;y<a->h;y++) {
+        const Uint8 *row_a=(const Uint8 *)a->pixels+y*a->pitch;
+        const Uint8 *row_b=(const Uint8 *)b->pixels+y*b->pitch;
+        if(memcmp(row_a,row_b,(size_t)a->w*SDL_BYTESPERPIXEL(a->format))) return false;
+    }
+    return true;
+}
+
+/* Large distinct glyphs recycle the device pages. The same string must
+ * retain its pixels after recycling, a font style change, and a reset. */
+static void test_cache_lifetime(EditBox *edit) {
+    SDL_Renderer *renderer=edit->renderer;
+    float original_size=TTF_GetFontSize(edit->font);
+    assert(TTF_SetFontSize(edit->font,64));
+    SDL_Surface *reference=NULL;
+    for(int stage=0;stage<5;stage++) {
+        if(stage==1) for(int i=0;i<160;i++) {
+            char glyph[5]; *SDL_UCS4ToUTF8((Uint32)(0x5100+i),glyph)='\0';
+            assert(TTF_SetTextString(edit->text,glyph,0));
+            assert(ce_draw_text_sharp(renderer,edit->text,4,2)==1);
+        }
+        if(stage==2) TTF_SetFontStyle(edit->font,TTF_STYLE_BOLD);
+        if(stage==3) TTF_SetFontStyle(edit->font,TTF_STYLE_NORMAL);
+        if(stage==4) ce_text_raster_reset(renderer);
+        assert(TTF_SetTextString(edit->text,"墨",0) && SDL_RenderClear(renderer));
+        assert(ce_draw_text_sharp(renderer,edit->text,4,2)==1);
+        SDL_Surface *frame=SDL_RenderReadPixels(renderer,NULL); assert(frame);
+        if(!reference) reference=frame;
+        else {
+            assert(same_pixels(frame,reference)==(stage!=2));
+            SDL_DestroySurface(frame);
+        }
+    }
+    SDL_DestroySurface(reference);
+    assert(TTF_SetFontSize(edit->font,original_size));
+}
+
+/* Same logical field at 1x and 2x; only rasterized glyphs should differ.
+ * The native IME receives physical window coordinates for the logical caret. */
+static void test_density(EditBox *edit) {
+    SDL_Renderer *renderer=edit->renderer;
+    SDL_FRect original=edit->rect;
+    edit->rect=(SDL_FRect){5,3,128,84};
+    EditBox_SetFocus(edit,false);
+    assert(EditBox_SetText(edit,"墨色 Mixed case 中文"));
+    assert(TTF_SetTextWrapWidth(edit->text,110));
+    assert(TTF_SetTextColor(edit->text,23,31,39,255));
+    SDL_FRect expected;
+    assert(EditBox_CaretRect(edit,6,&expected));
+    for(int scale=1;scale<=2;scale++) {
+        assert(SDL_SetRenderLogicalPresentation(renderer,320/scale,200/scale,SDL_LOGICAL_PRESENTATION_STRETCH));
+        assert(SDL_fabsf(ce_text_pixel_density(renderer)-scale)<.01f);
+        assert(SDL_SetRenderDrawColor(renderer,255,255,255,255) && SDL_RenderClear(renderer));
+        assert(TTF_DrawRendererText(edit->text,edit->rect.x,edit->rect.y));
+        SDL_Surface *stock=SDL_RenderReadPixels(renderer,NULL); assert(stock);
+        assert(SDL_SetRenderDrawColor(renderer,255,255,255,255) && SDL_RenderClear(renderer));
+        EditBox_Draw(edit);
+        SDL_Surface *actual=SDL_RenderReadPixels(renderer,NULL); assert(actual);
+        assert(same_pixels(actual,stock)==(scale==1));
+        SDL_DestroySurface(stock); SDL_DestroySurface(actual);
+        SDL_FRect caret;
+        assert(EditBox_CaretRect(edit,6,&caret) && !memcmp(&caret,&expected,sizeof caret));
+    }
+    SDL_Event click; SDL_zero(click);
+    click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;
+    click.button.windowID=SDL_GetWindowID(edit->window);
+    click.button.button=SDL_BUTTON_LEFT;
+    click.button.x=2*(edit->rect.x+expected.x);
+    click.button.y=2*(edit->rect.y+expected.y+expected.h/2);
+    assert(SDL_ConvertEventToRenderCoordinates(renderer,&click));
+    assert(EditBox_HandleEvent(edit,&click) && edit->cursor==6);
+    click.type=SDL_EVENT_MOUSE_BUTTON_UP;
+    assert(EditBox_HandleEvent(edit,&click));
+    preedit(edit,"ni");
+    const char *words[]={"你","拟"};
+    SDL_Event candidates; SDL_zero(candidates);
+    candidates.type=SDL_EVENT_TEXT_EDITING_CANDIDATES;
+    candidates.edit_candidates.num_candidates=2;
+    candidates.edit_candidates.candidates=words;
+    candidates.edit_candidates.horizontal=true;
+    EditBox_HandleEvent(edit,&candidates); assert(edit->candidates);
+    SDL_Rect clip={5,3,128,84};
+    assert(SDL_SetRenderClipRect(renderer,&clip));
+    EditBox_Draw(edit);
+    SDL_Rect after,ime;
+    assert(SDL_GetRenderClipRect(renderer,&after) && !memcmp(&clip,&after,sizeof clip));
+    assert(SDL_GetTextInputArea(edit->window,&ime,NULL));
+    assert(ime.x==SDL_roundf(edit->cursor_rect.x*2) && ime.y==SDL_roundf(edit->cursor_rect.y*2));
+    assert(ime.w==2 && ime.h==SDL_ceilf(edit->cursor_rect.h*2));
+    assert(SDL_SetRenderClipRect(renderer,NULL));
+    test_cropped_glyph(edit);
+    test_cache_lifetime(edit);
+    assert(SDL_SetRenderLogicalPresentation(renderer,0,0,SDL_LOGICAL_PRESENTATION_DISABLED));
+    EditBox_SetFocus(edit,false);
+    edit->rect=original;
+    assert(TTF_SetTextWrapWidth(edit->text,(int)original.w));
+    EditBox_SetFocus(edit,true);
 }
 
 int main(int argc, char **argv) {
@@ -270,6 +405,7 @@ int main(int argc, char **argv) {
     expect(edit, "another document");
     test_layout_hooks(edit);
     test_keyboard_boundaries(edit);
+    test_density(edit);
     assert(EditBox_SetText(edit,"another document"));
     select_range(edit, 0, 7);
     preedit(edit, "unfinished"); /* Destroy frees active composition snapshot. */

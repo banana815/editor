@@ -112,7 +112,7 @@ EMSCRIPTEN_KEEPALIVE void platform_web_input_push(int kind, char *text) {
     WebInput *input = malloc(sizeof(*input));
     if (!input) { free(text); return; }
     *input = (WebInput){kind, text, NULL};
-    SDL_Event event = {0};
+    SDL_Event event; SDL_zero(event);
     event.type = input_event; event.user.data1 = input;
     if (!input_event || !SDL_PushEvent(&event)) { free(text); free(input); return; }
     if (tail) tail->next = input; else head = input;
@@ -217,15 +217,27 @@ EM_JS(void, init_js, (void), {
     // Toolbar clicks can leave DOM focus on the canvas while SDL retains the
     // selection. Route clipboard shortcuts before SDL's global key listener.
     window.addEventListener('keydown', function(e) {
-        if (!ownsFocus() || composing || e.isComposing || e.keyCode === 229) return;
+        if (composing || e.isComposing || e.keyCode === 229) return;
+        var command = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+        var heading = e.altKey && (/^[0-6]$/.test(key) || /^Digit[0-6]$/.test(e.code || ''));
+        var workspace = !e.altKey && e.shiftKey && ['e','f','l','o','t','p','m'].includes(key);
+        var editorKey = !e.altKey && ['k','f','g','h'].includes(key);
+        var functionKey = !e.altKey && (e.key === 'F3' || (!command && e.key === 'F8'));
+        if (target===3 && document.activeElement===canvas) {
+            // C handles menu navigation. Keep Tab in the menu and leave the
+            // textarea inactive so arrow keys and Space cannot edit the note.
+            if (['Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End',' ','Enter','Escape'].includes(e.key) ||
+                functionKey || (command && (heading || workspace || editorKey ||
+                (!e.altKey && ['b','i','u','n','s','z','y','p'].includes(key))))) e.preventDefault();
+            return;
+        }
+        // Quick open, outline and tools are available in an empty workspace too.
+        if (command && !e.altKey && ((!e.shiftKey && key==='p') || (e.shiftKey && (key==='t' || key==='o' || key==='l'))) &&
+            (document.activeElement === canvas || ownsFocus())) e.preventDefault();
+        if (!ownsFocus()) return;
         // SDL owns writing commands, including when toolbar clicks leave focus
         // on the canvas. Cancel browser actions without stopping SDL delivery.
-        var command = e.ctrlKey || e.metaKey;
-        var heading = e.altKey && (/^[0-6]$/.test(e.key) || /^Digit[0-6]$/.test(e.code || ''));
-        var workspace = !e.altKey && e.shiftKey && ['f','o','t','p','m'].includes(e.key.toLowerCase());
-        var replace = !e.altKey && e.key.toLowerCase() === 'h';
-        var link = !e.altKey && e.key.toLowerCase() === 'k';
-        if (command && (heading || workspace || replace || link)) e.preventDefault();
+        if ((command && (heading || workspace || editorKey)) || functionKey) e.preventDefault();
         if ((e.ctrlKey || e.metaKey) && !e.altKey && ['c','x','v'].includes(e.key.toLowerCase())) {
             input.focus({preventScroll:true}); e.stopPropagation();
             if (e.key.toLowerCase() !== 'v') {
@@ -348,7 +360,9 @@ EM_JS(void, init_js, (void), {
         input.value = "";
     });
     input.addEventListener('blur', function() { if (composing) send(1, ""); clear(); });
+    var focusedOnTouchRelease = false;
     canvas.addEventListener('pointerdown', function(e) {
+        focusedOnTouchRelease = false;
         if (e.pointerType==='touch') _platform_web_input_pointer_begin();
     },true);
     // SDL registered its pointer listener before this bridge. Drain the queued
@@ -357,7 +371,10 @@ EM_JS(void, init_js, (void), {
         var requested=_platform_web_input_pointer_finish();
         if (!enabled) return;
         if (e.pointerType==='touch') {
-            if (requested) input.focus({preventScroll:true});
+            if (requested) {
+                input.focus({preventScroll:true});
+                focusedOnTouchRelease = document.activeElement === input;
+            }
             return;
         }
         var rect = canvas.getBoundingClientRect(), area = Module.editorInputArea;
@@ -367,6 +384,12 @@ EM_JS(void, init_js, (void), {
             input.focus({preventScroll:true});
         }
     });
+    canvas.addEventListener('touchend', function(e) {
+        // The compatibility mousedown following a tap would focus the canvas
+        // again, dismissing the keyboard SDL requested for this input owner.
+        if (focusedOnTouchRelease) e.preventDefault();
+        focusedOnTouchRelease = false;
+    }, {passive:false});
     Module.editorInputCancel = function() {
         var wasFocused = document.activeElement === input;
         // Blurring terminates native composition; discard any resulting commit.
@@ -376,7 +399,7 @@ EM_JS(void, init_js, (void), {
         if (wasFocused && enabled) input.focus({preventScroll:true});
     };
     Module.editorInputUpdate = function(next, x, y, w, h) {
-        enabled = !!next;
+        enabled = next===1 || next===2;
         Module.editorInputArea = {x:x,y:y,w:w,h:h};
         var rect = canvas.getBoundingClientRect();
         input.style.left = (rect.left + x * rect.width / canvas.width) + 'px';
@@ -385,6 +408,7 @@ EM_JS(void, init_js, (void), {
             if (document.activeElement === input) input.blur();
             clear(); target = next;
             if (enabled) input.focus({preventScroll:true});
+            else if (next===3) canvas.focus({preventScroll:true});
         }
     };
 })
@@ -453,7 +477,7 @@ bool platform_web_input_handle_event(SDL_Event *event,
     *link = input->next;
     if (tail == input) { tail = head; while (tail && tail->next) tail = tail->next; }
     if (input->kind >= 0) {
-        SDL_Event translated = {0};
+        SDL_Event translated; SDL_zero(translated);
         if (input->kind == 0 || input->kind == 5) {
             translated.type = SDL_EVENT_TEXT_INPUT; translated.text.windowID = window_id; translated.text.text = input->text;
         } else if (input->kind == 1) {

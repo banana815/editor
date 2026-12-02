@@ -1,6 +1,8 @@
 #ifndef NOTE_LAB_PLATFORM_WEB_INPUT_H
 #define NOTE_LAB_PLATFORM_WEB_INPUT_H
 #include <SDL3/SDL.h>
+/* A canvas command menu owns keys without an editable DOM input. */
+enum { PLATFORM_WEB_INPUT_MENU=3 };
 /* A native textarea supplies browser IME and mobile keyboard events. Text is
  * queued in the SDL event stream so text, navigation and confirmation keys
  * preserve their browser event order. */

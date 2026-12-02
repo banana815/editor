@@ -1,5 +1,22 @@
 #define SDL_MAIN_HANDLED 1
+#include "document.h"
+#include "rich_layout.h"
+static unsigned range_mark_reads;
+static unsigned rich_hit_reads;
+static size_t counted_rich_hit(const CeRichLayout *layout,float x,float y) {
+    ++rich_hit_reads;
+    return ce_rich_layout_hit_test(layout,x,y);
+}
+static bool counted_range_marks(const CeDocument *doc,size_t start,size_t end,
+                                const char *color,unsigned *any,unsigned *uniform) {
+    ++range_mark_reads;
+    return ce_document_range_marks(doc,start,end,color,any,uniform);
+}
+#define ce_document_range_marks counted_range_marks
+#define ce_rich_layout_hit_test counted_rich_hit
 #include "../src/app.c"
+#undef ce_rich_layout_hit_test
+#undef ce_document_range_marks
 #undef main
 #include <assert.h>
 #ifdef _MSC_VER
@@ -12,14 +29,151 @@ static void reset_editing(App *a,const char *text,CeFormat format) {
     a->edit->cursor=0; EditBox_SetFocus(a->edit,true); layout(a);
 }
 static void input_editing(App *a,const char *text) {
-    SDL_Event event={0}; event.type=SDL_EVENT_TEXT_INPUT; event.text.text=text;
+    SDL_Event event; SDL_zero(event); event.type=SDL_EVENT_TEXT_INPUT; event.text.text=text;
     assert(SDL_AppEvent(a,&event)==SDL_APP_CONTINUE);
 }
 static void key_editing(App *a,SDL_Keycode key,SDL_Keymod mod) {
-    SDL_Event event={0}; event.type=SDL_EVENT_KEY_DOWN; event.key.key=key; event.key.mod=mod;
+    SDL_Event event; SDL_zero(event); event.type=SDL_EVENT_KEY_DOWN; event.key.key=key; event.key.mod=mod;
     assert(SDL_AppEvent(a,&event)==SDL_APP_CONTINUE);
 }
 static void text_is(App *a,const char *text) { assert(!strcmp(ce_document_text(a->doc),text)); }
+static void tools_select(App *a,int anchor,int focus) {
+    a->edit->cursor=focus;
+    a->edit->highlight1=anchor==focus?-1:anchor;
+    a->edit->highlight2=anchor==focus?-1:focus;
+}
+static void test_tool_selection_state(App *a) {
+    reset_editing(a,"<p><strong>ab</strong>cd</p>",CE_FORMAT_HTML);
+    tools_select(a,4,0);
+    unsigned reads=range_mark_reads;
+    for(unsigned redraw=0;redraw<100;++redraw) {
+        assert(tool_state(a,ACT_BOLD)==TOOL_MIXED && tool_state(a,ACT_ITALIC)==TOOL_OFF);
+        assert(tool_state(a,ACT_PARAGRAPH)==TOOL_ON && tool_state(a,ACT_LEFT)==TOOL_ON);
+    }
+    assert(range_mark_reads==reads+1);
+    assert(tool_state(a,ACT_UNDO)==TOOL_DISABLED && tool_state(a,ACT_REDO)==TOOL_DISABLED);
+    action(a,ACT_BOLD);
+    assert(tool_state(a,ACT_BOLD)==TOOL_ON && (ce_document_style_at(a->doc,3).marks&CE_MARK_BOLD));
+    action(a,ACT_BOLD);
+    assert(tool_state(a,ACT_BOLD)==TOOL_OFF && !(ce_document_style_at(a->doc,0).marks&CE_MARK_BOLD));
+    action(a,ACT_UNDO);
+    assert(tool_state(a,ACT_BOLD)==TOOL_ON && tool_state(a,ACT_REDO)==TOOL_OFF);
+
+    reset_editing(a,"<p>a<br><strong>B</strong>c</p>",CE_FORMAT_HTML);
+    tools_select(a,1,2); /* Hard break alone cannot receive an inline mark. */
+    assert(tool_state(a,ACT_BOLD)==TOOL_DISABLED);
+    tools_select(a,2,2);
+    assert(tool_state(a,ACT_BOLD)==TOOL_ON); /* Immediately after the break, insertion inherits B. */
+    action(a,ACT_BOLD);
+    assert(tool_state(a,ACT_BOLD)==TOOL_OFF);
+    input_editing(a,"x");
+    assert(!(ce_document_style_at(a->doc,2).marks&CE_MARK_BOLD));
+    tools_select(a,4,4); /* At the boundary between B and c, insertion inherits B on the left. */
+    assert(tool_state(a,ACT_BOLD)==TOOL_ON);
+
+    reset_editing(a,"ab",CE_FORMAT_TEXT);
+    assert(ce_document_style(a->doc,0,1,CE_MARK_COLOR,"#C74343",true));
+    assert(ce_document_style(a->doc,1,2,CE_MARK_COLOR,"#654321",true));
+    tools_select(a,2,2);
+    assert(tool_state(a,ACT_RED)==TOOL_OFF);
+    action(a,ACT_RED);
+    assert(tool_state(a,ACT_RED)==TOOL_ON);
+    assert(!strcmp(ce_document_style_at(a->doc,1).color,"#654321")); /* Pending typing does not recolor the text. */
+    tools_select(a,1,2);
+    assert(tool_state(a,ACT_RED)==TOOL_OFF);
+    tools_select(a,0,2);
+    assert(tool_state(a,ACT_RED)==TOOL_MIXED);
+    action(a,ACT_RED);
+    assert(tool_state(a,ACT_RED)==TOOL_ON && !strcmp(ce_document_style_at(a->doc,1).color,"#c74343"));
+    action(a,ACT_RED);
+    assert(tool_state(a,ACT_RED)==TOOL_OFF);
+
+    reset_editing(a,"{\"type\":\"doc\",\"content\":["
+        "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"A\"}]},"
+        "{\"type\":\"heading\",\"attrs\":{\"level\":2,\"textAlign\":\"center\"},\"content\":[{\"type\":\"text\",\"text\":\"B\"}]},"
+        "{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"C\"}]}]}]},"
+        "{\"type\":\"image\",\"attrs\":{\"alt\":\"figure\"}}]}",CE_FORMAT_JSON);
+    tools_select(a,0,2); /* The second block's start is excluded from a nonempty selection. */
+    assert(tool_state(a,ACT_LEFT)==TOOL_ON && tool_state(a,ACT_PARAGRAPH)==TOOL_ON);
+    assert(tool_state(a,ACT_INDENT)==TOOL_DISABLED && tool_state(a,ACT_IMAGE)==TOOL_DISABLED);
+    tools_select(a,5,0);
+    assert(tool_state(a,ACT_LEFT)==TOOL_MIXED && tool_state(a,ACT_CENTER)==TOOL_MIXED);
+    assert(tool_state(a,ACT_HEADING)==TOOL_MIXED && tool_state(a,ACT_BULLETS)==TOOL_MIXED);
+    assert(tool_state(a,ACT_OUTDENT)==TOOL_OFF && tool_state(a,ACT_NUMBERS)==TOOL_OFF);
+    assert(tool_state(a,ACT_MOVE_UP)==TOOL_DISABLED && tool_state(a,ACT_MOVE_DOWN)==TOOL_OFF);
+    tools_select(a,2,2);
+    assert(tool_state(a,ACT_HEADING)==TOOL_ON && tool_state(a,ACT_CENTER)==TOOL_ON);
+    tools_select(a,4,4);
+    assert(tool_state(a,ACT_BULLETS)==TOOL_ON);
+    action(a,ACT_BULLETS);
+    assert(tool_state(a,ACT_PARAGRAPH)==TOOL_ON && tool_state(a,ACT_BULLETS)==TOOL_OFF);
+    tools_select(a,6,6);
+    assert(tool_state(a,ACT_IMAGE_ALT)==TOOL_OFF && tool_state(a,ACT_LEFT)==TOOL_DISABLED);
+    assert(tool_state(a,ACT_MOVE_DOWN)==TOOL_DISABLED && tool_state(a,ACT_PARAGRAPH)==TOOL_DISABLED);
+    tools_select(a,6,(int)ce_document_length(a->doc));
+    assert(tool_state(a,ACT_BOLD)==TOOL_DISABLED);
+    char *active=a->active; a->active=NULL;
+    assert(tool_state(a,ACT_UNDO)==TOOL_DISABLED && tool_state(a,ACT_SAVE)==TOOL_DISABLED);
+    assert(tool_state(a,ACT_NEW)==TOOL_OFF && tool_state(a,ACT_PICKER)==TOOL_OFF);
+    a->active=active;
+}
+static void test_outline_context(App *a) {
+    char html[4096]="<p>Before the first heading.</p>";
+    size_t used=strlen(html);
+    for(int i=0;i<20;i++) {
+        int n=snprintf(html+used,sizeof html-used,
+            "<h1>Section %d</h1><p>Context paragraph.</p><h2>Child %d</h2><p>Child paragraph.</p>",i,i);
+        assert(n>0 && (size_t)n<sizeof html-used); used+=(size_t)n;
+    }
+    assert(SDL_SetWindowSize(a->window,1024,460));
+    a->outline=a->sidebar=a->sidebar_manual=true;
+    a->scroll_manual=a->outline_keyboard=a->focus=false;
+    reset_editing(a,html,CE_FORMAT_HTML);
+    tools_select(a,0,0);
+    assert(outline_refresh(a) && a->outline_view.count==40);
+    assert(outline_follow_context(a,true)==SIZE_MAX);
+    OutlineView *v=&a->outline_view;
+    int end=(int)v->index.entries[39].end;
+    tools_select(a,end-1,end);
+    float manuscript=a->scroll;
+    assert(outline_follow_context(a,true)==39);
+    assert(40*OUTLINE_ROW_HEIGHT<=a->sidebar_scroll+a->sidebar_area.h-SIDEBAR_LIST_TOP+1);
+    assert(a->scroll==manuscript && a->edit->cursor==end && a->edit->highlight1==end-1);
+
+    a->sidebar_scroll=0;
+    for(int i=0;i<20;i++) assert(outline_follow_context(a,false)==39);
+    tools_select(a,end-1,end-1); /* Still in the same heading. */
+    assert(outline_follow_context(a,false)==39 && a->sidebar_scroll==0);
+    ce_document_mark_saved(a->doc); /* Same article index rebuilt at a new revision. */
+    assert(outline_follow_context(a,false)==39 && a->sidebar_scroll==0);
+
+    SDL_FRect line;
+    assert(rich_prepare(a,a->edit));
+    assert(ce_rich_layout_caret(a->rich,v->index.entries[13].start,&line));
+    manual_editor_scroll(a,line.y+1-a->scroll);
+    assert(a->scroll_manual);
+    assert(outline_follow_context(a,false)==13);
+    unsigned hits=rich_hit_reads;
+    a->sidebar_scroll=0;
+    for(int i=0;i<20;i++) assert(outline_follow_context(a,false)==13);
+    assert(rich_hit_reads==hits && a->sidebar_scroll==0 && a->edit->cursor==end-1);
+
+    v->folded[12]=true; outline_visible(a);
+    size_t row=outline_follow_context(a,false);
+    assert(row!=SIZE_MAX && v->visible[row]==12);
+    assert(a->sidebar_scroll>0 && rich_hit_reads==hits);
+    a->sidebar_scroll=0; v->folded[2]=true; outline_visible(a);
+    row=outline_follow_context(a,false);
+    assert(v->visible[row]==12 && a->sidebar_scroll==0); /* Folding above does not steal the list. */
+
+    a->scroll_manual=false;
+    a->outline_keyboard=true;
+    assert(outline_follow_context(a,false)!=SIZE_MAX && a->sidebar_scroll==0);
+    a->outline_keyboard=false;
+    char *original=a->active; a->active=copy_string("other-outline.json"); assert(a->active);
+    assert(outline_follow_context(a,false)==39 && a->sidebar_scroll>0);
+    free(a->active); a->active=original;
+}
 static void test_groups(App *a) {
     reset_editing(a,"",CE_FORMAT_TEXT);
     input_editing(a,"a"); input_editing(a,"中"); input_editing(a,"🙂");
@@ -37,7 +191,7 @@ static void test_groups(App *a) {
     input_editing(a,"b"); input_editing(a,"c"); action(a,ACT_UNDO); text_is(a,"aPASTE");
     action(a,ACT_UNDO); text_is(a,"a"); action(a,ACT_UNDO); text_is(a,"");
     reset_editing(a,"",CE_FORMAT_TEXT); input_editing(a,"a");
-    SDL_Event ime={0}; ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text="拼音"; ime.edit.length=2;
+    SDL_Event ime; SDL_zero(ime); ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text="拼音"; ime.edit.length=2;
     assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE); input_editing(a,"中"); input_editing(a,"b");
     action(a,ACT_UNDO); text_is(a,"a中"); action(a,ACT_UNDO); text_is(a,"a");
     reset_editing(a,"",CE_FORMAT_TEXT); input_editing(a,"a"); assert(save_document(a));
@@ -46,6 +200,111 @@ static void test_groups(App *a) {
     reset_editing(a,"",CE_FORMAT_TEXT); input_editing(a,"a");
     a->edit->highlight1=0; a->edit->highlight2=1; input_editing(a,"b"); input_editing(a,"c");
     action(a,ACT_UNDO); text_is(a,"b"); action(a,ACT_UNDO); text_is(a,"a");
+}
+static void test_preedit_geometry(App *a) {
+    reset_editing(a,"稿",CE_FORMAT_TEXT);
+    SDL_Event ime; SDL_zero(ime); ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text="ii";
+    SDL_FRect narrow,wide,restored;
+    assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && EditBox_CaretRect(a->edit,2,&narrow));
+    ime.edit.text="WW";
+    assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && EditBox_CaretRect(a->edit,2,&wide));
+    assert(wide.x>narrow.x);
+    text_is(a,"稿");
+    size_t generation=ce_rich_layout_generation(a->rich);
+    assert(rich_prepare(a,a->edit) && ce_rich_layout_generation(a->rich)==generation);
+    ime.edit.text="";
+    assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && EditBox_CaretRect(a->edit,0,&restored));
+    assert(ce_rich_layout_generation(a->rich)>generation && restored.x==0);
+    assert(!ce_rich_layout_caret(a->rich,4,&restored));
+    text_is(a,"稿");
+}
+static void test_vertical_navigation(App *a) {
+    reset_editing(a,"<h2>题目</h2><p>bbbb</p><p>cccc</p>",CE_FORMAT_HTML);
+    key_editing(a,SDLK_DOWN,0); assert(a->edit->cursor==7);
+    key_editing(a,SDLK_END,0); assert(a->edit->cursor==11);
+    key_editing(a,SDLK_DOWN,0); assert(a->edit->cursor==16);
+    key_editing(a,SDLK_HOME,SDL_KMOD_SHIFT);
+    assert(a->edit->highlight1==16 && a->edit->highlight2==12);
+    input_editing(a,"tail"); text_is(a,"题目\nbbbb\ntail");
+    key_editing(a,SDLK_HOME,0); key_editing(a,SDLK_UP,0); assert(a->edit->cursor==7);
+    key_editing(a,SDLK_UP,0); assert(a->edit->cursor==0);
+}
+static void assert_centered(App *a,int offset) {
+    SDL_FRect caret; assert(EditBox_CaretRect(a->edit,offset,&caret));
+    float screen_middle=a->edit->rect.y+caret.y+caret.h*.5f;
+    assert(SDL_fabsf(screen_middle-(a->editor_area.y+a->editor_area.h*.5f))<.01f);
+}
+static void wheel_editing(App *a,float amount) {
+    SDL_Event e; SDL_zero(e); e.type=SDL_EVENT_MOUSE_WHEEL;
+    e.wheel.y=amount; e.wheel.mouse_x=a->editor_area.x+12; e.wheel.mouse_y=a->editor_area.y+12;
+    assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
+}
+static void finger_editing(App *a,SDL_EventType type,float y,Uint64 milliseconds) {
+    float x_window,y_window; int width,height;
+    assert(SDL_RenderCoordinatesToWindow(a->renderer,a->editor_area.x+30,y,&x_window,&y_window));
+    assert(SDL_GetWindowSize(a->window,&width,&height));
+    SDL_Event e; SDL_zero(e); e.type=type; e.tfinger.windowID=SDL_GetWindowID(a->window);
+    e.tfinger.touchID=1; e.tfinger.fingerID=1; e.tfinger.timestamp=milliseconds*1000000;
+    e.tfinger.x=x_window/width; e.tfinger.y=y_window/height;
+    assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
+}
+static void test_typewriter(App *a) {
+    char text[4096]="";
+    for(int i=0;i<80;++i) SDL_strlcat(text,"A paragraph for a long document.\n",sizeof text);
+    reset_editing(a,text,CE_FORMAT_TEXT);
+    int width,height; SDL_GetWindowSize(a->window,&width,&height);
+    EditBox_SetFocus(a->edit,false);
+    action(a,ACT_TYPEWRITER);
+    assert(a->typewriter && a->scroll<0);
+    assert_centered(a,0);
+
+    SDL_Event click; SDL_zero(click); click.type=SDL_EVENT_MOUSE_BUTTON_DOWN; click.button.button=SDL_BUTTON_LEFT;
+    click.button.down=true; click.button.clicks=1;
+    click.button.x=a->editor_area.x+20; click.button.y=a->editor_area.y+4;
+    assert(SDL_AppEvent(a,&click)==SDL_APP_CONTINUE && a->edit->has_focus && !a->edit->cursor);
+    click.type=SDL_EVENT_MOUSE_BUTTON_UP; click.button.down=false; assert(SDL_AppEvent(a,&click)==SDL_APP_CONTINUE);
+    key_editing(a,SDLK_END,SDL_KMOD_CTRL);
+    assert((size_t)a->edit->cursor==ce_document_length(a->doc)); assert_centered(a,a->edit->cursor);
+    float bottom=a->scroll,y=a->editor_area.y+a->editor_area.h*.5f;
+    Uint64 now=SDL_GetTicks();
+    finger_editing(a,SDL_EVENT_FINGER_DOWN,y,now);
+    finger_editing(a,SDL_EVENT_FINGER_MOTION,y+32,now+20);
+    finger_editing(a,SDL_EVENT_FINGER_UP,y+32,now+40);
+    assert(SDL_fabsf(a->scroll-(bottom-32))<.01f && (size_t)a->edit->cursor==ce_document_length(a->doc));
+    wheel_editing(a,-1); assert_centered(a,a->edit->cursor);
+    wheel_editing(a,1); assert(a->scroll==bottom-48);
+    float browsing=a->scroll;
+    a->edit->last_cursor_change=0; assert(SDL_AppIterate(a)==SDL_APP_CONTINUE);
+    draw(a); key_editing(a,SDLK_LSHIFT,SDL_KMOD_SHIFT); key_editing(a,SDLK_S,SDL_KMOD_CTRL);
+    assert(a->scroll==browsing);
+    assert(SDL_SetWindowSize(a->window,width-80,height-100)); layout(a);
+    assert(a->scroll==browsing);
+    key_editing(a,SDLK_END,SDL_KMOD_CTRL); assert_centered(a,a->edit->cursor);
+    assert(SDL_SetWindowSize(a->window,width,height)); layout(a); assert_centered(a,a->edit->cursor);
+    wheel_editing(a,10000); assert_centered(a,0);
+    wheel_editing(a,-10000); assert_centered(a,a->edit->cursor);
+
+    wheel_editing(a,4); input_editing(a,"尾"); assert_centered(a,a->edit->cursor);
+    key_editing(a,SDLK_HOME,SDL_KMOD_CTRL); assert_centered(a,0);
+    a->edit->cursor=6; a->edit->highlight1=0; a->edit->highlight2=6;
+    char candidate[4096]="";
+    for(int i=0;i<90;++i) SDL_strlcat(candidate,"中文候选",sizeof candidate);
+    SDL_Event ime; SDL_zero(ime); ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text=candidate;
+    size_t length=ce_document_length(a->doc);
+    assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && a->edit->composition_length>0);
+    assert_centered(a,a->edit->composition_start+a->edit->composition_cursor);
+    assert(ce_document_length(a->doc)==length);
+    key_editing(a,SDLK_ESCAPE,0);
+    assert(!a->edit->composition_length && a->edit->cursor==6 && a->edit->highlight1==0 && a->edit->highlight2==6);
+    assert_centered(a,a->edit->cursor);
+
+    wheel_editing(a,-2); action(a,ACT_TYPEWRITER); assert(!a->typewriter && a->scroll==0);
+    key_editing(a,SDLK_END,SDL_KMOD_CTRL);
+    float normal_bottom=ce_rich_layout_height(a->rich)-a->editor_area.h+24;
+    assert(a->scroll>=0 && a->scroll<=normal_bottom);
+    action(a,ACT_TYPEWRITER); assert_centered(a,a->edit->cursor);
+    action(a,ACT_TYPEWRITER); assert(a->scroll<=normal_bottom);
+    key_editing(a,SDLK_HOME,SDL_KMOD_CTRL);
 }
 static void test_links(App *a) {
     reset_editing(a,"<p>Start <a href=\"https://example.test/old\">one<strong>中文</strong>three</a> tail</p>",CE_FORMAT_HTML);
@@ -70,9 +329,9 @@ static void test_links(App *a) {
 static void mouse_editing_at(App *a,SDL_EventType type,int offset,int clicks,float delta) {
     SDL_FRect caret; assert(EditBox_CaretRect(a->edit,offset,&caret));
     float x=a->edit->rect.x+caret.x+delta,y=a->edit->rect.y+caret.y+caret.h*.4f;
-    SDL_Event event={0}; event.type=type;
+    SDL_Event event; SDL_zero(event); event.type=type;
     if(type==SDL_EVENT_MOUSE_MOTION) { event.motion.x=x; event.motion.y=y; event.motion.state=SDL_BUTTON_LMASK; }
-    else { event.button.x=x; event.button.y=y; event.button.button=SDL_BUTTON_LEFT; event.button.clicks=(Uint8)clicks; }
+    else { event.button.x=x; event.button.y=y; event.button.button=SDL_BUTTON_LEFT; event.button.clicks=(Uint8)clicks; event.button.down=type==SDL_EVENT_MOUSE_BUTTON_DOWN; }
     assert(SDL_AppEvent(a,&event)==SDL_APP_CONTINUE);
 }
 static void mouse_editing(App *a,SDL_EventType type,int offset,int clicks) { mouse_editing_at(a,type,offset,clicks,1); }
@@ -150,6 +409,7 @@ int main(int argc,char **argv) {
     free(a->active); a->active=copy_string("editing.json"); assert(a->active);
     NoteResult created=note_store_create(&a->store,a->active,"",0);
     assert(created==NOTE_OK || created==NOTE_EXISTS);
-    test_groups(a); test_links(a); test_mouse(a); test_clicked_link(a); test_failed_group(a);
+    test_groups(a); test_preedit_geometry(a); test_vertical_navigation(a); test_typewriter(a); test_links(a); test_mouse(a); test_clicked_link(a); test_failed_group(a);
+    test_tool_selection_state(a); test_outline_context(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); puts("editing history, links and mouse selections passed"); return 0;
 }

@@ -9,7 +9,7 @@ const mime='application/x-notelab-document-slice+json',custom=`web ${mime}`,limi
 let results=[],freed=[],cursor=64,failAt=0,allocations=0,grow=false,requested=false,begins=0,finishes=[],pasted=[],prepared=1;
 const listeners=()=>({events:new Map(),addEventListener(name,fn){const list=this.events.get(name)||[];list.push(fn);this.events.set(name,list);},dispatch(name,e={}){for(const fn of this.events.get(name)||[])fn(e);}});
 const input=Object.assign(listeners(),{value:'',style:{},focusCount:0,focus(){this.focusCount++;document.activeElement=this;},blur(){document.activeElement=null;},select(){}});
-const canvas=Object.assign(listeners(),{width:800,height:600,getBoundingClientRect(){return {left:0,top:0,width:800,height:600};}});
+const canvas=Object.assign(listeners(),{width:800,height:600,focus(){document.activeElement=this;},getBoundingClientRect(){return {left:0,top:0,width:800,height:600};}});
 const document=Object.assign(listeners(),{activeElement:null,getElementById(){return input;}}),window=listeners();
 const navigator={clipboard:null},Module={canvas};
 let supports=false,constructorRejectCustom=false;
@@ -53,7 +53,7 @@ for(const focused of [canvas,input]) {
             assert.ok(e.prevented,`heading ${key} cancels browser action`);
             assert.ok(!e.stopped,'heading shortcut still reaches SDL');
         }
-        for(const key of ['F','O','T','P','M']) {
+        for(const key of ['F','O','T','P','M','E','L']) {
             const e=commandEvent(key,{[modifier]:true,shiftKey:true}); window.dispatch('keydown',e);
             assert.ok(e.prevented,`workspace ${key} cancels browser action`);
             assert.ok(!e.stopped,'workspace shortcut still reaches SDL');
@@ -72,10 +72,10 @@ for(const modifier of ['ctrlKey','metaKey']) {
             assert.ok(!e.prevented&&!e.stopped,'unowned Alt variants and IME search/management keys remain untouched');
         }
     }
-    for(const key of ['p','m']) {
-        const e=commandEvent(key,{[modifier]:true});window.dispatch('keydown',e);
-        assert.ok(!e.prevented&&!e.stopped,'unshifted print/minimize keys remain browser-owned');
-    }
+    const picker=commandEvent('p',{[modifier]:true});window.dispatch('keydown',picker);
+    assert.ok(picker.prevented&&!picker.stopped,'quick open reaches SDL');
+    const minimize=commandEvent('m',{[modifier]:true});window.dispatch('keydown',minimize);
+    assert.ok(!minimize.prevented&&!minimize.stopped,'unshifted minimize remains browser-owned');
 }
 document.activeElement=null;
 const outside=commandEvent('F',{ctrlKey:true,shiftKey:true});window.dispatch('keydown',outside);
@@ -84,7 +84,21 @@ for(const key of ['h','p','m']) {
     const e=commandEvent(key,{ctrlKey:true,shiftKey:true});window.dispatch('keydown',e);
     assert.ok(!e.prevented&&!e.stopped,'search and management shortcuts outside editor remain untouched');
 }
-document.activeElement=canvas;
+Module.editorInputUpdate(3,0,0,0,0);
+assert.equal(document.activeElement,canvas);
+for(const e of [commandEvent('Tab'),commandEvent('ArrowDown'),commandEvent('PageUp'),commandEvent('PageDown'),commandEvent(' '),
+    commandEvent('b',{ctrlKey:true}),commandEvent('i',{metaKey:true}),commandEvent('2',{altKey:true,ctrlKey:true})]) {
+    window.dispatch('keydown',e);
+    assert.ok(e.prevented&&!e.stopped,'menu navigation and formatting reach SDL');
+}
+const composingMenu=commandEvent('Enter',{isComposing:true});
+window.dispatch('keydown',composingMenu);assert.ok(!composingMenu.prevented);
+Module.editorInputUpdate(0,0,0,0,0);
+for(const key of ['T','O','L']) {
+    const openPanel=commandEvent(key,{ctrlKey:true,shiftKey:true});
+    window.dispatch('keydown',openPanel);assert.ok(openPanel.prevented&&!openPanel.stopped);
+}
+Module.editorInputUpdate(1,20,20,500,400);input.focusCount=0;document.activeElement=canvas;
 canvas.dispatch('pointerdown',{pointerType:'touch'});assert.equal(begins,1);
 canvas.dispatch('pointerup',{pointerType:'touch',clientX:30,clientY:30});assert.equal(input.focusCount,0,'swipe does not open keyboard');
 requested=true;canvas.dispatch('pointerup',{pointerType:'touch'});assert.equal(input.focusCount,1);

@@ -15,7 +15,12 @@ typedef void (*PlatformPersistCallback)(bool success, const char *message,
  * A NULL callback is allowed. Each non-NULL callback is invoked exactly once. */
 void platform_persist(PlatformPersistCallback callback, void *userdata);
 
-/* True while a browser flush or a queued request is outstanding, including
+/* Save disposable interface state through the same serialized IDBFS queue.
+ * A false argument only retries a previously failed preference write. These
+ * requests can be coalesced and never keep a manuscript or tab open. */
+void platform_persist_preferences(bool changed);
+
+/* True while a platform_persist request is outstanding, including
  * callback delivery. Browser glue also mirrors this as the boolean
  * Module.editorPersistencePending for beforeunload/visibility handlers. */
 bool platform_persist_pending(void);

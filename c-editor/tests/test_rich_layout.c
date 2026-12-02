@@ -1,4 +1,5 @@
 #include "rich_layout.h"
+#include "text_raster.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -53,6 +54,23 @@ static void test_wrap_and_empty(CeRichLayout *l,const CeRichTheme *theme) {
     SDL_FRect p; assert(ce_rich_layout_caret(l,0,&p)); assert(p.h>0);
     assert(ce_rich_layout_hit_test(l,1000,1000)==0);
     ce_document_free(d);
+    /* Empty editable blocks can omit content in TipTap JSON. Both encodings
+     * must measure the same writing row, including the first row of a draft. */
+    const char *kinds[]={"paragraph","heading","codeBlock"};
+    for(size_t i=0;i<SDL_arraysize(kinds);i++) {
+        SDL_FRect caret[2];
+        float height[2];
+        for(int form=0;form<2;form++) {
+            char json[192];
+            snprintf(json,sizeof json,"{\"type\":\"doc\",\"content\":[{\"type\":\"%s\"%s}]}",kinds[i],
+                     form?",\"content\":[]":"");
+            d=load(json,CE_FORMAT_JSON); update(l,d,200,theme);
+            assert(ce_rich_layout_caret(l,0,&caret[form]));
+            height[form]=ce_rich_layout_height(l);
+            ce_document_free(d);
+        }
+        assert(height[0]==height[1] && caret[0].x==caret[1].x && caret[0].h==caret[1].h);
+    }
     char text[10001]; memset(text,'x',sizeof text-1); text[sizeof text-1]=0;
     d=load(text,CE_FORMAT_TEXT); update(l,d,100,theme);
     assert(ce_rich_layout_caret(l,5000,&p));
@@ -68,6 +86,29 @@ static void test_wrap_and_empty(CeRichLayout *l,const CeRichTheme *theme) {
     assert(ce_rich_layout_caret(l,4,&a) && a.y>b.y);
     ce_document_free(d);
 }
+static void test_block_spacing(CeRichLayout *layout,const CeRichTheme *theme) {
+    CeDocument *doc=load("<h1>A</h1><h2>B</h2><p>C</p><p>D</p><h2>E</h2>"
+        "<ul><li><p>F</p><ul><li><p>G</p></li></ul></li><li><p>H</p></li></ul>"
+        "<p>I</p>",CE_FORMAT_HTML);
+    update(layout,doc,300,theme);
+    SDL_FRect rows[9];
+    float gap[8];
+    assert(ce_document_block_count(doc)==SDL_arraysize(rows));
+    for(size_t i=0;i<SDL_arraysize(rows);i++) {
+        CeBlockInfo block;
+        assert(ce_document_block_info(doc,i,&block));
+        assert(ce_rich_layout_caret(layout,block.start,&rows[i]));
+        if(i) gap[i-1]=rows[i].y-rows[i-1].y-rows[i-1].h;
+    }
+    assert(rows[0].y==0);
+    assert(gap[3]>gap[2] && gap[2]>gap[1]); /* More space before a section than after its heading. */
+    assert(gap[0]<gap[3] && gap[0]>gap[1]); /* A subheading stays near its parent. */
+    assert(gap[5]>0 && gap[5]<gap[2] && fabsf(gap[5]-gap[6])<.01f);
+    assert(gap[7]>gap[6]); /* Nested and sibling items read as a continuous list. */
+    assert(fabsf(ce_rich_layout_height(layout)-(rows[8].y+rows[8].h))<.01f);
+    ce_document_free(doc);
+}
+
 static void test_lists_atoms_alignment(CeRichLayout *l,const CeRichTheme *theme) {
     CeDocument *d=load("<p style=\"text-align: right\">right</p><p style=\"text-align: center\">center</p>"
                       "<ol start=\"7\"><li><p>item</p><ul><li><p>nested</p></li></ul></li></ol>"
@@ -88,6 +129,92 @@ static void test_lists_atoms_alignment(CeRichLayout *l,const CeRichTheme *theme)
     ce_rich_layout_selection_rects(l,info.start,info.end,count_rect,&selected);
     assert(selected==1);
     ce_document_free(d); /* The cached layout must not retain borrowed strings. */
+}
+static void test_prose_wrap(CeRichLayout *l,const CeRichTheme *theme) {
+    /* Measure the would-be full line with the actual shaped font. Check both
+     * caret affinities and pointer hits at the chosen soft-wrap boundary. */
+    const struct { const char *text,*fits,*first_line; } cases[]={
+        {"甲乙丙，丁戊","甲乙丙","甲乙"},
+        {"甲乙《丙丁》戊","甲乙《","甲乙"},
+        {"甲乙丙丁。”后文","甲乙丙丁。","甲乙丙"},
+        {"AB 中文编辑器","AB 中文","AB 中文"},
+        {"甲乙“Note Lab”写作","甲乙“","甲乙"},
+        {"one two three","one tw","one "}
+    };
+    for(size_t i=0;i<SDL_arraysize(cases);i++) {
+        CeDocument *d=load(cases[i].text,CE_FORMAT_TEXT);
+        update(l,d,1000,theme);
+        SDL_FRect limit; assert(ce_rich_layout_caret(l,strlen(cases[i].fits),&limit));
+        update(l,d,limit.x+0.25f,theme);
+        size_t boundary=strlen(cases[i].first_line);
+        SDL_FRect trailing,leading;
+        assert(ce_rich_layout_caret_affinity(l,boundary,true,&trailing));
+        assert(ce_rich_layout_caret(l,boundary,&leading));
+        assert(trailing.y==0 && leading.y>trailing.y);
+        assert(ce_rich_layout_hit_test(l,1000,trailing.y+trailing.h/2)==boundary);
+        assert(ce_rich_layout_hit_test(l,0,leading.y+leading.h/2)==boundary);
+        ce_document_free(d);
+    }
+    /* Opening quotes have positive left bearings. Alternating styles add
+     * run edges. The measured row, including italic textures, must fit even
+     * when the initial cluster-width estimate would spill over the margin. */
+    CeDocument *styled=load("<p>“如果有空，就留下来坐一会儿。”她说。"
+        "午后的光落在 <em>Note Lab</em> 手记上，窗外是<strong>旧城</strong>的一角："
+        "桥、<em>运河</em>、咖啡馆，还有坐在树荫下翻书的人们。</p>",CE_FORMAT_HTML);
+    const float widths[]={1,32,79,138,253,760};
+    for(size_t i=0;i<SDL_arraysize(widths);i++) {
+        update(l,styled,widths[i],theme);
+        size_t start=0;
+        while(start<ce_document_length(styled)) {
+            SDL_FRect left,right;
+            assert(ce_rich_layout_caret(l,start,&left));
+            size_t end=ce_rich_layout_hit_test(l,10000,left.y+left.h/2);
+            assert(end>start && ce_rich_layout_caret_affinity(l,end,true,&right));
+            assert(right.x<=widths[i] || end==ce_rich_layout_step(l,start,1));
+            start=end;
+        }
+        assert(ce_rich_layout_draw(l,0,0,NULL,0,0));
+    }
+    ce_document_free(styled);
+    CeDocument *d=load("《e\xcc\x81》，甲",CE_FORMAT_TEXT);
+    update(l,d,1,theme);
+    size_t offset=strlen("《");
+    assert(ce_rich_layout_step(l,offset,1)==offset+3);
+    assert(ce_rich_layout_step(l,offset+3,-1)==offset);
+    assert(ce_rich_layout_hit_test(l,1000,1e9f)==ce_document_length(d));
+    ce_document_free(d);
+}
+
+static void test_navigation_boundaries(CeRichLayout *l,const CeRichTheme *theme) {
+    CeDocument *d=load("<p></p><h2>章</h2><p></p><p>AéBCDEFGHIJKLMNOP</p><p></p>",CE_FORMAT_HTML);
+    update(l,d,65,theme);
+    size_t n=ce_document_length(d);
+    bool wrapped=false;
+    for(size_t at=0;at<n;) {
+        size_t next=ce_rich_layout_step(l,at,1);
+        assert(next>at && next<=n && ce_rich_layout_step(l,next,-1)==at);
+        SDL_FRect caret,trailing;
+        assert(ce_rich_layout_caret(l,at,&caret) && ce_rich_layout_caret_affinity(l,at,true,&trailing));
+        assert(ce_rich_layout_hit_test(l,caret.x+.1f,caret.y+caret.h*.5f)==at);
+        if(trailing.y<caret.y) {
+            assert(trailing.x>caret.x && ce_rich_layout_hit_test(l,trailing.x+1,trailing.y+trailing.h*.5f)==at);
+            wrapped=true;
+        }
+        for(size_t byte=at+1;byte<next;byte++) {
+            SDL_FRect inside;
+            assert(ce_rich_layout_caret(l,byte,&inside) && inside.x==caret.x && inside.y==caret.y);
+            assert(ce_rich_layout_step(l,byte,-1)==at && ce_rich_layout_step(l,byte,1)==next);
+        }
+        at=next;
+    }
+    assert(wrapped && ce_rich_layout_step(l,0,-1)==0 && ce_rich_layout_step(l,n,1)==n);
+    SDL_FRect first,heading,last;
+    assert(ce_rich_layout_caret(l,0,&first) && ce_rich_layout_caret(l,1,&heading));
+    float gap=heading.y-first.y-first.h;
+    assert(gap>0 && ce_rich_layout_hit_test(l,0,first.y+first.h+.25f*gap)==0);
+    assert(ce_rich_layout_hit_test(l,0,heading.y-.25f*gap)==1);
+    assert(ce_rich_layout_caret(l,n,&last) && ce_rich_layout_hit_test(l,0,last.y+last.h)==n);
+    ce_document_free(d);
 }
 static void test_pixels(CeRichLayout *l,SDL_Renderer *renderer,const CeRichTheme *theme) {
     CeDocument *d=load("<h1>Heading</h1><p><strong>Bold</strong> <em>Italic</em> <u>Underline</u></p>"
@@ -131,6 +258,115 @@ static void test_pixels(CeRichLayout *l,SDL_Renderer *renderer,const CeRichTheme
     const char *snapshot=getenv("CE_RICH_TEST_SNAPSHOT");
     if(snapshot && *snapshot) assert(SDL_SaveBMP(surface,snapshot));
     SDL_DestroySurface(surface); ce_document_free(d);
+}
+static void test_dense_text(CeRichLayout *layout,SDL_Renderer *renderer,const CeRichTheme *theme,bool emoji) {
+    CeDocument *doc=load("<p><span style=\"color: #dd2010\">春日 Glyphs</span></p>"
+        "<p><em><span style=\"color: #2030dd\">“斜体” f/j — W., ‘river’ ! 花</span></em> <span style=\"color: #168635\">🙂</span></p>",CE_FORMAT_HTML);
+    update(layout,doc,394,theme);
+    const char *plain=ce_document_text(doc);
+    size_t offset=(size_t)(strstr(plain,"花")-plain);
+    SDL_FRect before; assert(ce_rich_layout_caret(layout,offset,&before));
+    size_t hit=ce_rich_layout_hit_test(layout,before.x+3,before.y+before.h*.5f);
+    size_t generation=ce_rich_layout_generation(layout);
+    assert(hit==offset);
+    size_t ink_1x[3]={0};
+    SDL_Surface *reference=NULL;
+    for(int scale=1;scale<=2;scale++) {
+        int width=420,height=110;
+        SDL_Texture *target=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_TARGET,width*scale,height*scale);
+        assert(target && SDL_SetRenderTarget(renderer,target));
+        assert(SDL_SetRenderLogicalPresentation(renderer,width,height,SDL_LOGICAL_PRESENTATION_STRETCH));
+        assert(fabsf(ce_text_pixel_density(renderer)-scale)<.01f);
+        assert(SDL_SetRenderDrawColor(renderer,255,255,255,255) && SDL_RenderClear(renderer));
+        SDL_Rect clip={10,6,398,90}; SDL_FRect viewport={4,3,410,100};
+        assert(SDL_SetRenderClipRect(renderer,&clip));
+        assert(ce_rich_layout_draw(layout,14,8,&viewport,0,0));
+        SDL_Rect restored; assert(SDL_GetRenderClipRect(renderer,&restored) && !memcmp(&clip,&restored,sizeof clip));
+        assert(SDL_SetRenderClipRect(renderer,NULL));
+        SDL_Surface *pixels=SDL_RenderReadPixels(renderer,NULL); assert(pixels && pixels->w==width*scale && pixels->h==height*scale);
+        size_t counts[3]={0},subpixel_edges=0;
+        for(int y=0;y<pixels->h;y++) for(int x=0;x<pixels->w;x++) {
+            Uint8 r,g,b,a; assert(SDL_ReadSurfacePixel(pixels,x,y,&r,&g,&b,&a));
+            if(x<clip.x*scale || x>=(clip.x+clip.w)*scale || y<clip.y*scale || y>=(clip.y+clip.h)*scale)
+                assert(r==255 && g==255 && b==255);
+            if(r>g+70 && r>b+70) {
+                counts[0]++;
+                if(scale==2 && x%2==0 && y<(before.y+8)*scale) {
+                    Uint8 nr,ng,nb,na; assert(SDL_ReadSurfacePixel(pixels,x+1,y,&nr,&ng,&nb,&na));
+                    if(abs((int)ng-g)>16) subpixel_edges++;
+                }
+            }
+            if(b>r+70 && b>g+70) counts[1]++;
+            if(g>r+50 && g>b+50) counts[2]++;
+        }
+        for(int i=0;i<(emoji?3:2);i++) {
+            assert(counts[i]>12);
+            if(scale==1) ink_1x[i]=counts[i];
+            else assert(counts[i]>2*ink_1x[i] && counts[i]<7*ink_1x[i]);
+        }
+        if(scale==2) {
+            /* The stock software atlas distorts synthetic italic bearings.
+             * Compare coverage to the corrected 1x blended-surface reference. */
+            double dot=0,left_energy=0,right_energy=0;
+            for(int y=0;y<height;y++) for(int x=0;x<width;x++) {
+                Uint8 r,g,b,a; assert(SDL_ReadSurfacePixel(reference,x,y,&r,&g,&b,&a));
+                double left=SDL_max(0,(int)b-r),right=0;
+                for(int dy=0;dy<2;dy++) for(int dx=0;dx<2;dx++) {
+                    assert(SDL_ReadSurfacePixel(pixels,2*x+dx,2*y+dy,&r,&g,&b,&a));
+                    right+=.25*SDL_max(0,(int)b-r);
+                }
+                dot+=left*right; left_energy+=left*left; right_energy+=right*right;
+            }
+            assert(left_energy>0 && right_energy>0 && dot/sqrt(left_energy*right_energy)>.80);
+            /* Nearest-upscaled 1x glyphs repeat both pixels of each pair. */
+            assert(subpixel_edges>15);
+            const char *snapshot=getenv("CE_RICH_DENSE_SNAPSHOT");
+            if(snapshot && *snapshot) assert(SDL_SavePNG(pixels,snapshot));
+        }
+        SDL_FRect after;
+        assert(ce_rich_layout_caret(layout,offset,&after) && !memcmp(&before,&after,sizeof after));
+        assert(ce_rich_layout_hit_test(layout,after.x+3,after.y+after.h*.5f)==hit);
+        assert(ce_rich_layout_generation(layout)==generation);
+        if(scale==1) reference=pixels;
+        else SDL_DestroySurface(pixels);
+        assert(SDL_SetRenderTarget(renderer,NULL)); SDL_DestroyTexture(target);
+    }
+    SDL_DestroySurface(reference); ce_document_free(doc);
+}
+static CeRichCitationStatus fail_citation(void *context,const struct cJSON *node,
+    const CeCitationCache **cache,char *error,size_t capacity) {
+    (void)node; (void)cache;
+    ++*(int *)context; SDL_strlcpy(error,"resolver failure",capacity);
+    return CE_RICH_CITATION_ERROR;
+}
+static void test_font_reuse(CeRichLayout *layout,TTF_Font *base,TTF_Font *emoji,const CeRichTheme *theme) {
+    CeDocument *doc=load("<p>Latin <em>斜体</em> 🙂</p>",CE_FORMAT_HTML);
+    update(layout,doc,300,theme);
+    CeDocument *candidate=load("<p>Latin <em>斜体</em> <strong>粗体</strong> 🙂</p>"
+        "<div data-type=\"zoteroCitationBlock\" author=\"A\" title=\"B\"></div>",CE_FORMAT_HTML);
+    int calls=0; CeRichCitationSource failure={1,&calls,fail_citation};
+    size_t generation=ce_rich_layout_generation(layout),end=ce_document_length(doc);
+    SDL_FRect before,after; assert(ce_rich_layout_caret(layout,end,&before));
+    assert(!ce_rich_layout_update_citations(layout,candidate,300,theme,&failure));
+    assert(calls==1 && generation==ce_rich_layout_generation(layout));
+    assert(ce_rich_layout_draw(layout,0,0,NULL,0,0));
+    assert(ce_rich_layout_caret(layout,end,&after) && !memcmp(&before,&after,sizeof after));
+
+    float size=TTF_GetFontSize(base);
+    assert(TTF_SetFontSize(base,size+4)); update(layout,doc,300,theme);
+    assert(ce_rich_layout_caret(layout,end,&after) && after.x>before.x && after.h>before.h);
+    assert(TTF_SetFontSize(base,size)); update(layout,doc,300,theme);
+    assert(ce_rich_layout_caret(layout,end,&after) && !memcmp(&before,&after,sizeof after));
+    if(emoji) {
+        TTF_Font *substitute=TTF_CopyFont(emoji); assert(substitute);
+        ce_rich_layout_set_fallback(layout,substitute); update(layout,doc,300,theme);
+        generation=ce_rich_layout_generation(layout);
+        assert(TTF_SetFontSize(substitute,size+1)); update(layout,doc,300,theme);
+        assert(ce_rich_layout_generation(layout)==generation+1);
+        ce_rich_layout_set_fallback(layout,emoji); update(layout,doc,300,theme);
+        TTF_CloseFont(substitute);
+    }
+    ce_document_free(candidate); ce_document_free(doc);
 }
 static void test_emoji(CeRichLayout *layout,TTF_Font *emoji,const CeRichTheme *theme) {
     const char *samples[]={"🙂","👍🏽","👩‍💻","👨‍👩‍👧‍👦","🇨🇳"};
@@ -190,11 +426,15 @@ int main(int argc,char **argv) {
     CeRichTheme theme=ce_rich_theme_default(false);
     TTF_Font *emoji=argc==3?TTF_OpenFont(argv[2],20):NULL;
     if(argc==3) { assert(emoji); ce_rich_layout_set_fallback(layout,emoji); test_emoji(layout,emoji,&theme); }
+    test_font_reuse(layout,font,emoji,&theme);
     test_geometry(layout,&theme);
     test_wrap_and_empty(layout,&theme);
+    test_prose_wrap(layout,&theme);
+    test_navigation_boundaries(layout,&theme);
+    test_block_spacing(layout,&theme);
     test_lists_atoms_alignment(layout,&theme);
     assert(ce_rich_layout_draw(layout,0,0,NULL,0,0));
-    test_pixels(layout,renderer,&theme); test_longform(layout,renderer,&theme);
+    test_pixels(layout,renderer,&theme); test_dense_text(layout,renderer,&theme,emoji!=NULL); test_longform(layout,renderer,&theme);
     assert(TTF_GetFontStyle(font)==TTF_STYLE_NORMAL && TTF_GetFontSize(font)==20);
     ce_rich_layout_destroy(layout); TTF_CloseFont(font); if(emoji) TTF_CloseFont(emoji);
     SDL_DestroyRenderer(renderer); SDL_DestroyWindow(window); TTF_Quit(); SDL_Quit();

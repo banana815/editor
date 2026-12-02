@@ -110,7 +110,19 @@ bool ce_document_block_at(const CeDocument *doc, size_t offset, CeBlockInfo *out
 size_t ce_document_span_count(const CeDocument *doc);
 bool ce_document_span(const CeDocument *doc, size_t index, CeStyleSpan *out);
 CeStyle ce_document_style_at(const CeDocument *doc, size_t offset);
+/* The text run that supplies marks to an insertion. At a shared boundary
+ * prefer the text on the left, limited to the caret's block. */
+CeStyle ce_document_insertion_style(const CeDocument *doc, size_t offset);
+/* Summarize editable text intersecting [start,end). any contains marks seen
+ * anywhere; uniform contains marks with the same value over all text runs.
+ * With color set, CE_MARK_COLOR reports use of that color (ASCII
+ * case-insensitive). Atoms, paragraph separators and hard breaks are skipped. */
+bool ce_document_range_marks(const CeDocument *doc, size_t start, size_t end,
+                             const char *color, unsigned *any, unsigned *uniform);
 char *ce_document_block_json(const CeDocument *doc, size_t index);
+/* Computes FNV-1a 64 over the exact block JSON without allocating a string.
+ * Failure leaves *hash unchanged. */
+bool ce_document_block_json_hash(const CeDocument *doc, size_t index, uint64_t *hash);
 /* At an interior text offset, split that paragraph/heading around the new node.
  * Text insertion at an atomic block boundary creates an adjacent paragraph. */
 bool ce_document_insert_node(CeDocument *doc, size_t offset, const char *node_json);

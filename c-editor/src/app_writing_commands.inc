@@ -12,18 +12,8 @@ static bool writing_set_block(App *a, CeBlockKind kind, unsigned level) {
 }
 
 static void writing_toggle_list(App *a, CeBlockKind kind) {
-    size_t start,end; get_selection(a,&start,&end);
-    bool same=true, found=false;
-    for (size_t i=0;i<ce_document_block_count(a->doc);++i) {
-        CeBlockInfo block;
-        if (!ce_document_block_info(a->doc,i,&block)) continue;
-        bool selected=start==end ? start>=block.start && start<=block.end :
-            block.start<end && block.end>=start;
-        if (!selected) continue;
-        found=true;
-        if (block.kind!=kind) same=false;
-    }
-    writing_set_block(a,found && same ? CE_BLOCK_PARAGRAPH : kind,0);
+    const ToolSelection *s=tool_selection_summary(a);
+    writing_set_block(a,s->blocks==(1u<<kind)?CE_BLOCK_PARAGRAPH:kind,0);
 }
 
 static bool writing_heading_shortcut(App *a, const SDL_Event *event) {

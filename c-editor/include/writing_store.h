@@ -28,6 +28,11 @@ typedef struct { CeArchiveEntry *entries; size_t count; } CeArchiveList;
 bool ce_writing_store_open(CeWritingStore *store,const char *notes_root);
 void ce_writing_store_close(CeWritingStore *store);
 bool ce_writing_article_get(CeWritingStore *store,const char *name,CeArticleInfo *out);
+/* Visit a strcmp-sorted note_store_list in order, including default
+ * properties for unlisted names. A NULL store supplies only defaults. */
+typedef bool (*CeWritingArticleVisitor)(size_t file,const CeArticleInfo *info,void *context);
+bool ce_writing_visit_articles(CeWritingStore *store,const NoteList *files,
+                               CeWritingArticleVisitor visit,void *context);
 bool ce_writing_article_set(CeWritingStore *store,const char *name,const CeArticleInfo *info);
 bool ce_writing_folder_add(CeWritingStore *store,const char *folder);
 size_t ce_writing_folder_count(const CeWritingStore *store);

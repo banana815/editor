@@ -62,6 +62,7 @@ bool ce_library_panel_replace(CeLibraryPanel *panel,CeZoteroLibrary *library) {
     if(!rebuild(&next,"",SIZE_MAX,true,false)) return false;
     next.checked=library->item_count?calloc(library->item_count,sizeof *next.checked):NULL;
     if(library->item_count && !next.checked) { free(next.rows); return false; }
+    next.revision=panel->revision+1;
     ce_library_panel_destroy(panel); *panel=next; memset(library,0,sizeof *library); return true;
 }
 bool ce_library_panel_query(CeLibraryPanel *panel,const char *query) {

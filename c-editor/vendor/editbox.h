@@ -32,6 +32,7 @@ typedef struct EditBoxLayout {
     int (*step)(void *, int, int);
     void (*selection)(void *, int, int, EditBoxRectCallback, void *);
     bool (*draw)(void *, float, float, int, int);
+    float (*adjacent_line_y)(void *, float current_y, int direction); /* Optional for spaced rows. */
 } EditBoxLayout;
 
 typedef struct EditBox {
@@ -39,6 +40,7 @@ typedef struct EditBox {
     SDL_Renderer *renderer;
     TTF_Font *font;
     TTF_Text *text;
+    Uint64 text_revision; /* Includes temporary IME text and its restoration. */
     SDL_FRect rect;
     bool has_focus;
 
@@ -93,6 +95,7 @@ extern bool EditBox_CancelComposition(EditBox *edit);
 extern void EditBox_SetLayout(EditBox *edit, const EditBoxLayout *layout, void *userdata);
 /* Caret in text-local coordinates, using the same layout as drawing/hit test. */
 extern bool EditBox_CaretRect(EditBox *edit, int offset, SDL_FRect *rect);
+extern bool EditBox_CursorBlinkDue(const EditBox *edit, Uint64 now);
 extern void EditBox_Draw(EditBox *edit);
 extern void EditBox_MoveCursorLeft(EditBox *edit);
 extern void EditBox_MoveCursorRight(EditBox *edit);

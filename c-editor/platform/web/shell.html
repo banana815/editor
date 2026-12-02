@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#eff2ef">
   <title>Note Lab</title>
   <style>
@@ -49,6 +49,16 @@
         event.stopImmediatePropagation();
       }
     }, {capture:true});
+    // Moving between screens can change pixel density at the same CSS size.
+    // SDL refreshes the backing buffer and input coordinates on window resize.
+    function watchPixelDensity() {
+      const density = matchMedia('(resolution: ' + devicePixelRatio + 'dppx)');
+      if (density.addEventListener) density.addEventListener('change', function() {
+        watchPixelDensity();
+        window.dispatchEvent(new Event('resize'));
+      }, {once:true});
+    }
+    if (window.matchMedia) watchPixelDensity();
   </script>
   {{{ SCRIPT }}}
 </body>

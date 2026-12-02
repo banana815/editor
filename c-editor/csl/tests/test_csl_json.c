@@ -105,6 +105,29 @@ static void test_extended_limit(void) {
     free(json); cases+=9;
 }
 static void *deny_allocation(size_t bytes) { (void)bytes; return NULL; }
+static void test_exact_hash(void) {
+    const char *input="{\"key\\\"\\\\\\u0001\":[null,true,false,-0.0,1.0000000000000002,"
+        "4503599627370501,\"\\b\\f\\n\\r\\t中🙂\"],\"extra\":{\"z\":1,\"a\":2}}";
+    cJSON *tree=cJSON_Parse(input); assert(tree);
+    char *json=ce_csl_json_print_exact(tree); assert(json);
+    uint64_t expected=UINT64_C(14695981039346656037);
+    for(const unsigned char *p=(const unsigned char *)json;*p;p++)
+        expected=(expected^*p)*UINT64_C(1099511628211);
+    size_t size=strlen(json); uint64_t hash=0;
+    cJSON_Hooks hooks={deny_allocation,free}; cJSON_InitHooks(&hooks);
+    assert(ce_csl_json_hash_exact_with_limit(tree,size,&hash) && hash==expected);
+    cJSON_InitHooks(NULL);
+    assert(!ce_csl_json_hash_exact_with_limit(tree,size-1,&hash) && hash==expected);
+    assert(!ce_csl_json_hash_exact_with_limit(tree,0,&hash) && hash==expected);
+    assert(!ce_csl_json_hash_exact_with_limit(tree,SIZE_MAX,&hash) && hash==expected);
+    assert(!ce_csl_json_hash_exact_with_limit(tree,size,NULL));
+    assert(!ce_csl_json_hash_exact_with_limit(NULL,size,&hash) && hash==expected);
+    cJSON_free(json); cJSON_Delete(tree);
+    const char invalid[]={(char)0xc0,(char)0x80,0};
+    tree=cJSON_CreateString(invalid); assert(tree);
+    assert(!ce_csl_json_hash_exact_with_limit(tree,size,&hash) && hash==expected);
+    cJSON_Delete(tree); cases+=7;
+}
 static void test_exact_print(void) {
     const double numbers[]={4503599627370496.0,4503599627370497.0,4503599627370501.0,
         9007199254740991.0,-9007199254740991.0,-4503599627370501.0,0.0,-0.0,
@@ -145,6 +168,6 @@ static void test_exact_print(void) {
     assert(setlocale(LC_NUMERIC,saved));
 }
 int main(void) {
-    test_values(); test_limits(); test_number_fidelity(); test_exact_print(); test_extended_limit();
+    test_values(); test_limits(); test_number_fidelity(); test_exact_print(); test_exact_hash(); test_extended_limit();
     printf("Shared strict JSON passed (%zu cases)\n",cases); return 0;
 }

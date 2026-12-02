@@ -32,13 +32,8 @@ bool ce_outline_build(const CeDocument *doc,CeOutline *out) {
         }
         CeOutlineEntry *entry=&next.entries[next.count];
         *entry=(CeOutlineEntry){i,info.start,info.end,ce_document_length(doc),
-            depth?stack[depth-1]:SIZE_MAX,level,UINT64_C(14695981039346656037),false};
-        char *json=ce_document_block_json(doc,i);
-        if(!json) { ce_outline_free(&next); return false; }
-        for(const unsigned char *p=(const unsigned char *)json;*p;p++) {
-            entry->key^=*p; entry->key*=UINT64_C(1099511628211);
-        }
-        free(json);
+            depth?stack[depth-1]:SIZE_MAX,level,0,false};
+        if(!ce_document_block_json_hash(doc,i,&entry->key)) { ce_outline_free(&next); return false; }
         if(depth) next.entries[stack[depth-1]].children=true;
         stack[depth++]=next.count++;
     }

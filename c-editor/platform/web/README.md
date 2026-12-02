@@ -38,10 +38,41 @@ the canvas editor. Its events share SDL's event queue with physical keys so
 rapid typing, selection movement and filename confirmation retain their order.
 Only committed text enters the document; IME preedit is temporary. Clicking or
 tapping the editing area focuses the textarea within a browser gesture.
+Quick Open uses the same textarea. Tap **切换** to type a title, then tap a
+result to open it. If a software keyboard reduces the visible part of the
+canvas, the title field and scrollable results fit in that space. Selecting
+another article waits for the current save to finish. Escape cancels the
+switch while the save continues.
+
+Tap **工具** to open the command palette over the article. Select **文字**,
+**段落**, **编辑**, **文章** or **发布**, then tap a command. Swipe the command
+list to reach lower rows in a short window. The palette keeps the article's
+selection and scroll position. With the canvas focused, Ctrl/Cmd+Shift+T
+toggles the palette, Tab and Shift+Tab switch groups, and the arrow keys
+move between commands. Enter or Space runs a command. Escape or a tap
+outside closes the palette.
+
+With the canvas focused, Ctrl/Cmd+Shift+O opens **大纲**. The highlighted
+heading follows the caret while writing and the top passage while reading.
+Swipe to scroll the outline, tap an arrow to fold or expand, or tap a title
+to jump. Dragging the right-hand handle moves the section in the article.
+The arrow keys navigate the heading tree and Enter jumps. Escape returns to
+writing and leaves a side-by-side outline visible. When the outline overlays
+the page, including in focus mode, Escape closes the drawer and preserves the
+original selection and passage.
+On a touch screen, **写作选项 → 文章大纲** opens the drawer in focus mode.
+Browsing and folding are local view state.
+
+The reading position is checkpointed in IndexedDB after a short pause or
+when switching articles. Position-only writes share the filesystem queue and
+allow navigation to continue during a flush. On reload the editor can restore
+both a text selection and a passage scrolled into view above or below it.
 The canvas keeps its CSS viewport size on high-density screens while SDL uses
 a larger backing buffer. A 390×844 viewport at device pixel ratio 3 has a
-1170×2532 buffer; toolbar clicks, caret hit tests and IME placement still use
-the corresponding logical/CSS coordinates.
+1170×2532 buffer. Text uses the output's pixel density up to 3×, including
+fractional desktop scaling. Line breaks, toolbar clicks, caret hit tests and
+IME placement use the same logical coordinates across displays. Moving the
+window between displays updates the backing buffer without reloading the note.
 
 The browser file chooser reads only explicitly selected files, with a 128 MiB
 limit checked before reading. Cancellation and failed reads leave the loaded

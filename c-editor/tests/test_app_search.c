@@ -20,12 +20,113 @@ static void fixture(App *a,const char *name,const char *text) {
     assert(result==NOTE_OK);
 }
 static void prompt(App *a,const char *text) { EditBox_SetText(a->prompt,text); accept_prompt(a); }
+static void key(App *a,SDL_Keycode code, SDL_Keymod mods) {
+    SDL_Event event; SDL_zero(event);
+    event.type=SDL_EVENT_KEY_DOWN; event.key.key=code; event.key.mod=mods;
+    assert(SDL_AppEvent(a,&event)==SDL_APP_CONTINUE);
+}
 static void finger(App *a,SDL_EventType type,float x,float y) {
     int width,height; float wx,wy; SDL_GetWindowSize(a->window,&width,&height);
     assert(SDL_RenderCoordinatesToWindow(a->renderer,x,y,&wx,&wy));
-    SDL_Event event={0}; event.type=type; event.tfinger.windowID=SDL_GetWindowID(a->window);
+    SDL_Event event; SDL_zero(event); event.type=type; event.tfinger.windowID=SDL_GetWindowID(a->window);
     event.tfinger.touchID=1; event.tfinger.fingerID=1; event.tfinger.x=wx/width; event.tfinger.y=wy/height;
     assert(SDL_AppEvent(a,&event)==SDL_APP_CONTINUE);
+}
+static void picker_text(App *a,const char *value,bool composing) {
+    SDL_Event e; SDL_zero(e);
+    if(composing) {
+        e.type=SDL_EVENT_TEXT_EDITING; e.edit.text=value;
+        e.edit.length=(int)SDL_utf8strlen(value);
+    } else { e.type=SDL_EVENT_TEXT_INPUT; e.text.text=value; }
+    assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
+    layout(a);
+}
+static const char *picker_name(App *a) {
+    assert(a->picker_selected<picker_rows(a));
+    return a->files.names[a->picker_files[a->picker_selected]];
+}
+static void check_picker(App *a) {
+    fixture(a,"旅途.md","旅行记录");
+    fixture(a,"旅途札记.txt","另一篇文章");
+    assert(refresh_files(a));
+    open_note(a,"active.json");
+    open_note(a,"other.json");
+    assert(!strcmp(a->previous_article,"active.json"));
+    a->edit->cursor=6; a->edit->highlight1=12; a->edit->highlight2=6;
+    Uint64 revision=ce_document_revision(a->doc);
+    key(a,SDLK_P,SDL_KMOD_GUI);
+    assert(a->prompt_mode==PROMPT_PICKER && !strcmp(picker_name(a),"active.json"));
+    picker_text(a,"旅",true);
+    assert(a->picker_count==2 && a->prompt->composition_snapshot);
+    key(a,SDLK_DOWN,0); key(a,SDLK_RETURN,0);
+    assert(a->prompt_mode==PROMPT_PICKER && !a->picker_selected && a->prompt->composition_snapshot);
+    key(a,SDLK_ESCAPE,0);
+    assert(a->prompt_mode==PROMPT_PICKER && !a->prompt->composition_snapshot);
+    key(a,SDLK_ESCAPE,0);
+    assert(a->prompt_mode==PROMPT_NONE && a->edit->has_focus && SDL_TextInputActive(a->window));
+    assert(a->edit->cursor==6 && a->edit->highlight1==12 && a->edit->highlight2==6);
+    assert(ce_document_revision(a->doc)==revision);
+    key(a,SDLK_P,SDL_KMOD_CTRL);
+    assert(EditBox_SetText(a->prompt,"旅\r\n途\n札"));
+    a->prompt->cursor=5; a->prompt->highlight1=0; a->prompt->highlight2=5;
+    layout(a);
+    assert(!strcmp(a->prompt->text->text,"旅 途 札") && a->prompt->cursor==4 &&
+           a->prompt->highlight1==0 && a->prompt->highlight2==4);
+    key(a,SDLK_ESCAPE,0);
+
+    SDL_strlcpy(a->tag_filter,"missing-tag",sizeof a->tag_filter);
+    assert(manager_filter_files(a) && !a->visible_count);
+    key(a,SDLK_P,SDL_KMOD_CTRL);
+    picker_text(a,"旅途",false);
+    assert(a->picker_count==2 && !strcmp(picker_name(a),"旅途.md"));
+    key(a,SDLK_DOWN,0); key(a,SDLK_KP_ENTER,0);
+    assert(!strcmp(a->active,"旅途札记.txt") && !a->visible_count && a->edit->has_focus && SDL_TextInputActive(a->window));
+    assert(!strcmp(a->previous_article,"other.json"));
+    key(a,SDLK_P,SDL_KMOD_CTRL); key(a,SDLK_RETURN,0);
+    assert(!strcmp(a->active,"other.json"));
+
+    key(a,SDLK_P,SDL_KMOD_CTRL);
+    picker_text(a,"broken",false); key(a,SDLK_RETURN,0);
+    assert(a->prompt_mode==PROMPT_PICKER && *a->prompt_error && a->prompt->has_focus);
+    assert(!strcmp(a->active,"other.json") && !strcmp(a->previous_article,"旅途札记.txt"));
+    EditBox_SelectAll(a->prompt); picker_text(a,"unlisted",false); key(a,SDLK_RETURN,0);
+    assert(a->prompt_mode==PROMPT_PICKER && !a->picker_count && !*a->prompt_error);
+    key(a,SDLK_ESCAPE,0);
+
+    /* A switch requested during a flush can be canceled or retargeted. */
+    a->saving=true;
+    key(a,SDLK_P,SDL_KMOD_CTRL); key(a,SDLK_RETURN,0);
+    assert(a->picker_pending);
+    key(a,SDLK_DOWN,0); assert(!a->picker_pending);
+    key(a,SDLK_RETURN,0); assert(a->picker_pending);
+    picker_text(a,"旅途",false); assert(!a->picker_pending);
+    key(a,SDLK_RETURN,0); assert(a->picker_pending);
+    key(a,SDLK_ESCAPE,0);
+    a->saving=false; SDL_AppIterate(a);
+    assert(!strcmp(a->active,"other.json") && !a->picker_pending);
+    a->saving=true;
+    key(a,SDLK_P,SDL_KMOD_CTRL); key(a,SDLK_RETURN,0);
+    a->saving=false; SDL_AppIterate(a);
+    assert(a->prompt_mode==PROMPT_NONE && !strcmp(a->active,"旅途札记.txt"));
+
+    assert(SDL_SetWindowSize(a->window,390,235)); layout(a);
+    SDL_FRect open={0};
+    for(size_t i=0;i<SDL_arraysize(a->buttons);i++)
+        if(a->buttons[i].action==ACT_PICKER) open=a->buttons[i].box;
+    assert(open.w>0);
+    finger(a,SDL_EVENT_FINGER_DOWN,open.x+16,open.y+16); finger(a,SDL_EVENT_FINGER_UP,open.x+16,open.y+16);
+    assert(a->prompt_mode==PROMPT_PICKER);
+    float x=a->picker_list.x+30,y=a->picker_list.y+50;
+    a->saving=true; key(a,SDLK_RETURN,0); assert(a->picker_pending);
+    finger(a,SDL_EVENT_FINGER_DOWN,x,y);
+    a->saving=false; SDL_AppIterate(a);
+    assert(a->prompt_mode==PROMPT_PICKER && !a->picker_pending);
+    finger(a,SDL_EVENT_FINGER_MOTION,x,y-35); finger(a,SDL_EVENT_FINGER_UP,x,y-35);
+    assert(a->prompt_mode==PROMPT_PICKER && a->picker_scroll>0);
+    picker_text(a,"旅途",false);
+    x=a->picker_list.x+20; y=a->picker_list.y+20;
+    finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_UP,x,y);
+    assert(a->prompt_mode==PROMPT_NONE && !strcmp(a->active,"旅途.md") && a->edit->has_focus);
 }
 int main(int argc,char **argv) {
 #ifdef _MSC_VER
@@ -45,6 +146,22 @@ int main(int argc,char **argv) {
     fixture(a,"broken.json","{broken");
     open_note(a,"active.json"); assert(a->active && !strcmp(a->active,"active.json"));
     assert(edit_replace(a,0,ce_document_length(a->doc),"Unsaved needle needle 中文")); sync_view(a); mark_changed(a);
+    a->edit->cursor=8; a->edit->highlight1=14; a->edit->highlight2=8;
+    uint64_t revision=ce_document_revision(a->doc);
+    key(a,SDLK_F,SDL_KMOD_CTRL);
+    assert(a->prompt_mode==PROMPT_FIND && !strcmp(a->prompt->text->text,"needle"));
+    assert(a->prompt->highlight1==0 && a->prompt->highlight2==6);
+    prompt(a,"no such words");
+    assert(a->prompt_mode==PROMPT_FIND && !a->search_keyword);
+    key(a,SDLK_ESCAPE,0);
+    assert(a->edit->cursor==8 && a->edit->highlight1==14 && a->edit->highlight2==8);
+    key(a,SDLK_F,SDL_KMOD_GUI); key(a,SDLK_RETURN,0);
+    assert(a->edit->highlight1==15 && a->edit->highlight2==21);
+    key(a,SDLK_G,SDL_KMOD_GUI); assert(a->edit->highlight1==8);
+    key(a,SDLK_G,SDL_KMOD_CTRL|SDL_KMOD_SHIFT); assert(a->edit->highlight1==15);
+    key(a,SDLK_F3,0); assert(a->edit->highlight1==8);
+    assert(ce_document_revision(a->doc)==revision);
+
     char *before=ce_document_export_json(a->doc); assert(before);
     char *saved=NULL; size_t length; assert(note_store_read(&a->store,"active.json",&saved,&length)==NOTE_OK);
     search_begin_all(a); prompt(a,"needle");
@@ -74,11 +191,41 @@ int main(int argc,char **argv) {
      * a subsequent tap opens a result and highlights its current match. */
     for(unsigned i=0;i<20;i++) { char name[64]; SDL_snprintf(name,sizeof name,"result-%02u.txt",i); fixture(a,name,"needle result"); }
     assert(search_collect(a,"needle") && a->search_count==22); search_layout(a);
+    key(a,SDLK_END,0);
+    assert(a->search_selected==21 && a->search_scroll>0);
+    key(a,SDLK_PAGEUP,0); assert(a->search_selected>0 && a->search_selected<21);
+    key(a,SDLK_HOME,0); assert(a->search_selected==0 && a->search_scroll==0);
+    key(a,SDLK_DOWN,0); key(a,SDLK_RETURN,0);
+    assert(!a->search_open && !strcmp(a->active,"other.json") && a->edit->highlight1==6);
+    assert(search_collect(a,"needle")); search_layout(a);
     float x=a->search_area.x+40,y=a->search_area.y+300;
     finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_MOTION,x,y-120); finger(a,SDL_EVENT_FINGER_UP,x,y-120);
     assert(a->search_open && a->search_scroll>100 && !strcmp(a->active,"other.json"));
     y=a->search_area.y+110;
     finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_UP,x,y);
     assert(!a->search_open && a->edit->highlight2>a->edit->highlight1 && a->edit->has_focus);
+    check_picker(a);
+    /* Quit before the idle deadline. The selection and the scrolled sidebar
+     * must be usable immediately on the next startup. */
+    open_note(a,"result-19.txt");
+    a->edit->cursor=1; a->edit->highlight1=5; a->edit->highlight2=1;
+    SDL_AppQuit(a,SDL_APP_SUCCESS); state=NULL;
+    assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE); a=state;
+    assert(!strcmp(a->active,"result-19.txt") && !ce_document_is_modified(a->doc));
+    assert(a->edit->highlight1==5 && a->edit->highlight2==1 && a->edit->cursor==1);
+    assert(a->sidebar_scroll>0 && !strcmp(a->previous_article,"旅途.md"));
+    /* A newer sidecar belongs to the newer writer. Current articles and
+     * in-session navigation remain available even when it cannot be updated. */
+    const char future[]="{\"version\":19,\"custom\":true}";
+    assert(note_store_upsert(&a->positions.sidecar,"positions.json",future,strlen(future))==NOTE_OK);
+    SDL_AppQuit(a,SDL_APP_SUCCESS); state=NULL;
+    assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE); a=state;
+    assert(!a->positions.writable);
+    open_note(a,"旅途.md"); open_note(a,"result-19.txt"); a->edit->cursor=7;
+    open_note(a,"旅途.md"); open_note(a,"result-19.txt");
+    assert(a->edit->cursor==7 && !ce_document_is_modified(a->doc));
+    char *raw=NULL; size_t size;
+    assert(note_store_read(&a->positions.sidecar,"positions.json",&raw,&size)==NOTE_OK && !strcmp(raw,future));
+    note_store_free(raw);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); return 0;
 }

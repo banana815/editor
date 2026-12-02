@@ -8,6 +8,7 @@
 #include <string.h>
 
 #define CE_HISTORY 128
+#define CE_JSON_OUTPUT_LIMIT (128u*1024u*1024u)
 #define CE_DEPTH 128
 #define ATOM "\xef\xbf\xbc"
 typedef struct {
@@ -34,6 +35,7 @@ struct CeDocument {
     size_t nundo, nredo;
     uint64_t revision, last_edit_revision, prior_edit_revision;
     char *saved;
+    bool modified;
     char error[256];
 };
 static char *copy_n(const char *s, size_t n) {
@@ -46,7 +48,7 @@ static char *copy_n(const char *s, size_t n) {
 }
 static char *copy(const char *s) { return copy_n(s ? s : "", strlen(s ? s : "")); }
 static char *print_owned(const cJSON *value) {
-    char *printed=ce_csl_json_print_exact_with_limit(value,128u*1024u*1024u);
+    char *printed=ce_csl_json_print_exact_with_limit(value,CE_JSON_OUTPUT_LIMIT);
     char *owned=printed?copy(printed):NULL;
     cJSON_free(printed);
     return owned;
@@ -354,17 +356,13 @@ void ce_document_mark_saved(CeDocument *d) {
         if (s) {
             free(d->saved);
             d->saved = s;
+            d->modified = false;
             ++d->revision; d->last_edit_revision=0;
         }
     }
 }
 bool ce_document_is_modified(const CeDocument *d) {
-    if (!d)
-        return false;
-    char *s = ce_document_export_json(d);
-    bool dirty = !s || !d->saved || strcmp(s, d->saved) != 0;
-    free(s);
-    return dirty;
+    return d && d->modified;
 }
 /* Contents and their indexes travel together; savepoints and history stacks
  * remain attached to their document. This operation cannot allocate or fail. */
@@ -389,6 +387,7 @@ static bool restore(CeDocument *d, const char *s) {
         return fail(d, "Unable to construct restored document");
     }
     swap_content(d, candidate);
+    d->modified = !d->saved || strcmp(s,d->saved)!=0;
     ce_document_free(candidate);
     return true;
 }
@@ -409,16 +408,17 @@ static bool finish(CeDocument *d, char *before, bool ok) {
     if (!ok) {
         if (!*d->error)
             fail(d, "Out of memory");
-        restore(d, before);
+        if(!restore(d,before)) d->modified=true;
         free(before);
         return false;
     }
     char *after = ce_document_export_json(d);
     if (!after) {
-        restore(d, before);
+        if(!restore(d,before)) d->modified=true;
         free(before);
         return fail(d, "Out of memory");
     }
+    d->modified = !d->saved || strcmp(after,d->saved)!=0;
     if (strcmp(after, before)) {
         d->prior_edit_revision=d->last_edit_revision;
         d->last_edit_revision=++d->revision;
@@ -446,6 +446,7 @@ bool ce_document_apply_json(CeDocument *d, const char *json) {
         free(before); free(after); ce_document_free(candidate);
         return fail(d, "Out of memory");
     }
+    d->modified = !d->saved || strcmp(after,d->saved)!=0;
     if (strcmp(before, after)) {
         /* All fallible work is complete, including the new root's indexes and
          * the history snapshot. Commit without allocating or reparsing the
@@ -500,10 +501,14 @@ bool ce_document_block_info(const CeDocument *d, size_t i, CeBlockInfo *o) {
     return true;
 }
 static size_t block_index(const CeDocument *d, size_t p) {
-    for (size_t i = 0; i < d->nblocks; i++)
-        if (p <= d->blocks[i].info.end)
-            return i;
-    return d->nblocks ? d->nblocks - 1 : 0;
+    /* A paragraph separator belongs to the block immediately above it. */
+    size_t low=0, high=d->nblocks ? d->nblocks-1 : 0;
+    while (low<high) {
+        size_t mid=low+(high-low)/2;
+        if (p>d->blocks[mid].info.end) low=mid+1;
+        else high=mid;
+    }
+    return low;
 }
 bool ce_document_block_at(const CeDocument *d, size_t p, CeBlockInfo *o) {
     return d && p <= d->text.n && ce_document_block_info(d, block_index(d, p), o);
@@ -542,15 +547,67 @@ bool ce_document_span(const CeDocument *d, size_t i, CeStyleSpan *o) {
     *o = (CeStyleSpan){s->start, s->end, style_of(s->node)};
     return true;
 }
+static size_t first_span(const CeDocument *d, size_t p, bool include_end) {
+    size_t low=0, high=d ? d->nspans : 0;
+    while (low<high) {
+        size_t mid=low+(high-low)/2;
+        if (d->spans[mid].end<p || (!include_end && d->spans[mid].end==p)) low=mid+1;
+        else high=mid;
+    }
+    return low;
+}
 CeStyle ce_document_style_at(const CeDocument *d, size_t p) {
-    if (d)
-        for (size_t i = 0; i < d->nspans; i++)
-            if (p >= d->spans[i].start && p < d->spans[i].end)
-                return style_of(d->spans[i].node);
+    size_t low=first_span(d,p,false);
+    if (d && low<d->nspans && p>=d->spans[low].start)
+        return style_of(d->spans[low].node);
     return (CeStyle){0, "", "", ""};
+}
+static cJSON *insertion_text(const CeDocument *d,size_t offset,const cJSON *block) {
+    for(size_t i=first_span(d,offset,true);i<d->nspans && d->spans[i].start<=offset;++i) {
+        const Span *span=&d->spans[i];
+        if(span->block==block && istype(span->node,"text")) return span->node;
+    }
+    return NULL;
+}
+CeStyle ce_document_insertion_style(const CeDocument *d,size_t offset) {
+    if(!d || !d->nblocks || offset>d->text.n) return (CeStyle){0,"","",""};
+    return style_of(insertion_text(d,offset,d->blocks[block_index(d,offset)].node));
+}
+static unsigned char lower(unsigned char c);
+static bool same_color(const char *a,const char *b) {
+    while(*a && lower((unsigned char)*a)==lower((unsigned char)*b)) { ++a; ++b; }
+    return !*a && !*b;
+}
+bool ce_document_range_marks(const CeDocument *d,size_t start,size_t end,
+                             const char *color,unsigned *any,unsigned *uniform) {
+    if(!any || !uniform) return false;
+    *any=*uniform=0;
+    if(!d || start>=end || end>d->text.n) return false;
+    CeStyle first={0};
+    bool found=false;
+    for(size_t i=first_span(d,start,false);i<d->nspans && d->spans[i].start<end;++i) {
+        const Span *span=&d->spans[i];
+        if(span->start==span->end || !istype(span->node,"text")) continue;
+        CeStyle current=style_of(span->node);
+        if((current.marks&CE_MARK_COLOR) && color && !same_color(current.color,color))
+            current.marks&=~(unsigned)CE_MARK_COLOR;
+        if(!found) { first=current; *uniform=current.marks; found=true; }
+        else {
+            *uniform&=current.marks;
+            if((*uniform&CE_MARK_COLOR) && !color && !same_color(first.color,current.color)) *uniform&=~(unsigned)CE_MARK_COLOR;
+            if((*uniform&CE_MARK_HIGHLIGHT) && !same_color(first.highlight,current.highlight)) *uniform&=~(unsigned)CE_MARK_HIGHLIGHT;
+            if((*uniform&CE_MARK_LINK) && strcmp(first.link,current.link)) *uniform&=~(unsigned)CE_MARK_LINK;
+        }
+        *any|=current.marks;
+    }
+    return found;
 }
 char *ce_document_block_json(const CeDocument *d, size_t i) {
     return d && i < d->nblocks ? print_owned(d->blocks[i].node) : NULL;
+}
+bool ce_document_block_json_hash(const CeDocument *d,size_t i,uint64_t *hash) {
+    return d && i<d->nblocks &&
+        ce_csl_json_hash_exact_with_limit(d->blocks[i].node,CE_JSON_OUTPUT_LIMIT,hash);
 }
 static cJSON *parent_of(cJSON *j, cJSON *wanted, unsigned depth) {
     if (depth > CE_DEPTH)
@@ -792,14 +849,7 @@ static bool replace_inner(CeDocument *d, size_t from, size_t to, const char *s) 
         cJSON_Delete(tail);
         return false;
     }
-    for (size_t i = 0; i < d->nspans; i++) {
-        Span *sp = &d->spans[i];
-        if (sp->block == a->node && from >= sp->start && from <= sp->end &&
-            istype(sp->node, "text")) {
-            marks = cJSON_Duplicate(field(sp->node, "marks"), true);
-            break;
-        }
-    }
+    marks = cJSON_Duplicate(field(insertion_text(d,from,a->node),"marks"),true);
     cJSON *parent = parent_of(d->root, a->node, 0);
     int idx = index_of(parent, a->node);
     if (!parent || idx < 0) {
@@ -1570,35 +1620,31 @@ bool ce_document_find(const CeDocument *d, const char *term, size_t from, bool b
                       size_t *b) {
     if (!d || !term || !*term || !utf8(term))
         return false;
-    size_t n = strlen(term), chosen = SIZE_MAX, wrap = SIZE_MAX;
+    size_t n = strlen(term);
     if (n > d->text.n)
         return false;
-    for (size_t i = 0; i <= d->text.n - n; i++) {
+    /* Iterate in navigation order, visiting each possible start at most once.
+     * Forward includes the cursor. Backward starts just before it. */
+    size_t last = d->text.n - n;
+    size_t first = from <= last ? from : 0;
+    if (back)
+        first = from && from <= last ? from - 1 : last;
+    size_t i = first;
+    do {
         size_t j = 0;
         while (j < n && lower((unsigned char)d->text.p[i + j]) == lower((unsigned char)term[j]))
-            j++;
-        if (j != n)
-            continue;
-        if (!back) {
-            if (wrap == SIZE_MAX)
-                wrap = i;
-            if (i >= from && chosen == SIZE_MAX)
-                chosen = i;
-        } else {
-            wrap = i;
-            if (i < from)
-                chosen = i;
+            ++j;
+        if (j == n) {
+            if (a) *a = i;
+            if (b) *b = i + n;
+            return true;
         }
-    }
-    if (chosen == SIZE_MAX)
-        chosen = wrap;
-    if (chosen == SIZE_MAX)
-        return false;
-    if (a)
-        *a = chosen;
-    if (b)
-        *b = chosen + n;
-    return true;
+        if (back)
+            i = i ? i - 1 : last;
+        else
+            i = i == last ? 0 : i + 1;
+    } while (i != first);
+    return false;
 }
 
 /* HTML migration parser: a deliberately strict subset matching the old TipTap schema.
@@ -2348,6 +2394,7 @@ bool ce_document_import(CeDocument *d, const char *data, CeFormat f, char *error
     clear_stack(d->redo, &d->nredo);
     free(d->saved);
     d->saved = saved;
+    d->modified = false;
     ++d->revision; d->last_edit_revision=0;
     if (error && cap)
         *error = 0;

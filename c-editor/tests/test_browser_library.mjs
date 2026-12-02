@@ -109,10 +109,7 @@ try {
     const ready=async()=>{
         await until(()=>evaluate("typeof FS!=='undefined' && document.getElementById('status').hidden && !!Module.editorClipboardStart && !!Module.editorInputArea"),'app ready');
         await rendered();
-        if (await evaluate('Module.editorInputArea.y * canvas.getBoundingClientRect().height / canvas.height < 160')) {
-            await key('t','KeyT',84,10);
-            await until(()=>evaluate('Module.editorInputArea.y * canvas.getBoundingClientRect().height / canvas.height >= 160'),'expanded writing tools');
-        }
+
     };
     async function reload(){
         const previous=(await cdp('Page.getFrameTree')).frameTree.frame.loaderId;
@@ -154,7 +151,7 @@ try {
     const openLibrary=()=>click(1047,24);
     const scrollActions=()=>click(978,28);
     const closeLibrary=()=>click(1060,28);
-    const openNote=index=>click(100,200+40*index);
+    const openNote=index=>click(100,132+72*index);
     await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Network.enable');
     await cdp('Emulation.setDeviceMetricsOverride',{width:1100,height:760,deviceScaleFactor:1,mobile:false});
     if(cpuThrottle>1)await cdp('Emulation.setCPUThrottlingRate',{rate:cpuThrottle});
@@ -162,7 +159,11 @@ try {
     await evaluate(`new Promise((resolve,reject)=>{${files.map((f,i)=>`FS.writeFile(${JSON.stringify(f)},${JSON.stringify(JSON.stringify(i===2?archived:i===3?list:blank))});`).join('')}FS.syncfs(false,e=>e?reject(e):resolve());})`);
     await reload();await openNote(0);
     await openLibrary();await scrollActions();await click(706,653);
-    await until(()=>evaluate("document.activeElement.id==='editor-input' && Module.editorInputArea.x<100 && Module.editorInputArea.h<100"),'HTTP source prompt focused');
+    await until(()=>evaluate(`(() => {
+        const field=Module.editorInputArea;
+        return document.activeElement.id==='editor-input' && field.h>0 && field.h<100 &&
+            field.w>300 && field.w<=520 && Math.abs(field.x+field.w/2-canvas.width/2)<2;
+    })()`),'centered HTTP source prompt focused');
     await key('a','KeyA',65,2);await cdp('Input.insertText',{text:origin+'/fixture/library.json'});await rendered();await key('Enter','Enter',13);
     await until(async()=>(await read(cacheFile))?.items?.length===2&&await idle(),'HTTP library loaded and saved');
     assert.deepEqual(await read(files[0]),blank,'source URL must not be typed into the note');
@@ -219,7 +220,7 @@ try {
     await openNote(0);await selected(files[0],2);assert.equal((await read(files[0])).attrs.citationProfile,'apa');
     pass('Legacy archive renders and copies safely without changing original metadata; reload restores cache and selected profile');
     await evaluate(`(()=>{window.libraryKeys=[];window.addEventListener('keydown',e=>libraryKeys.push({key:e.key,code:e.code,shift:e.shiftKey,ctrl:e.ctrlKey,location:e.location}),true)})()`);
-    await openNote(3);await click(310,188);await key('End','End',35,2);await key('Tab','Tab',9);
+    await openNote(3);await click(310,102);await key('End','End',35,2);await key('Tab','Tab',9);
     await until(async()=>walk(await read(files[3])).filter(n=>n.type==='bulletList').length===2&&await idle(),'Tab indents a heading in its list item');
     assert.equal(walk(await read(files[3])).filter(n=>n.type==='text').map(n=>n.text).join(''),'ABC');
     await key('Tab','Tab',9,8);await until(async()=>JSON.stringify(await read(files[3]))===JSON.stringify(list)&&await idle(),'Shift Tab restores list structure');

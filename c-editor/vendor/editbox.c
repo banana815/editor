@@ -10,6 +10,7 @@
   freely.
 */
 #include "editbox.h"
+#include "text_raster.h"
 #include <limits.h>
 
 /* Adapted for Note Lab from SDL_ttf release-3.2.2. Local changes: transactional
@@ -59,7 +60,7 @@ static void DrawText(EditBox *edit, TTF_Text *text, float x, float y)
     }
 #endif /* TEST_SURFACE_ENGINE */
 
-    TTF_DrawRendererText(text, x, y);
+    ce_draw_text(edit->renderer, text, x, y);
 }
 
 static int ClampPosition(const char *text, int position)
@@ -104,6 +105,13 @@ static bool ValidText(const char *text)
 
 /* Build the complete replacement first. No failed allocation/TTF operation may
  * leave a selection deleted or a preedit half-committed. */
+static bool SetTextBytes(EditBox *edit,const char *text,size_t length)
+{
+    if (!TTF_SetTextString(edit->text,text,length)) return false;
+    ++edit->text_revision;
+    return true;
+}
+
 static bool ReplaceRange(EditBox *edit, const char *base, int start, int end, const char *insert)
 {
     size_t length, added, total;
@@ -123,7 +131,7 @@ static bool ReplaceRange(EditBox *edit, const char *base, int start, int end, co
     SDL_memcpy(replacement, base, (size_t)start);
     SDL_memcpy(replacement + start, insert, added);
     SDL_memcpy(replacement + start + added, base + end, length - (size_t)end + 1);
-    result = TTF_SetTextString(edit->text, replacement, total);
+    result = SetTextBytes(edit, replacement, total);
     SDL_free(replacement);
     return result;
 }
@@ -164,7 +172,7 @@ static void DiscardComposition(EditBox *edit)
 static bool RestoreComposition(EditBox *edit)
 {
     if (edit->composition_snapshot) {
-        if (!TTF_SetTextString(edit->text, edit->composition_snapshot, 0)) return false;
+        if (!SetTextBytes(edit, edit->composition_snapshot, 0)) return false;
         edit->cursor = edit->composition_saved_cursor;
         edit->cursor_trailing = edit->composition_saved_trailing;
         edit->highlight1 = edit->composition_saved_highlight1;
@@ -187,7 +195,7 @@ bool EditBox_SetText(EditBox *edit, const char *text)
 {
     bool composing = edit && edit->composition_snapshot;
     if (!edit || !edit->text || !ValidText(text)) return false;
-    if (!TTF_SetTextString(edit->text, text, 0)) return false;
+    if (!SetTextBytes(edit, text, 0)) return false;
     DiscardComposition(edit);
     if (composing) SDL_ClearComposition(edit->window);
     edit->highlight1 = edit->highlight2 = -1;
@@ -578,6 +586,12 @@ void EditBox_Destroy(EditBox *edit)
     SDL_free(edit);
 }
 
+static void ResetCursorBlink(EditBox *edit)
+{
+    edit->cursor_visible = true;
+    edit->last_cursor_change = SDL_GetTicks();
+}
+
 void EditBox_SetFocus(EditBox *edit, bool focus)
 {
     if (!edit) {
@@ -593,10 +607,16 @@ void EditBox_SetFocus(EditBox *edit, bool focus)
     edit->has_focus = focus;
 
     if (edit->has_focus) {
+        ResetCursorBlink(edit);
         SDL_StartTextInput(edit->window);
     } else {
         SDL_StopTextInput(edit->window);
     }
+}
+
+bool EditBox_CursorBlinkDue(const EditBox *edit, Uint64 now)
+{
+    return edit && edit->has_focus && now - edit->last_cursor_change >= CURSOR_BLINK_INTERVAL_MS;
 }
 
 void EditBox_Draw(EditBox *edit)
@@ -636,7 +656,7 @@ void EditBox_Draw(EditBox *edit)
     if (edit->has_focus) {
         /* Draw the cursor */
         Uint64 now = SDL_GetTicks();
-        if ((now - edit->last_cursor_change) >= CURSOR_BLINK_INTERVAL_MS) {
+        if (EditBox_CursorBlinkDue(edit, now)) {
             edit->cursor_visible = !edit->cursor_visible;
             edit->last_cursor_change = now;
         }
@@ -757,6 +777,24 @@ void EditBox_MoveCursorRight(EditBox *edit)
     }
 }
 
+static void MoveLayoutLine(EditBox *edit,int direction)
+{
+    SDL_FRect caret;
+    if (!EditBox_CaretRect(edit,edit->cursor,&caret)) return;
+    float target_y;
+    if (edit->layout->adjacent_line_y)
+        target_y = edit->layout->adjacent_line_y(edit->layout_userdata,caret.y+caret.h/2,direction);
+    else if (direction < 0)
+        target_y = caret.y - TTF_GetFontHeight(edit->font)/2.0f;
+    else
+        target_y = caret.y + caret.h + 1;
+    int position = edit->layout->hit(edit->layout_userdata,caret.x,target_y);
+    SetCursorPosition(edit,position);
+    SDL_FRect next;
+    if (edit->layout->caret(edit->layout_userdata,position,false,&next))
+        edit->cursor_trailing = next.y > target_y;
+}
+
 void EditBox_MoveCursorUp(EditBox *edit)
 {
     if (!edit) {
@@ -764,15 +802,7 @@ void EditBox_MoveCursorUp(EditBox *edit)
     }
 
     if (HasLayout(edit)) {
-        SDL_FRect caret;
-        if (EditBox_CaretRect(edit, edit->cursor, &caret)) {
-            float target_y = caret.y - TTF_GetFontHeight(edit->font) / 2.0f;
-            int position = edit->layout->hit(edit->layout_userdata, caret.x, target_y);
-            SetCursorPosition(edit,position);
-            SDL_FRect next;
-            if (edit->layout->caret(edit->layout_userdata,position,false,&next))
-                edit->cursor_trailing = next.y > target_y;
-        }
+        MoveLayoutLine(edit,-1);
         return;
     }
 
@@ -799,15 +829,7 @@ void EditBox_MoveCursorDown(EditBox *edit)
     }
 
     if (HasLayout(edit)) {
-        SDL_FRect caret;
-        if (EditBox_CaretRect(edit, edit->cursor, &caret)) {
-            float target_y = caret.y + caret.h + 1;
-            int position = edit->layout->hit(edit->layout_userdata, caret.x, target_y);
-            SetCursorPosition(edit,position);
-            SDL_FRect next;
-            if (edit->layout->caret(edit->layout_userdata,position,false,&next))
-                edit->cursor_trailing = next.y > target_y;
-        }
+        MoveLayoutLine(edit,1);
         return;
     }
 
@@ -1307,6 +1329,13 @@ bool EditBox_HandleEvent(EditBox *edit, SDL_Event *event)
 {
     if (!edit || !event) {
         return false;
+    }
+
+    if (edit->has_focus &&
+        (event->type == SDL_EVENT_TEXT_INPUT || event->type == SDL_EVENT_TEXT_EDITING ||
+         event->type == SDL_EVENT_KEY_DOWN ||
+         (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_LEFT))) {
+        ResetCursorBlink(edit);
     }
 
     switch (event->type) {

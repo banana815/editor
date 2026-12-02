@@ -38,8 +38,7 @@ void platform_storage_js_begin(char *message, int capacity)
 {
     /* A second sync must never start before the first has completed. */
     assert(!driver_inflight);
-    assert(platform_persist_pending());
-    assert(js_pending);
+    assert(platform_persist_pending()==js_pending);
     assert(message != NULL && capacity > 0);
     assert(message[0] == '\0');
     driver_inflight = true;
@@ -145,6 +144,24 @@ int main(void)
         assert(requests[i].calls == 1);
         assert(callback_order[i] == i);
     }
+    platform_persist_preferences(true);
+    assert(driver_inflight && !js_pending && !platform_persist_pending());
+    platform_persist_preferences(true);
+    platform_persist_preferences(true);
+    platform_persist(request_completed,&requests[7]);
+    assert(driver_inflight && js_pending && platform_persist_pending());
+    finish_flush(true,NULL);
+    assert(driver_inflight && !requests[7].calls && flushes_started==8);
+    finish_flush(true,NULL);
+    assert(requests[7].success && !driver_inflight && !js_pending);
+    platform_persist_preferences(true);
+    finish_flush(false,"optional save failed");
+    assert(!js_pending && !driver_inflight);
+    platform_persist_preferences(false);
+    assert(driver_inflight && !js_pending);
+    finish_flush(true,NULL);
+    platform_persist_preferences(false);
+    assert(!driver_inflight);
     puts("persistence queue driver: batching, reentrancy, failures, and callbacks passed");
     return 0;
 }

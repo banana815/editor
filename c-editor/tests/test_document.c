@@ -297,6 +297,10 @@ static void test_search_history(void) {
     assert(ce_document_find(d, "ONE", 1, false, &a, &b) && a == 4 && b == 7);
     assert(ce_document_find(d, "one", 0, true, &a, &b) && a == 15);
     assert(ce_document_find(d, "中文", 0, false, &a, &b) && a == 8);
+    assert(ce_document_find(d, "one", 15, true, &a, &b) && a == 4);
+    assert(ce_document_find(d, "one", (size_t)-1, true, &a, &b) && a == 15);
+    assert(ce_document_find(d, "one", (size_t)-1, false, &a, &b) && a == 0);
+    assert(!ce_document_find(d, "absent", 3, true, &a, &b));
     for (int i = 0; i < 150; i++)
         assert(ce_document_insert(d, 0, "x"));
     for (int i = 0; i < 128; i++)

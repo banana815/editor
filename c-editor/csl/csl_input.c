@@ -313,10 +313,19 @@ bool ce_csl_json_parse_strict(const char *text,size_t size,cJSON **out,char *err
 typedef struct ExactJson {
     char *buffer;
     size_t used, limit, nodes;
+    uint64_t *hash;
 } ExactJson;
 static bool exact_bytes(ExactJson *writer,const char *text,size_t size) {
     if(size>writer->limit-writer->used) return false;
     if(writer->buffer) memcpy(writer->buffer+writer->used,text,size);
+    else if(writer->hash) {
+        uint64_t hash=*writer->hash;
+        for(size_t i=0;i<size;i++) {
+            hash^=(unsigned char)text[i];
+            hash*=UINT64_C(1099511628211);
+        }
+        *writer->hash=hash;
+    }
     writer->used+=size; return true;
 }
 static bool exact_string(ExactJson *writer,const char *text) {
@@ -388,12 +397,19 @@ static bool exact_value(ExactJson *writer,const cJSON *value,unsigned depth) {
 }
 char *ce_csl_json_print_exact_with_limit(const cJSON *value,size_t max_bytes) {
     if(!max_bytes || max_bytes==SIZE_MAX) return NULL;
-    ExactJson measure={NULL,0,max_bytes,0};
+    ExactJson measure={.limit=max_bytes};
     if(!exact_value(&measure,value,0)) return NULL;
     char *result=cJSON_malloc(measure.used+1); if(!result) return NULL;
-    ExactJson writer={result,0,measure.used,0};
+    ExactJson writer={.buffer=result,.limit=measure.used};
     if(!exact_value(&writer,value,0) || writer.used!=measure.used) { cJSON_free(result); return NULL; }
     result[writer.used]=0; return result;
+}
+bool ce_csl_json_hash_exact_with_limit(const cJSON *value,size_t max_bytes,uint64_t *hash) {
+    if(!hash || !max_bytes || max_bytes==SIZE_MAX) return false;
+    uint64_t result=UINT64_C(14695981039346656037);
+    ExactJson writer={.limit=max_bytes,.hash=&result};
+    if(!exact_value(&writer,value,0)) return false;
+    *hash=result; return true;
 }
 char *ce_csl_json_print_exact(const cJSON *value) {
     return ce_csl_json_print_exact_with_limit(value,CE_CSL_INPUT_MAX_BYTES);

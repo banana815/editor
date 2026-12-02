@@ -6,6 +6,7 @@
  * pointers survive replacement. Initialize before use; destroy on shutdown. */
 typedef struct CeLibraryPanel {
     CeZoteroLibrary library;
+    uint64_t revision; /* Advances after a successful library replacement. */
     char *query;
     size_t collection, selected_item;
     bool include_descendants, collections_view;

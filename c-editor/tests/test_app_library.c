@@ -417,7 +417,15 @@ int main(int argc,char **argv) {
     const char *startup_json="{\"type\":\"doc\",\"content\":[{\"type\":\"zoteroCitationBlock\",\"attrs\":{\"citationId\":\"restart\",\"sourceId\":\"persisted\",\"title\":\"缓存恢复中文\"}}]}";
     note_store_delete(&a->store,startup_name);
     assert(note_store_create(&a->store,startup_name,startup_json,strlen(startup_json))==NOTE_OK);
+    char *control_path=NULL;
+    assert(SDL_asprintf(&control_path,"%s/.notelab-recovery",a->notes_root)>0);
     free(before);free(with_citation);free(updated);free(synced);SDL_AppQuit(a,SDL_APP_SUCCESS);
+    /* Simulate opening a legacy workspace before it has reading positions.
+     * The legacy citation must be resolved for the first time during boot. */
+    NoteStore control={0}; assert(note_store_init(&control,control_path)==NOTE_OK);
+    NoteResult removed=note_store_delete(&control,"positions.json");
+    assert(removed==NOTE_OK || removed==NOTE_NOT_FOUND);
+    note_store_destroy(&control); SDL_free(control_path);
     state=NULL; assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE); a=state;
     assert(a->library.library.item_count==1 && !strcmp(a->library.library.items[0].title,"缓存恢复中文"));
     assert(!*a->library_warning && !a->library_unsaved);

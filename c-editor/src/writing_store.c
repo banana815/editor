@@ -107,6 +107,36 @@ bool ce_writing_article_get(CeWritingStore *s,const char *name,CeArticleInfo *ou
     if(!item) { memset(out,0,sizeof *out); return true; }
     return article_decode(item,out)?true:fail(s,"Invalid article properties; preserved unchanged");
 }
+bool ce_writing_visit_articles(CeWritingStore *s,const NoteList *files,
+                               CeWritingArticleVisitor visit,void *context) {
+    if(!files || !visit || (s && !s->ready)) return false;
+    const cJSON *articles=s?cJSON_GetObjectItemCaseSensitive(s->catalog,"articles"):NULL;
+    const cJSON **matched=NULL;
+    if(articles && articles->child && files->count) {
+        matched=calloc(files->count,sizeof *matched);
+        if(!matched) return fail(s,"Cannot index article properties");
+        const cJSON *entry;
+        cJSON_ArrayForEach(entry,articles) {
+            size_t lo=0,hi=files->count;
+            while(lo<hi) {
+                size_t mid=lo+(hi-lo)/2;
+                if(strcmp(files->names[mid],entry->string)<0) lo=mid+1; else hi=mid;
+            }
+            if(lo<files->count && !matched[lo] && !strcmp(files->names[lo],entry->string)) matched[lo]=entry;
+        }
+    }
+    static const CeArticleInfo defaults={0};
+    bool ok=true;
+    for(size_t i=0;i<files->count && ok;i++) {
+        if(matched && matched[i]) {
+            CeArticleInfo info;
+            if(!article_decode(matched[i],&info)) ok=fail(s,"Invalid article properties; preserved unchanged");
+            else ok=visit(i,&info,context);
+        } else ok=visit(i,&defaults,context);
+    }
+    free(matched);
+    return ok;
+}
 static bool set_field(cJSON *item,const char *key,cJSON *value) {
     if(!value) return false;
     bool ok=cJSON_HasObjectItem(item,key)?cJSON_ReplaceItemInObjectCaseSensitive(item,key,value):cJSON_AddItemToObject(item,key,value);

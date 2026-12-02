@@ -44,7 +44,7 @@ static void images_attach(App *a,CeRichLayout *layout) {
 }
 static void images_pending_clear(App *a) { free(a->images.pending_note); free(a->images.pending_root); a->images.pending_note=a->images.pending_root=NULL; a->images.pending=false; }
 static bool images_begin(App *a) {
-    if(a->recovery.busy || !a->active || a->prompt_mode!=PROMPT_NONE || a->manager_open || a->search_open || a->library_open ||
+    if(a->recovery.busy || a->article_nav.keyboard || !a->active || a->prompt_mode!=PROMPT_NONE || a->manager_open || a->search_open || a->library_open ||
        a->edit->composition_length || a->edit->composition_snapshot || a->images.pending) return false;
     size_t start,end; get_selection(a,&start,&end);
     if(start!=end) { message(a,"请先将光标放到图片插入位置"); return false; }
@@ -137,7 +137,18 @@ static bool images_prompt_accept(App *a,const char *value) {
 }
 #ifdef __EMSCRIPTEN__
 static App *images_web_app;
-EMSCRIPTEN_KEEPALIVE int images_web_begin(void) { return images_web_app && images_begin(images_web_app); }
+EMSCRIPTEN_KEEPALIVE int images_web_begin(int drop,double x,double y) {
+    App *a=images_web_app;
+    if(!a) return 0;
+    if(preview_visible(a)) {
+        if(drop) {
+            int w,h;
+            if(!SDL_GetWindowSize(a->window,&w,&h) ||
+               !preview_allows_image_drop(a,(float)(x*w),(float)(y*h))) return -1;
+        } else if(a->preview.keyboard) return 0;
+    }
+    return images_begin(a);
+}
 EMSCRIPTEN_KEEPALIVE void *images_web_alloc(size_t size) { return size<=CE_IMAGE_MAX_BYTES?malloc(size):NULL; }
 EMSCRIPTEN_KEEPALIVE void images_web_finish(void *bytes,size_t size) {
     if(images_web_app) { if(bytes) images_receive(images_web_app,bytes,size); else { images_pending_clear(images_web_app); message(images_web_app,"无法读取图片文件"); } }
@@ -145,10 +156,16 @@ EMSCRIPTEN_KEEPALIVE void images_web_finish(void *bytes,size_t size) {
 }
 EM_JS(void,images_web_install,(),{
     if(Module.noteLabImagePaste) return;
-    function load(file) {
+    function load(file,drop) {
         if(!file || !['image/png','image/jpeg','image/bmp','image/x-ms-bmp'].includes(file.type)) return false;
         _platform_web_input_pointer_finish();
-        if(!_images_web_begin()) return false;
+        var x=-1,y=-1;
+        if(drop) {
+            var box=Module.canvas.getBoundingClientRect();
+            if(box.width && box.height) { x=(drop.clientX-box.left)/box.width; y=(drop.clientY-box.top)/box.height; }
+        }
+        var accepted=_images_web_begin(drop?1:0,x,y);
+        if(accepted<=0) return accepted<0; /* Consume drops on a read-only page before the browser opens the file. */
         if(file.size>16777216) { _images_web_finish(0,0); return true; }
         file.arrayBuffer().then(function(buffer) {
             var bytes=new Uint8Array(buffer),ptr=_images_web_alloc(bytes.length);
@@ -163,7 +180,7 @@ EM_JS(void,images_web_install,(),{
     var canvas=Module.canvas;
     canvas.addEventListener('dragover',function(event){if(event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();});
     canvas.addEventListener('drop',function(event){
-        if(event.dataTransfer && event.dataTransfer.files.length && load(event.dataTransfer.files[0])) { event.preventDefault();event.stopPropagation(); }
+        if(event.dataTransfer && event.dataTransfer.files.length && load(event.dataTransfer.files[0],event)) { event.preventDefault();event.stopPropagation(); }
     },true);
 });
 static void images_web_init(App *a) { images_web_app=a; images_web_install(); }

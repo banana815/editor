@@ -16,10 +16,88 @@ static void clear_records(NoteStore *store) {
     note_store_list_free(&list);
 }
 static void finger(App *a,Uint32 type,float x,float y) {
-    SDL_Event e={0};e.type=type;e.tfinger.windowID=SDL_GetWindowID(a->window);
+    SDL_Event e; SDL_zero(e); e.type=type;e.tfinger.windowID=SDL_GetWindowID(a->window);
     e.tfinger.touchID=42;e.tfinger.fingerID=1;e.tfinger.x=x/a->width;e.tfinger.y=y/a->height;
     assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
 }
+static void focus_key(App *a,SDL_Keycode key,SDL_Keymod mod) {
+    SDL_Event e={0}; e.type=SDL_EVENT_KEY_DOWN; e.key.key=key; e.key.mod=mod;
+    e.key.windowID=SDL_GetWindowID(a->window);
+    assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
+}
+static void focus_tap(App *a,SDL_FRect button) {
+    float x=button.x+button.w/2,y=button.y+button.h/2;
+    finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_UP,x,y);
+}
+static void focus_controls(App *a) {
+    assert(SDL_SetWindowSize(a->window,390,844)); layout(a);
+    EditBox_SetFocus(a->edit,true);
+    const char *text=ce_document_text(a->doc);
+    int at=(int)(strstr(text,"这一段")-text);
+    a->edit->cursor=at; a->edit->highlight1=at; a->edit->highlight2=at+3;
+    a->paragraph_focus=false;
+    Uint64 revision=ce_document_revision(a->doc);
+    focus_key(a,SDLK_F,SDL_KMOD_CTRL|SDL_KMOD_SHIFT);
+    assert(a->focus);
+    focus_tap(a,a->focus_options_button);
+    assert(a->focus_options_open && !a->edit->has_focus);
+    focus_tap(a,focus_option_box(a,1));
+    assert(a->paragraph_focus && !a->typewriter);
+    focus_key(a,SDLK_UP,0); focus_key(a,SDLK_RETURN,0);
+    assert(a->typewriter && a->focus_options_open);
+    focus_key(a,SDLK_ESCAPE,0);
+    assert(a->focus && !a->focus_options_open && a->edit->has_focus);
+    assert(a->edit->highlight1==at && a->edit->highlight2==at+3);
+
+    /* Composition replaces the selection, so the displayed paragraph is
+     * longer than its committed version until the IME confirms or cancels. */
+    CeBlockInfo block; assert(ce_document_block_at(a->doc,(size_t)at,&block));
+    SDL_Event e={0}; e.type=SDL_EVENT_TEXT_EDITING; e.edit.text="输入中";
+    assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE && a->edit->composition_snapshot);
+    focus_key(a,SDLK_F8,SDL_KMOD_SHIFT);
+    assert(a->paragraph_focus && rich_prepare(a,a->edit));
+    assert(a->preedit_block_start==block.start && a->preedit_block_end==block.end+6);
+    screenshot(a,a->notes_root,"writing-focus-preedit");
+    e.edit.text=""; assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE && !a->edit->composition_snapshot);
+    assert(a->edit->highlight1==at && a->edit->highlight2==at+3);
+    focus_key(a,SDLK_F8,SDL_KMOD_SHIFT); focus_key(a,SDLK_F8,0);
+    focus_tap(a,a->focus_options_button); focus_tap(a,a->focus_button);
+    assert(!a->focus && !a->focus_options_open && !a->paragraph_focus && !a->typewriter);
+    assert(a->edit->has_focus && ce_document_revision(a->doc)==revision);
+}
+#include "article_list_view_checks.inc"
+static void sidebar_touch_test(App *a) {
+    char names[10][32];
+    for(size_t i=0;i<SDL_arraysize(names);i++) {
+        SDL_snprintf(names[i],sizeof names[i],"sidebar-%zu.json",i);
+        note_store_delete(&a->store,names[i]);
+        assert(note_store_create(&a->store,names[i],"<p>Text</p>",11)==NOTE_OK);
+    }
+    assert(refresh_files(a));
+    a->sidebar=a->sidebar_manual=true;
+    assert(SDL_SetWindowSize(a->window,390,400)); layout(a);
+    float top=a->sidebar_area.y+SIDEBAR_LIST_TOP;
+    float x=40,y=top+110;
+    char *original=copy_string(a->active); assert(original);
+    finger(a,SDL_EVENT_FINGER_DOWN,x,y);
+    finger(a,SDL_EVENT_FINGER_MOTION,x,y-90);
+    finger(a,SDL_EVENT_FINGER_UP,x,y-90);
+    assert(a->sidebar && SDL_fabsf(a->sidebar_scroll-90)<0.001f && !strcmp(a->active,original));
+    assert(article_at(a,x,top-1)==SIZE_MAX);
+    float boundary=top+2*ARTICLE_ROW_HEIGHT-a->sidebar_scroll;
+    assert(article_at(a,x,boundary-0.5f)==1);
+    assert(article_at(a,x,boundary+0.5f)==2);
+    screenshot(a,a->notes_root,"article-list-phone");
+    size_t row=article_at(a,x,top+35);
+    char *expected=copy_string(a->files.names[a->visible_files[row].file]); assert(expected);
+    finger(a,SDL_EVENT_FINGER_DOWN,x,top+35);
+    assert(!strcmp(a->active,original));
+    finger(a,SDL_EVENT_FINGER_UP,x,top+35);
+    assert(!a->sidebar && !strcmp(a->active,expected));
+    free(original); free(expected);
+    for(size_t i=0;i<SDL_arraysize(names);i++) assert(note_store_delete(&a->store,names[i])==NOTE_OK);
+}
+#include "article_navigation_checks.inc"
 int main(int argc,char **argv) {
 #ifdef _WIN32
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);_CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
@@ -33,7 +111,7 @@ int main(int argc,char **argv) {
     strcpy(a->article_info.folder,"博客");strcpy(a->article_info.tags,"草稿,写作");a->article_info.pinned=true;a->article_info.goal=100;
     assert(manager_save_info(a));manager_load_article(a);assert(a->article_info.pinned&&a->article_info.goal==100);
     manager_show(a,0);screenshot(a,argv[1],"article-management");manager_close(a);
-    strcpy(a->folder_filter,"博客");manager_filter_files(a);assert(a->visible_count>=1&&!strcmp(a->files.names[a->visible_files[0]],"managed.json"));
+    strcpy(a->folder_filter,"博客");manager_filter_files(a);assert(a->visible_count>=1&&!strcmp(a->files.names[a->visible_files[0].file],"managed.json"));
     strcpy(a->folder_filter,"不存在");manager_filter_files(a);assert(a->visible_count==0);*a->folder_filter=0;manager_filter_files(a);
     assert(edit_replace(a,0,ce_document_length(a->doc),"second"));sync_view(a);mark_changed(a);assert(save_document(a));
     manager_show(a,1);assert(a->manager_open&&a->manager_archives.count);manager_select_archive(a,0);
@@ -64,5 +142,9 @@ int main(int argc,char **argv) {
     assert(ce_document_import(a->doc,focus,CE_FORMAT_HTML,error,sizeof error));sync_view(a);
     a->edit->cursor=(int)(strstr(ce_document_text(a->doc),"这一段")-ce_document_text(a->doc));
     a->paragraph_focus=true;screenshot(a,argv[1],"article-paragraph-focus");
+    focus_controls(a);
+    article_list_view_checks(a);
+    sidebar_touch_test(a);
+    article_navigation_checks(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS);puts("Article metadata, filters, history preview/undo, trash restore and goals passed");return 0;
 }

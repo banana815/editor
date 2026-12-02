@@ -12,21 +12,78 @@ static void manager_load_article(App *a) {
     memset(&a->article_info,0,sizeof a->article_info); a->history_at=0;
     if(a->active && manager_ready(a) && !ce_writing_article_get(&a->writing_store,a->active,&a->article_info)) message(a,a->writing_store.error);
 }
-static bool manager_filter_files(App *a) {
-    size_t *next=calloc(a->files.count?a->files.count:1,sizeof *next);
-    if(!next) { message(a,"内存不足，文章列表保持不变"); return false; }
-    bool ready=manager_ready(a); size_t count=0;
-    /* Stable pinned-first order, then the store's portable filename order. */
-    for(unsigned pass=0;pass<2;pass++) for(size_t i=0;i<a->files.count;i++) {
-        CeArticleInfo info={0};
-        if(ready) ce_writing_article_get(&a->writing_store,a->files.names[i],&info);
-        if(info.pinned!=(pass==0)) continue;
-        if(*a->folder_filter && strcmp(info.folder,a->folder_filter)) continue;
-        if(*a->tag_filter && !strstr(info.tags,a->tag_filter)) continue;
-        if(a->status_filter && info.status!=(unsigned)a->status_filter-1) continue;
-        next[count++]=i;
+static void article_rows_free(ArticleRow *rows,size_t count) {
+    if(!rows) return;
+    for(size_t i=0;i<count;i++) free(rows[i].folder);
+    free(rows);
+}
+typedef struct {
+    ArticleRow *rows;
+    const char *folder,*tag;
+    int status;
+    size_t pinned,back;
+} ArticleRowBuilder;
+static bool article_collect_row(size_t file,const CeArticleInfo *info,void *context) {
+    ArticleRowBuilder *b=context;
+    if((*b->folder && strcmp(info->folder,b->folder)) || (*b->tag && !strstr(info->tags,b->tag)) ||
+       (b->status && info->status!=(unsigned)b->status-1)) return true;
+    char *folder=*info->folder?copy_string(info->folder):NULL;
+    if(*info->folder && !folder) return false;
+    size_t row=info->pinned?b->pinned++:--b->back;
+    b->rows[row]=(ArticleRow){file,folder,(unsigned char)info->status,info->pinned};
+    return true;
+}
+static bool article_rows(const NoteList *files,CeWritingStore *store,const char *folder,
+                         const char *tag,int status,ArticleRow **rows,size_t *count) {
+    ArticleRow *next=calloc(files->count?files->count:1,sizeof *next);
+    if(!next) return false;
+    ArticleRowBuilder b={next,folder,tag,status,0,files->count};
+    if(!ce_writing_visit_articles(store,files,article_collect_row,&b)) {
+        article_rows_free(next,files->count);
+        return false;
     }
-    free(a->visible_files); a->visible_files=next; a->visible_count=count; a->sidebar_scroll=0; return true;
+    /* Restore filename order in the unpinned suffix, then compact the result. */
+    size_t ordinary=files->count-b.back;
+    for(size_t i=0;i<ordinary/2;i++) {
+        size_t left=b.back+i,right=files->count-1-i;
+        ArticleRow saved=next[left]; next[left]=next[right]; next[right]=saved;
+    }
+    memmove(next+b.pinned,next+b.back,ordinary*sizeof *next);
+    *rows=next; *count=b.pinned+ordinary; return true;
+}
+static size_t article_find_row(const NoteList *files,const ArticleRow *rows,size_t count,const char *name) {
+    if(name) for(size_t i=0;i<count;i++) if(!strcmp(files->names[rows[i].file],name)) return i;
+    return SIZE_MAX;
+}
+static bool manager_filter_rows(App *a,const NoteList *previous) {
+    ArticleRow *next=NULL; size_t count=0;
+    CeWritingStore *store=manager_ready(a)?&a->writing_store:NULL;
+    if(!article_rows(&a->files,store,a->folder_filter,a->tag_filter,a->status_filter,&next,&count)) {
+        message(a,"无法更新文章列表"); return false;
+    }
+    ArticleNavigation *nav=&a->article_nav;
+    float *scroll=&a->sidebar_scroll;
+    if(a->focus && a->outline_keyboard) scroll=&a->outline_focus_scroll;
+    else if(!a->focus && a->outline) scroll=&a->outline_article_scroll;
+    size_t first=(size_t)(SDL_max(0,*scroll)/ARTICLE_ROW_HEIGHT);
+    if(first<a->visible_count) {
+        const char *name=previous->names[a->visible_files[first].file];
+        size_t row=article_find_row(&a->files,next,count,name);
+        *scroll=row==SIZE_MAX?0:(float)row*ARTICLE_ROW_HEIGHT+(*scroll-(float)first*ARTICLE_ROW_HEIGHT);
+    } else *scroll=0;
+    if(nav->keyboard) {
+        const char *name=nav->selected<a->visible_count?previous->names[a->visible_files[nav->selected].file]:NULL;
+        size_t row=article_find_row(&a->files,next,count,name);
+        if(row==SIZE_MAX) { nav->pending=false; row=count?SDL_min(nav->selected,count-1):0; }
+        nav->selected=row;
+    }
+    article_rows_free(a->visible_files,a->visible_count);
+    a->excerpts.seen=false;
+    a->visible_files=next; a->visible_count=count;
+    return true;
+}
+static bool manager_filter_files(App *a) {
+    return manager_filter_rows(a,&a->files);
 }
 static bool manager_checkpoint(App *a,bool force) {
     if(!a->active) return true;
@@ -49,6 +106,7 @@ static void manager_close(App *a) {
     EditBox_SetFocus(a->edit,a->active && !a->library_open && !a->search_open);
 }
 static void manager_show(App *a,int mode) {
+    if(a->article_nav.keyboard) article_list_leave(a);
     if(!manager_ready(a)) return;
     if(mode==1 && !a->active) { message(a,"请先打开文章查看历史版本"); return; }
     if(a->edit->composition_length) { message(a,"请先完成输入法选词"); return; }
@@ -87,6 +145,7 @@ static void manager_restore(App *a,const char *name) {
     if(a->manager_mode==2) {
         if(!ce_writing_trash_restore(&a->writing_store,&a->store,
             a->manager_archives.entries[a->manager_selected].id,name)) { message(a,a->writing_store.error); return; }
+        ce_positions_forget(&a->positions,name);
         refresh_files(a); manager_close(a); open_note(a,name); platform_persist(structure_persisted,a);
         message(a,"文章已恢复，回收站副本继续保留"); return;
     }
@@ -243,7 +302,7 @@ static void manager_draw(App *a) {
                 int w,h; TTF_GetTextSize(preview,&w,&h); a->manager_preview_height=(float)h;
                 a->manager_preview_scroll=SDL_clamp(a->manager_preview_scroll,0,SDL_max(0,h-box.h+20));
                 SDL_Rect area={(int)box.x,(int)box.y,(int)box.w,(int)box.h}; SDL_SetRenderClipRect(a->renderer,&area);
-                TTF_DrawRendererText(preview,box.x+10,box.y+10-a->manager_preview_scroll); TTF_DestroyText(preview); SDL_SetRenderClipRect(a->renderer,NULL);
+                ce_draw_text(a->renderer,preview,box.x+10,box.y+10-a->manager_preview_scroll); TTF_DestroyText(preview); SDL_SetRenderClipRect(a->renderer,NULL);
             }
         }
     }

@@ -1,8 +1,20 @@
 #include "document_outline.h"
 #include "cJSON.h"
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The index has one C-heap allocation, independent of cJSON's hooks. */
+static bool deny_outline_array;
+static size_t outline_arrays;
+static void *outline_calloc(size_t count,size_t size) {
+    ++outline_arrays;
+    return deny_outline_array?NULL:calloc(count,size);
+}
+#define calloc outline_calloc
+#include "../src/document_outline.c"
+#undef calloc
 
 static CeDocument *load(const char *json) {
     CeDocument *doc=ce_document_new(); char error[256];
@@ -38,17 +50,48 @@ static void exact_and_failure(void) {
     }
     assert(reached);
     doc=load(fixture); CeOutline outline={0}; assert(ce_outline_build(doc,&outline));
-    CeOutlineEntry *entries=outline.entries; size_t count=outline.count;
     limit=allocations=0; cJSON_Hooks hooks={limited,free}; cJSON_InitHooks(&hooks);
-    assert(!ce_outline_build(doc,&outline)); cJSON_InitHooks(NULL);
+    outline_arrays=0;
+    assert(ce_outline_build(doc,&outline) && outline_arrays==1 && allocations==0);
+    cJSON_InitHooks(NULL);
+    CeOutlineEntry *entries=outline.entries; size_t count=outline.count;
+    deny_outline_array=true; assert(!ce_outline_build(doc,&outline)); deny_outline_array=false;
     assert(outline.entries==entries && outline.count==count);
     ce_outline_free(&outline); ce_document_free(doc);
+}
+static void test_heading_keys(void) {
+    const char *first="{\"type\":\"heading\",\"attrs\":{\"level\":1,\"unknown\":4503599627370501},"
+        "\"content\":[{\"type\":\"text\",\"text\":\"Same\\n中\"}]}";
+    const char *ordered="{\"attrs\":{\"unknown\":4503599627370501,\"level\":1},\"type\":\"heading\","
+        "\"content\":[{\"type\":\"text\",\"text\":\"Same\\n中\"}]}";
+    const char *number="{\"type\":\"heading\",\"attrs\":{\"level\":1,\"unknown\":4503599627370502},"
+        "\"content\":[{\"type\":\"text\",\"text\":\"Same\\n中\"}]}";
+    char source[1024];
+    int n=snprintf(source,sizeof source,"{\"type\":\"doc\",\"content\":[%s,%s,%s,%s]}",
+        first,ordered,number,first);
+    assert(n>0 && (size_t)n<sizeof source);
+    CeDocument *doc=load(source); CeOutline out={0};
+    assert(ce_outline_build(doc,&out) && out.count==4);
+    uint64_t keys[4];
+    for(size_t i=0;i<4;i++) {
+        char *json=ce_document_block_json(doc,i); assert(json);
+        uint64_t key=UINT64_C(14695981039346656037);
+        for(const unsigned char *p=(const unsigned char *)json;*p;++p)
+            key=(key^*p)*UINT64_C(1099511628211);
+        free(json); keys[i]=out.entries[i].key; assert(key==keys[i]);
+    }
+    assert(keys[0]==keys[3] && keys[0]!=keys[1] && keys[0]!=keys[2]);
+    assert(ce_outline_move(doc,2,0,false,NULL,NULL,0));
+    assert(ce_outline_build(doc,&out) && out.entries[0].key==keys[2] && out.entries[1].key==keys[0]
+           && out.entries[2].key==keys[1] && out.entries[3].key==keys[3]);
+    uint64_t hash=17; assert(!ce_document_block_json_hash(doc,4,&hash) && hash==17);
+    ce_outline_free(&out); ce_document_free(doc);
 }
 int main(void) {
 #ifdef _MSC_VER
     _set_error_mode(_OUT_TO_STDERR);
 #endif
-    exact_and_failure();
+    exact_and_failure(); test_heading_keys();
     CeDocument *doc=load("{\"type\":\"doc\",\"custom\":{\"keep\":true},\"content\":["
         "{\"type\":\"heading\",\"attrs\":{\"level\":1},\"content\":[{\"type\":\"text\",\"text\":\"A\"}]},"
         "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"intro\"}]},"

@@ -2,6 +2,7 @@
 // profile and temporary HTTP origin; never opens the user's browser or notes.
 // node tests/test_browser.mjs <wasm-build-dir> [chromium-executable]
 import assert from 'node:assert/strict';
+import {browserTools} from './browser_tools.mjs';
 import {spawn} from 'node:child_process';
 import {mkdtemp, readFile, writeFile, rm, mkdir, readdir, open} from 'node:fs/promises';
 import {createServer} from 'node:http';
@@ -149,6 +150,7 @@ try {
         for (const [,name,scan,vk] of held.reverse()) await cdp('Input.dispatchKeyEvent', {type:'keyUp',key:name,code:scan,modifiers:0,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk});
         await sleep(80);
     }
+    const chooseTool=browserTools(evaluate,click);
     async function saved(expected) {
         await until(async () => await read() === expected && await evaluate('!Module.editorUnsaved && !Module.editorPersistencePending'), 'durable save');
         assert.equal(await durableRead(), expected);
@@ -157,17 +159,13 @@ try {
     const ready = async () => {
         await until(() => evaluate("typeof FS !== 'undefined' && document.getElementById('status').hidden && !!Module.editorInputUpdate && !!Module.editorInputArea"), 'application initialization');
         await rendered();
-        // Existing format regressions exercise the expanded toolbar.
-        if (await evaluate('Module.editorInputArea.y * canvas.getBoundingClientRect().height / canvas.height < 160')) {
-            await key('t','KeyT',84,10);
-            await until(() => evaluate('Module.editorInputArea.y * canvas.getBoundingClientRect().height / canvas.height >= 160'), 'expanded writing tools');
-        }
+
     };
     async function reload(initialize = true) {
         const previous = (await cdp('Page.getFrameTree')).frameTree.frame.loaderId;
         await cdp('Page.reload');
         // Page.reload acknowledges the request before navigation commits. The
-        // old application can still satisfy ready() and have expanded tools.
+        // old application can still satisfy ready().
         await until(async () => (await cdp('Page.getFrameTree')).frameTree.frame.loaderId !== previous, 'new document after reload');
         await cdp('Page.bringToFront');
         if (initialize) await ready();
@@ -183,7 +181,7 @@ try {
     assert.ok(JSON.parse(notices[1]).licenses.some(license=>license.file==='cJSON.txt' && license.sha256));
     assert.match(notices[2],/Permission is hereby granted/);
     console.log('PASS: browser-distributed notices, license provenance and license text');
-    await click(125,65);
+    await click(118,24);
     await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'filename input focus');
     await cdp('Input.insertText', {text:'浏览器测试'}); await key('Enter','Enter',13);
     await until(() => evaluate(`FS.analyzePath(${JSON.stringify(file)}).exists`), 'note creation');
@@ -229,7 +227,7 @@ try {
     await cdp('Input.insertText', {text:' retry'});
     await until(() => evaluate(`${fileRead}.includes('retry') && Module.editorUnsaved && !Module.editorPersistencePending`), 'failed write keeps unsaved flag');
     assert.equal(await durableRead(), '<p>Hello 中文🙂你好 AB</p>');
-    await evaluate('FS.syncfs=realSyncfs;'); await click(205,65);
+    await evaluate('FS.syncfs=realSyncfs;'); await chooseTool('save');
     await saved('<p>Hello 中文🙂你好 AB retry</p>');
     console.log('PASS: failed IndexedDB write preserves prior storage; retry succeeds');
 
@@ -242,7 +240,7 @@ try {
 
     const downloads = join(profile, 'downloads'); await mkdir(downloads);
     await cdp('Browser.setDownloadBehavior', {behavior:'allow',downloadPath:downloads,eventsEnabled:true});
-    await click(360,106);
+    await chooseTool('json');
     const downloaded = await until(async () => (await readdir(downloads)).find(name => name.endsWith('.json')), 'JSON download');
     const exported = JSON.parse(await readFile(join(downloads,downloaded),'utf8'));
     assert.equal(exported.type, 'doc');
@@ -269,19 +267,61 @@ try {
     await saved('<p>Hello 中文🙂你好 AB retry queued</p>');
     console.log('PASS: input queued before the next frame still warns on navigation');
 
+    const protocol=await (await fetch(`http://127.0.0.1:${port}/json/protocol`)).json();
+    if(protocol.domains.find(d=>d.domain==='Emulation')?.commands.some(c=>c.name==='addScreen')) {
+        // Headless Chromium can move a real browser window between virtual
+        // displays. Unlike a metrics override, the move raises display events.
+        await cdp('Emulation.clearDeviceMetricsOverride');await rendered();
+        const {windowId,bounds}=await cdp('Browser.getWindowForTarget');
+        const {screenInfos}=await cdp('Emulation.getScreenInfos');
+        const left=Math.max(...screenInfos.map(s=>s.left+s.width))+20;
+        const dpr=await evaluate('devicePixelRatio')===2?1:2;
+        const {screenInfo}=await cdp('Emulation.addScreen',{left,top:0,width:(bounds.width+64)*dpr,
+            height:(bounds.height+64)*dpr,devicePixelRatio:dpr});
+        const original=await evaluate('({width:innerWidth,height:innerHeight,title:document.title,origin:performance.timeOrigin})');
+        await cdp('Browser.setWindowBounds',{windowId,bounds:{left:left+8,top:8}});
+        await until(()=>evaluate(`devicePixelRatio===${dpr} && canvas.width===Math.round(innerWidth*devicePixelRatio) &&
+            canvas.height===Math.round(innerHeight*devicePixelRatio)`),'backing buffer follows the new display');
+        assert.deepEqual(await evaluate('({width:innerWidth,height:innerHeight,title:document.title,origin:performance.timeOrigin})'),original);
+        await cdp('Browser.setWindowBounds',{windowId,bounds:{left:bounds.left,top:bounds.top}});
+        await cdp('Emulation.removeScreen',{screenId:screenInfo.id});
+        console.log('PASS: moving the active article between displays updates pixel density at fixed CSS size without reload');
+    }
+
     await cdp('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
     await until(() => evaluate('canvas.width === 390 && canvas.height === 844'), 'responsive browser canvas');
     // A fresh narrow layout exposes the editor without closing an overlay.
     await writeFile(join(build,'browser-mobile-validation.png'), Buffer.from((await cdp('Page.captureScreenshot')).data,'base64'));
     console.log('PASS: browser canvas follows a narrow mobile viewport');
+    const beforeDensityChange=await read();
+    const documentStart=await evaluate('performance.timeOrigin');
+    await key('a','KeyA',65,2);
     await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:3,mobile:true});
-    await reload();
-    await until(() => evaluate('canvas.width === 1170 && canvas.height === 2532'), 'mobile DPR 3 drawing buffer');
+    // A CDP override updates devicePixelRatio silently in some builds.
+    // Deliver the resize that the browser window received in the display test.
+    await evaluate("window.dispatchEvent(new Event('resize'))");
+    await until(() => evaluate('canvas.width === 1170 && canvas.height === 2532'), 'live DPR 3 drawing buffer');
+    assert.equal(await evaluate('performance.timeOrigin'),documentStart);
+    await cdp('Input.insertText',{text:'density selection'});
+    await saved('<p>density selection</p>');
+    await key('z','KeyZ',90,2);
+    await saved(beforeDensityChange);
     await click(125,65); await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'DPR 3 filename hit test');
-    const promptPosition = await evaluate("({left:parseFloat(document.getElementById('editor-input').style.left),top:parseFloat(document.getElementById('editor-input').style.top)})");
-    assert.ok(promptPosition.left >= 20 && promptPosition.left <= 30 && promptPosition.top > 300 && promptPosition.top < 600,
-        'native IME textarea must use CSS coordinates on a DPR 3 screen');
-    await cdp('Input.insertText',{text:'MobileHiDPI'}); await key('Enter','Enter',13);
+    const promptPosition = await evaluate(`(() => {
+        const input=document.getElementById('editor-input'), rect=canvas.getBoundingClientRect();
+        const area=Module.editorInputArea, scale=rect.width/canvas.width;
+        return {left:parseFloat(input.style.left), top:parseFloat(input.style.top),
+            x:rect.left+area.x*scale, y:rect.top+area.y*rect.height/canvas.height,
+            width:area.w*scale, viewport:rect.width};
+    })()`);
+    assert.ok(Math.abs(promptPosition.left-promptPosition.x)<1 && Math.abs(promptPosition.top-promptPosition.y)<1,
+        'native IME anchor follows the field in CSS pixels at DPR 3');
+    assert.ok(promptPosition.left>=16 && promptPosition.width>300 && promptPosition.top>300 && promptPosition.top<550 &&
+        Math.abs(promptPosition.x+promptPosition.width/2-promptPosition.viewport/2)<2,
+        'filename field is centered and fits the mobile viewport');
+    await cdp('Input.insertText',{text:'MobileHiDPI'}); await rendered();
+    await writeFile(join(build,'browser-mobile-prompt-validation.png'), Buffer.from((await cdp('Page.captureScreenshot')).data,'base64'));
+    await click(316,480);
     const mobileFile = '/notes/MobileHiDPI.md';
     await until(() => evaluate(`FS.analyzePath(${JSON.stringify(mobileFile)}).exists`), 'DPR 3 note creation');
     // Opening a note already dismisses the narrow-screen sidebar overlay.
@@ -304,7 +344,7 @@ try {
     console.log('PASS: DPR 3 mobile layout, toolbar/caret hit tests and IME preedit/commit');
     await cdp('Emulation.setDeviceMetricsOverride', {width:1100,height:760,deviceScaleFactor:1,mobile:false});
     await until(() => evaluate('canvas.width === 1100'), 'desktop viewport restoration');
-    await click(125,65); await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'emoji filename focus');
+    await click(118,24); await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'emoji filename focus');
     await cdp('Input.insertText', {text:'Emoji🙂 glyph check'}); await key('Enter','Enter',13);
     const emojiFile = '/notes/Emoji🙂 glyph check.md';
     await until(() => evaluate(`FS.analyzePath(${JSON.stringify(emojiFile)}).exists`), 'emoji note creation');
@@ -313,11 +353,11 @@ try {
     await cdp('Input.insertText', {text:emojiSample});
     await until(() => evaluate(`FS.readFile(${JSON.stringify(emojiFile)},{encoding:'utf8'}).includes(${JSON.stringify(emojiSample)}) && !Module.editorUnsaved && !Module.editorPersistencePending`), 'emoji save');
     await writeFile(join(build,'browser-emoji-validation.png'), Buffer.from((await cdp('Page.captureScreenshot')).data,'base64'));
-    await key('a','KeyA',65,2); await click(440,65);
+    await key('a','KeyA',65,2); await chooseTool('bold');
     await until(() => evaluate(`FS.readFile(${JSON.stringify(emojiFile)},{encoding:'utf8'}).includes('<strong>') && !Module.editorUnsaved && !Module.editorPersistencePending`), 'formatted emoji save');
     await writeFile(join(build,'browser-emoji-bold-validation.png'), Buffer.from((await cdp('Page.captureScreenshot')).data,'base64'));
     console.log('PASS: emoji/ZWJ sequences preserve their bytes through styled editing (screenshots require visual glyph review)');
-    await click(125,65);
+    await click(118,24);
     await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'fast typing filename focus');
     await evaluate(`(() => {
         const input=document.getElementById('editor-input');
@@ -328,7 +368,7 @@ try {
     })()`);
     await until(() => evaluate("FS.readFile('/notes/Fast sequence.md',{encoding:'utf8'}) === '<p>after Enter</p>' && !Module.editorUnsaved && !Module.editorPersistencePending"), 'typing after filename confirmation in one frame');
     console.log('PASS: rapid filename confirmation and following text retain SDL event order');
-    await click(125,65); await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'clipboard filename focus');
+    await click(118,24); await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'clipboard filename focus');
     await cdp('Input.insertText', {text:'Clipboard'}); await key('Enter','Enter',13);
     await until(() => evaluate("FS.analyzePath('/notes/Clipboard.md').exists"), 'clipboard note creation');
     await click(400,200);
@@ -375,7 +415,7 @@ try {
         console.log('PASS: real system clipboard keyboard copy/cut/paste on disposable runner');
     }
     await evaluate(`window.testInputLog=[]; for(const type of ['keydown','keyup','beforeinput','input']) window.addEventListener(type,e=>{testInputLog.push({type:e.type,key:e.key,code:e.code,shift:e.shiftKey,ctrl:e.ctrlKey,data:e.data,inputType:e.inputType,value:e.target.value});if(testInputLog.length>100)testInputLog.shift();},true);`);
-    await click(125,65); await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'navigation filename focus');
+    await click(118,24); await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'navigation filename focus');
     await cdp('Input.insertText', {text:'Navigation'}); await key('Enter','Enter',13);
     await until(() => evaluate("FS.analyzePath('/notes/Navigation.md').exists"), 'navigation note creation');
     await click(400,200); await cdp('Input.insertText', {text:'aaaa\nbbbb\ncccc'});
@@ -392,7 +432,7 @@ try {
 
     // A separate first-sorted note lets reload exercise actual document import,
     // followed by JSON export, rather than merely reading stored HTML bytes.
-    await click(125,65); await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'citation filename focus');
+    await click(118,24); await until(() => evaluate("document.activeElement.id === 'editor-input'"), 'citation filename focus');
     await cdp('Input.insertText',{text:'000References'}); await key('Enter','Enter',13);
     const citationFile = '/notes/000References.md';
     await until(() => evaluate(`FS.analyzePath(${JSON.stringify(citationFile)}).exists`), 'citation note creation');
@@ -545,7 +585,7 @@ try {
     await until(async()=>{const s=await citationState();return s.saved && s.settings?.['data-citation-profile']==='ieee';},'undo restored-profile toolbar change');
     assert.equal(formalState(await citationState(),'ieee').citation.sourceDigest,page44Digest);
     for (const name of await readdir(downloads)) await rm(join(downloads,name),{force:true});
-    await click(360,106);
+    await chooseTool('json');
     const citationDownload = await until(async () => (await readdir(downloads)).find(name => name.endsWith('.json')), 'reloaded citation JSON download');
     const citationJSON = JSON.parse(await readFile(join(downloads,citationDownload),'utf8'));
     const descendants = node => [node,...(node.content || []).flatMap(descendants)];
@@ -595,8 +635,8 @@ try {
     async function documentChooser(path) {
         // Desktop note opening retains the sidebar state; ensure it is visible
         // using the editor area's actual position rather than toggling blindly.
-        if (await evaluate('Module.editorInputArea.x < 200')) await click(45,65);
-        return chooseImport(path, () => click(186,160));
+        if (await evaluate('Module.editorInputArea.x < 200')) await click(45,24);
+        return chooseImport(path, () => click(186,75));
     }
     const noteSnapshot = () => evaluate(`JSON.stringify(FS.readdir('/notes').filter(n=>!n.startsWith('.')&&/\\.(json|md|txt)$/.test(n)).sort().map(n=>[n,FS.readFile('/notes/'+n,{encoding:'utf8'})]))`);
     let notesBefore = await noteSnapshot(), titleBefore = await evaluate('document.title');
@@ -672,11 +712,20 @@ try {
         assert.equal(Object.hasOwn(doc.attrs||{},'citationProfile'),false);
     }
     await until(()=>evaluate('!Module.editorUnsaved && !Module.editorPersistencePending'),'idle before standalone bibliography fixture');
-    await evaluate(`new Promise((resolve,reject)=>{FS.writeFile(${JSON.stringify(standalonePath)},${JSON.stringify(JSON.stringify(standaloneDoc))});FS.syncfs(false,e=>e?reject(e):resolve());})`);
+    async function seedStartupArticle(path,doc) {
+        // These fixtures exercise the first processing of a legacy article at
+        // startup, with the restored private library available and no saved view.
+        await evaluate(`new Promise((resolve,reject)=>{
+            const view='/notes/.notelab-recovery/positions.json';
+            if(FS.analyzePath(view).exists)FS.unlink(view);
+            FS.writeFile(${JSON.stringify(path)},${JSON.stringify(JSON.stringify(doc))});
+            FS.syncfs(false,e=>e?reject(e):resolve());})`);
+    }
+    await seedStartupArticle(standalonePath,standaloneDoc);
     await reload();
     await until(()=>evaluate('document.title.includes("0000Standalone Legacy")'),'startup opens independent legacy bibliography');
     standalonePreserved(await standaloneRead());
-    await click(400,185); await key('Home','Home',36); await cdp('Input.insertText',{text:'Edited '});
+    await click(400,98); await key('Home','Home',36); await cdp('Input.insertText',{text:'Edited '});
     await until(async()=>descendants(await standaloneRead()).filter(node=>node.type==='text').map(node=>node.text).join('')==='Edited Standalone bibliography' &&
         await evaluate('!Module.editorUnsaved && !Module.editorPersistencePending'),'save ordinary edit without deleting legacy bibliography');
     standalonePreserved(await standaloneRead());
@@ -694,7 +743,7 @@ try {
         {type:'paragraph',content:[{type:'text',text:'Restored library source'}]},
         {type:'zoteroCitationBlock',attrs:{citationId:'restored-legacy-source',sourceId:importedItem.id,page:'5',note:'保留摘录'}}]};
     await until(()=>evaluate('!Module.editorUnsaved && !Module.editorPersistencePending'),'idle before startup fallback fixture');
-    await evaluate(`new Promise((resolve,reject)=>{FS.writeFile(${JSON.stringify(cachedLegacyPath)},${JSON.stringify(JSON.stringify(cachedLegacy))});FS.syncfs(false,e=>e?reject(e):resolve());})`);
+    await seedStartupArticle(cachedLegacyPath,cachedLegacy);
     await reload();
     await until(()=>evaluate('document.title.includes("0000Cached Legacy")'),'startup opens first-sorted legacy citation');
     const readCachedLegacy=()=>evaluate(`JSON.parse(FS.readFile(${JSON.stringify(cachedLegacyPath)},{encoding:'utf8'}))`);

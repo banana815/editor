@@ -143,7 +143,7 @@ static bool clipboard_paste_data(EditorClipboardRequest *r,const char *plain,con
     if(!clipboard_request_current(r)) { message(a,"选区或笔记已改变，粘贴已取消"); return false; }
     if(r->prompt) {
         if(!plain || strlen(plain)>CE_DOCUMENT_SLICE_MAX_BYTES) return false;
-        SDL_Event event={0}; event.type=SDL_EVENT_TEXT_INPUT; event.text.text=plain;
+        SDL_Event event; SDL_zero(event); event.type=SDL_EVENT_TEXT_INPUT; event.text.text=plain;
         EditBox_HandleEvent(a->prompt,&event); return true;
     }
     CeBlockInfo block;

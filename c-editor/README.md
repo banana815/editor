@@ -20,17 +20,66 @@ The new application does not depend on React, TypeScript, Node or Rust at runtim
 
 ## Writing workspace
 
-The default toolbar keeps frequent writing actions visible. **格式** opens the
-full formatting toolbar; **文献** keeps the existing citation tools within reach.
+Desktop windows 700 points and wider keep the sidebar toggle, new article,
+article search, current title and view controls on one row. Narrower windows
+place the article actions, including **切换**, on a second row for touch.
+**文献** opens the citation tools. An empty workspace offers **新建文章** and **导入文章** directly.
 The text column stays at a comfortable width on wide windows, while the article
-library and editor adapt to smaller screens.
+library and editor adapt to smaller screens. Headings sit closer to the text
+they introduce, and consecutive list items use tighter spacing. Mixed Chinese
+and Latin prose can wrap between Han characters while keeping common opening
+and closing punctuation with nearby text when the column has room.
+On high-density displays, text is rasterized for the actual output scale up
+to 3×. Changing screens keeps the writing column, selection and click targets
+in window points. This also applies to toolbar labels and IME candidate text
+drawn by the editor.
 
-- **专注** hides the sidebar and formatting controls. Use **退出专注** or Escape
-  to return to the workspace without changing the document.
-- **大纲** replaces the article list with the current document's H1–H6 headings.
-  Select a heading to jump to it; its disclosure arrow folds descendant outline
-  entries. Drag the right-hand handle to move a whole section with its body and
-  subheadings. **文章库** returns to the note list.
+- **工具** opens a palette over the article and keeps the current selection and
+  scroll position. Choose **文字** for text formatting, **段落** for paragraph
+  layout, **编辑** for undo and find/replace, **文章** for article management and
+  writing settings, or **发布** for images, preview and export. A check marks
+  an active setting. A dash marks a setting that varies across the selection.
+  Tab and Shift+Tab switch groups. Use the arrow keys to choose a command,
+  then Enter or Space to run it and close the palette. Escape or a tap outside
+  dismisses it. The last group stays selected when you reopen it in an article.
+- Reopening a workspace returns to its last available article. The editor
+  remembers the caret, selection and visible passage for the 16 most recently
+  opened articles. Scrolling away from the caret keeps that reading position,
+  even when the writing column changes width. If the text changed elsewhere,
+  the article opens at the beginning. These positions stay in the workspace's
+  local control directory and are excluded from backups and exports.
+- **文章库** shows titles, available opening excerpts, and article details.
+  Pinned articles appear first. Scroll with the wheel or by swiping, tap an
+  article to open it, or select the list header to manage articles and filters.
+  Ctrl/Cmd+Shift+L opens keyboard navigation. Use the arrow keys, Page Up/Down,
+  or Home/End to move the highlight between candidate rows. Enter opens the selected article,
+  and Escape returns to the manuscript at the previous reading position.
+- **快速打开** opens from the title arrow on the compact desktop toolbar. Choose
+  **切换** on a narrow screen, or **工具 → 文章 → 切换文章** at any width.
+  Type part of a title to search across folders. Exact titles come first, followed
+  by titles that start with or contain the query. The picker shows up to eight
+  suggestions and the total match count. Use the arrow keys and Enter, or tap a
+  result. With a blank query, Enter returns to the previous article when available.
+  Escape returns to the original text selection.
+- **专注** centers the writing column and hides the sidebar, toolbar and
+  publication preview. Ctrl/Cmd+Shift+E opens a temporary full-width preview
+  in focus mode. Ctrl/Cmd+Shift+T opens the tools palette. **写作选项** lets you switch on
+  typewriter scrolling or paragraph focus independently. A configured character
+  goal and messages needing attention stay visible. Escape closes the options,
+  then exits focus. **退出专注** returns directly to the workspace.
+- **大纲** shows the article's H1–H6 headings. The current section follows the
+  caret while writing and the top visible passage when you scroll through the
+  manuscript. A folded parent represents its hidden subsections. Swipe the list
+  to browse, tap a disclosure arrow to fold or expand, or select a title to jump.
+  Browsing and folding affect only the view. Drag the right-hand handle to move
+  a section with its body and subheadings in one undoable edit.
+- Ctrl/Cmd+Shift+O opens the outline at the current section. Up and Down select
+  visible headings. Home and End select the first and last. Right expands a
+  heading or selects its first child. Left folds it or selects its parent.
+  Enter jumps to the selected heading. Escape or Tab returns keyboard control
+  to the manuscript. A side-by-side outline stays open, and an overlay closes.
+  In focus mode, use the shortcut or **写作选项 → 文章大纲** to open a temporary drawer. Dismissing it keeps the
+  original selection and reading position.
 - The footer shows statistics for the document, or just the selected text:
   non-whitespace characters, approximate words, non-empty text paragraphs and
   estimated reading time. Characters are counted as Unicode scalar values,
@@ -44,12 +93,21 @@ library and editor adapt to smaller screens.
 | Action | Keyboard shortcut |
 | --- | --- |
 | Toggle focus | Ctrl/Cmd+Shift+F; Escape exits |
-| Toggle outline / article library | Ctrl/Cmd+Shift+O |
-| Toggle full formatting toolbar | Ctrl/Cmd+Shift+T |
+| Toggle typewriter scrolling | F8 |
+| Toggle paragraph focus | Shift+F8 |
+| Toggle the outline | Ctrl/Cmd+Shift+O |
+| Toggle the tools palette | Ctrl/Cmd+Shift+T |
+| Toggle publishing preview | Ctrl/Cmd+Shift+E |
+| Scroll the preview | Up/Down, Page Up/Down or Home/End. With the page focused, Space pages down and Shift+Space pages up. |
+| Use preview controls | Tab/Shift+Tab selects a control. Enter or Space activates it. Escape closes the preview. |
 | Set H1–H6 | Ctrl/Cmd+Alt+1 through Ctrl/Cmd+Alt+6 |
 | Return to a body paragraph | Ctrl/Cmd+Alt+0 |
 | Edit the current link | Ctrl/Cmd+K; clear the address to remove it |
+| Find in article (prefill from a short single-line selection) | Ctrl/Cmd+F |
+| Next / previous match | Ctrl/Cmd+G / Ctrl/Cmd+Shift+G or F3 / Shift+F3 |
+| Navigate article search results | Up/Down, Page Up/Down or Home/End; Enter opens the selected match |
 | Replace next / replace all | Ctrl/Cmd+H / Ctrl/Cmd+Shift+H |
+| Quick open by article title | Ctrl/Cmd+P |
 | Search all article bodies | Ctrl/Cmd+Shift+P |
 | Article management | Ctrl/Cmd+Shift+M |
 
@@ -69,13 +127,13 @@ The six writing workflows introduced in 0.4.0 remain available:
    paragraph, with corresponding drag extension. A single click on an existing
    link opens its address editor after the double-click interval, or use
    Ctrl/Cmd+K immediately. Editing/removing the link preserves other marks.
-2. **Organization.** Open **管理** for a single-level logical folder, free-form
+2. **Organization.** Open **工具 → 文章 → 文章管理** for a single-level logical folder, free-form
    tags, pinned-first ordering and 草稿 / 待修改 / 已发布 status. Folder assignment
    does not move the note file into a physical directory. Folder/status filters
    are exact; tag filtering is a case-sensitive substring of the stored tag
    text. 已发布 is a local workflow label and does not upload anything.
-3. **Publication.** **复制MD** and **复制HTML** copy the whole article as literal
-   source for a blog's Markdown/HTML source editor. **导出MD** and **导出HTML**
+3. **Publication.** **复制 Markdown** and **复制 HTML** copy the whole article as literal
+   source for a blog's Markdown/HTML source editor. **导出 Markdown** and **导出 HTML**
    create `.md` and UTF-8 `.html` files through the platform save/download flow
    for text-only articles; articles containing images export as ZIP bundles.
    The HTML copy is a body fragment; the HTML file includes a document wrapper
@@ -88,23 +146,26 @@ The six writing workflows introduced in 0.4.0 remain available:
    backup for notes with assets and sidecars. Browser copying needs a permitted user gesture; a
    rejected copy reports failure and file export remains available. No direct
    blog-service publishing is included.
-4. **Search.** **替换** / **全替换** replace literal single-line text in the current
+4. **Search.** **替换** / **全部替换** replace literal single-line text in the current
    article, retaining unmatched formatting and committing one undo step. ASCII
    letters ignore case; other UTF-8 characters match exactly. Searches do not
    cross paragraphs or atomic citation blocks, and replacements are not searched
-   again. **搜文章** searches all article bodies, using current unsaved text for
+   again. **搜索文章** searches all article bodies, using current unsaved text for
    the open article and saved content for others. Results show the first match
    per article with a snippet and jump to the match. Unreadable files are counted
    in the result message; there is no regex or linguistic Unicode case folding.
-5. **Focus and goals.** **管理 → 段落聚焦** dims surrounding content; **打字机**
-   keeps the caret near the center while writing. Each article can have a goal of
+5. **Focus and goals.** **段落聚焦** dims the paragraphs around the caret during
+   writing and IME composition. **打字机** centers the current line, including
+   the first and last lines. Scroll with a wheel or swipe to reread a passage.
+   Typing or moving the caret with the keyboard resumes centering.
+   Each article can have a goal of
    0–10,000,000 non-whitespace Unicode scalar characters; 0 disables the goal.
    The progress bar always uses the full article, even when the footer shows
    selection statistics. This is a document goal, not a daily writing counter.
 6. **Recovery.** Before the first changed save, then at most once per 60 seconds
    during subsequent saves, history keeps the previous saved source bytes;
    unchanged snapshots are deduplicated. It is not a recording of every edit or
-   a timed capture of unsaved content. **管理 → 历史版本** previews without changing
+   a timed capture of unsaved content. **文章管理 → 历史版本** previews without changing
    the current note; restoration first preserves current saved content and is
    undoable. Deleting a note writes a recovery copy before removing the original.
    **回收站** previews and restores to an unused name, keeping its recovery copy.
@@ -130,10 +191,10 @@ The six writing workflows introduced in 0.4.0 remain available:
   empty quote can also be exited with Return. These input rules are undoable;
   paste and IME composition remain literal input. Language labels are retained,
   but there is no syntax-highlighting engine.
-- **Images.** **插入图**, desktop/browser file drops and supported image clipboard
+- **Images.** **发布 → 插入图片**, desktop/browser file drops and supported image clipboard
   representations accept PNG, JPEG and BMP. Image actions require an insertion
   caret; they do not replace a text selection implicitly. Move the caret to the
-  image and use **替代文 / 图片说明 / 图片宽** to edit its properties. Width 0
+  image and use **替代文本 / 图片说明 / 图片宽度** to edit its properties. Width 0
   fits the available column; explicit widths are 1–2400 pixels. Each image is
   limited to 16 MiB of encoded data and 16,777,216 decoded pixels. Images are
   validated in C and stored as immutable content-addressed files under
@@ -149,21 +210,31 @@ The six writing workflows introduced in 0.4.0 remain available:
   bundle instead. ZIP output is bounded to 128 MiB and 10,000 entries; oversized
   output fails instead of omitting content. JSON export retains managed asset
   references, not the referenced image bytes.
-- **Publishing preview.** **预览** displays a read-only view beside the editor
-  on wide windows, or in a full-width panel on narrow screens. Switch between
-  720px desktop and 390px mobile composition widths; inspect images, code and
-  link addresses, then export HTML. Preview uses the same validated publication
-  snapshot and freshly evaluated citations, rendered in Note Lab's default
-  layout. An external blog theme may differ; this is not an embedded browser or
-  a direct blog-service publishing integration. Unsupported publication content
-  is reported explicitly.
-- **Version comparison.** In **管理 → 历史版本**, select a version and choose
+- **Publishing preview.** Open **工具 → 发布 → 预览** to read beside the
+  manuscript on a wide screen or in a full-width view on a narrow screen.
+  Initially, panes narrower than 560 points use the 390 px **手机** layout.
+  At 560 points and above, the initial layout is the 720 px **桌面** preset.
+  Resizing the window keeps the current preset. Choosing either preset keeps
+  the passage you're reading in view and makes that preset the default for other
+  articles and subsequent previews in the same session.
+  Scroll with a wheel, swipe or use the reading keys above. Click a link to
+  inspect its address, or choose **导出 HTML** to export the validated article
+  with its images and freshly evaluated citations. The page uses Note Lab's
+  publication layout. Your blog's theme may render the exported file differently.
+  Errors appear in the preview and long messages scroll. On short phone screens,
+  the preview gives the workspace toolbar’s space to the page. **关闭** brings
+  the toolbar back. Where the toolbar is visible, **侧栏** opens the article list
+  from the full-width preview. Click back into the manuscript to edit beside
+  the preview. Edits before or after the passage you are reviewing keep it in
+  view. If you opened the preview while
+  writing, **关闭** or Escape restores keyboard focus at the same caret or selection.
+- **Version comparison.** In **文章管理 → 历史版本**, select a version and choose
   **对比当前**. The report shows added, deleted and changed paragraphs from that
   saved version to the current, potentially unsaved article. Formatting and
   image-attribute differences are included even when plain text is unchanged.
   **查看原文** returns to the saved text. Both views leave the current document,
   selection and undo history untouched; restore is still a separate action.
-- **Workspace backup and recovery.** **管理 → 备份整个资料库** saves current edits
+- **Workspace backup and recovery.** **文章管理 → 备份整个资料库** saves current edits
   and packages the active workspace's notes, image assets, catalog, versions,
   trash, library cache and other regular files. **恢复资料库副本** accepts Note Lab
   backups, validates ZIP structure/CRCs, portable paths, documents, referenced
@@ -209,7 +280,7 @@ Use `--notes /absolute/path/to/a/copied-notes-folder` to test an existing set of
 notes. Use a copy during migration. The old `.md` files often contain HTML,
 despite their extension; they must not be treated as plain Markdown.
 
-Use **管理 → 备份整个资料库** on every platform, including the browser. As an
+Use **文章管理 → 备份整个资料库** on every platform, including the browser. As an
 additional filesystem backup, copy the entire base notes directory, including
 hidden `.notelab-writing/`, `.notelab-library/`, recovery directories and the
 activation marker. Exporting one article as JSON omits image assets and

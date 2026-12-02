@@ -18,17 +18,77 @@ static void finger(App *a,SDL_EventType type,SDL_FingerID id,float x,float y,Uin
     test_time+=elapsed;
     int width,height; float wx,wy; SDL_GetWindowSize(a->window,&width,&height);
     assert(SDL_RenderCoordinatesToWindow(a->renderer,x,y,&wx,&wy));
-    SDL_Event e={0};e.type=type;e.tfinger.timestamp=test_time*1000000;
+    SDL_Event e; SDL_zero(e); e.type=type;e.tfinger.timestamp=test_time*1000000;
     e.tfinger.windowID=SDL_GetWindowID(a->window);e.tfinger.touchID=1;e.tfinger.fingerID=id;
     e.tfinger.x=wx/width;e.tfinger.y=wy/height;
     assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
 }
 static void mouse(App *a,SDL_EventType type,SDL_MouseID which,float x,float y) {
     float wx,wy;assert(SDL_RenderCoordinatesToWindow(a->renderer,x,y,&wx,&wy));
-    SDL_Event e={0};e.type=type;
+    SDL_Event e; SDL_zero(e); e.type=type;
     if(type==SDL_EVENT_MOUSE_MOTION) { e.motion.windowID=SDL_GetWindowID(a->window);e.motion.which=which;e.motion.x=wx;e.motion.y=wy;e.motion.state=SDL_BUTTON_LMASK; }
     else { e.button.windowID=SDL_GetWindowID(a->window);e.button.which=which;e.button.button=SDL_BUTTON_LEFT;e.button.x=wx;e.button.y=wy; }
     assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
+}
+
+static void test_tools_gestures(App *a) {
+    assert(SDL_SetWindowSize(a->window,390,240));
+    a->edit->highlight1=0; a->edit->highlight2=a->edit->cursor=4;
+    EditBox_SetFocus(a->edit,true);
+    layout(a); manual_editor_scroll(a,100); layout(a);
+    float scroll=a->scroll;
+    SDL_FRect manuscript=a->editor_area,button=a->tools_button;
+    finger(a,SDL_EVENT_FINGER_DOWN,1,button.x+5,button.y+5,20);
+    finger(a,SDL_EVENT_FINGER_UP,1,button.x+5,button.y+5,20);
+    assert(a->tools && published_input_target==PLATFORM_WEB_INPUT_MENU && !a->edit->has_focus);
+    assert(a->editor_area.y==manuscript.y && a->editor_area.h==manuscript.h && a->scroll==scroll);
+
+    SDL_FRect group=tools_tab_box(a,1);
+    finger(a,SDL_EVENT_FINGER_DOWN,1,group.x+5,group.y+5,20);
+    finger(a,SDL_EVENT_FINGER_UP,1,group.x+5,group.y+5,20);
+    assert(a->tools_group==1);
+    float x=a->tools_list.x+20,y=a->tools_list.y+20;
+    finger(a,SDL_EVENT_FINGER_DOWN,1,x,y,20);
+    finger(a,SDL_EVENT_FINGER_MOTION,1,x,y-50,20);
+    finger(a,SDL_EVENT_FINGER_UP,1,x,y-50,20);
+    assert(a->tools && a->tools_scroll>0 && a->scroll==scroll);
+
+    /* Releasing after the wheel has moved another command under the pointer
+     * must not execute that command or the command originally pressed. */
+    mouse(a,SDL_EVENT_MOUSE_BUTTON_DOWN,0,x,y);
+    SDL_Event wheel; SDL_zero(wheel); wheel.type=SDL_EVENT_MOUSE_WHEEL; wheel.wheel.y=-1;
+    wheel.wheel.windowID=SDL_GetWindowID(a->window);
+    assert(SDL_RenderCoordinatesToWindow(a->renderer,x,y,&wheel.wheel.mouse_x,&wheel.wheel.mouse_y));
+    assert(SDL_AppEvent(a,&wheel)==SDL_APP_CONTINUE);
+    mouse(a,SDL_EVENT_MOUSE_BUTTON_UP,0,x,y);
+    assert(a->tools && !a->tools_pointer);
+    finger(a,SDL_EVENT_FINGER_DOWN,1,x,y,20);
+    finger(a,SDL_EVENT_FINGER_DOWN,2,x+10,y,20);
+    finger(a,SDL_EVENT_FINGER_UP,2,x+10,y,20);
+    finger(a,SDL_EVENT_FINGER_UP,1,x,y,20);
+    assert(a->tools && !a->tools_pointer && !ce_document_can_undo(a->doc));
+
+    finger(a,SDL_EVENT_FINGER_DOWN,1,2,a->tools_panel.y+4,20);
+    finger(a,SDL_EVENT_FINGER_UP,1,2,a->tools_panel.y+4,20);
+    assert(!a->tools && a->edit->has_focus && published_input_target==1);
+    assert(a->edit->highlight1==0 && a->edit->highlight2==4 && a->scroll==scroll);
+
+    action(a,ACT_FOCUS);
+    SDL_FRect canvas=a->editor_area,options=a->focus_options_button;
+    scroll=a->scroll;
+    finger(a,SDL_EVENT_FINGER_DOWN,1,options.x+5,options.y+5,20);
+    finger(a,SDL_EVENT_FINGER_UP,1,options.x+5,options.y+5,20);
+    assert(a->focus_options_open && published_input_target==PLATFORM_WEB_INPUT_MENU);
+    SDL_FRect outline=focus_option_box(a,FOCUS_OUTLINE);
+    finger(a,SDL_EVENT_FINGER_DOWN,1,outline.x+5,outline.y+5,20);
+    finger(a,SDL_EVENT_FINGER_UP,1,outline.x+5,outline.y+5,20);
+    assert(a->outline_keyboard && !a->focus_options_open && SDL_RectsEqualFloat(&a->editor_area,&canvas));
+    assert(a->edit->highlight1==0 && a->edit->highlight2==4 && a->scroll==scroll);
+    x=a->sidebar_area.w+8; y=a->sidebar_area.y+22;
+    finger(a,SDL_EVENT_FINGER_DOWN,1,x,y,20);
+    finger(a,SDL_EVENT_FINGER_UP,1,x,y,20);
+    assert(a->focus && !a->outline_keyboard && !a->sidebar_area.w && published_input_target==1);
+    assert(a->edit->highlight1==0 && a->edit->highlight2==4 && a->scroll==scroll);
 }
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
@@ -43,14 +103,14 @@ int main(int argc,char **argv) {
     float x=a->editor_area.x+60,y=a->editor_area.y+130;
     finger(a,SDL_EVENT_FINGER_DOWN,1,x,y,10);
     assert(a->touch.phase==CE_TOUCH_PENDING && a->edit->cursor==5 && !a->edit->has_focus);
-    finger(a,SDL_EVENT_FINGER_MOTION,1,x,y-50,20);assert(a->scroll==150);
+    finger(a,SDL_EVENT_FINGER_MOTION,1,x,y-50,20);assert(SDL_fabsf(a->scroll-150.0f)<0.001f);
     finger(a,SDL_EVENT_FINGER_UP,1,x,y-50,20);
     assert(a->edit->cursor==5 && a->edit->highlight2<0 && !a->edit->has_focus && !a->touch_menu_visible);
     assert(!ce_document_can_undo(a->doc) && !ce_document_is_modified(a->doc));
     mouse(a,SDL_EVENT_MOUSE_BUTTON_DOWN,SDL_TOUCH_MOUSEID,x,y);
     mouse(a,SDL_EVENT_MOUSE_MOTION,SDL_TOUCH_MOUSEID,x+80,y+40);
     mouse(a,SDL_EVENT_MOUSE_BUTTON_UP,SDL_TOUCH_MOUSEID,x+80,y+40);
-    assert(a->edit->cursor==5 && a->edit->highlight2<0 && a->scroll==150);
+    assert(a->edit->cursor==5 && a->edit->highlight2<0 && SDL_fabsf(a->scroll-150.0f)<0.001f);
     finger(a,SDL_EVENT_FINGER_DOWN,1,x,y,20);finger(a,SDL_EVENT_FINGER_UP,1,x,y,60);
     assert(a->edit->has_focus && a->touch_menu_visible && !a->edit->highlighting);
     assert(published_input_target==1); /* Published before the tap handler returns. */
@@ -96,6 +156,7 @@ int main(int argc,char **argv) {
     a->touch_menu_visible=true;a->touch_revision=a->citation_revision;
     a->prompt_mode=PROMPT_NEW;touch_tick(a);assert(!a->touch_menu_visible);a->prompt_mode=PROMPT_NONE;
     char *after=ce_document_export_json(a->doc);assert(after && !strcmp(before,after));free(before);free(after);
+    test_tools_gestures(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS);
     puts("app touch: scroll without selection/focus, tap, long press, cancel/multiple fingers, synthetic mouse suppression and pen passed");
     return 0;

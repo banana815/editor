@@ -1,6 +1,8 @@
 // Real WASM writing workflows in a fresh browser profile and isolated /notes.
 // Fixture seeding and assertions use FS/IndexedDB; all edits use production UI.
 import assert from 'node:assert/strict';
+import {checkArticleSidebar} from './browser_article_sidebar.mjs';
+import {browserTools,toolsTargets} from './browser_tools.mjs';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
@@ -119,8 +121,12 @@ try {
     async function submit(value){
         await promptReady();await key('a','KeyA',65,2);await cdp('Input.insertText',{text:value});await rendered();await key('Enter','Enter',13);
     }
-    async function openSearch(query,path){
-        await key('p','KeyP',80,10);await submit(query);await click(250,130);
+    async function openSearch(query,path,fromToolbar=false){
+        if(fromToolbar) await click(190,23);
+        else await key('p','KeyP',80,10);
+        await submit(query);
+        if(fromToolbar) await click(250,130);
+        else await key('Enter','Enter',13);
         await until(()=>evaluate(`document.title.includes(${JSON.stringify(path.split('/').at(-1))})&&document.activeElement.id==='editor-input'`),'search result article and focus');
     }
     const openManager=()=>key('m','KeyM',77,10);
@@ -136,15 +142,80 @@ try {
             .sort((a,b)=>b.time-a.time||(a.id<b.id?1:a.id>b.id?-1:0));})()`);
     async function screenshot(name){await rendered();await writeFile(join(build,name),Buffer.from((await cdp('Page.captureScreenshot')).data,'base64'));proof.screenshots.push(name);}
     const pass=name=>{proof.checks.push(name);console.log(`PASS: ${name}`);};
+    const quickField=()=>until(()=>evaluate(`(()=>{const a=Module.editorInputArea,c=canvas.getBoundingClientRect();
+        if(document.activeElement.id!=='editor-input' || !a)return null;
+        const w=a.w*c.width/canvas.width,h=a.h*c.height/canvas.height;
+        return w>80&&h>6&&h<90?{x:a.x*c.width/canvas.width,y:a.y*c.height/canvas.height,w,h}:null;})()`),'quick-open query has keyboard focus');
+    async function quickOpen(modifiers=2){
+        await evaluate(`(()=>{window.quickKeyCanceled=null;
+            function observe(e){if(e.code!=='KeyP')return;
+                window.removeEventListener('keydown',observe,true);
+                setTimeout(()=>{window.quickKeyCanceled=e.defaultPrevented;},0);}
+            window.addEventListener('keydown',observe,true);return true;})()`);
+        await key('p','KeyP',80,modifiers);await quickField();
+        assert.equal(await evaluate('quickKeyCanceled'),true,'quick open suppresses the browser print shortcut');
+    }
+    const activeArticle=name=>until(()=>evaluate(`document.title===${JSON.stringify(name+'.json — Note Lab')} &&
+        document.activeElement.id==='editor-input' && Module.editorInputArea.h*canvas.clientHeight/canvas.height>90`),`opened ${name}`);
+    async function pickArticle(name){
+        await quickOpen();await cdp('Input.insertText',{text:name});await rendered();
+        await key('Enter','Enter',13);await activeArticle(name);
+    }
+    const holdPickerSaves=()=>evaluate(`window.originalPickerSync=FS.syncfs;window.finishPickerSave=null;
+        FS.syncfs=function(populate,done){
+            if(populate)return originalPickerSync.call(FS,populate,done);
+            window.finishPickerSave=success=>success?originalPickerSync.call(FS,false,done):done(new Error('fixture write error'));
+        };true`);
 
     await cdp('Page.enable');await cdp('Runtime.enable');
     await cdp('Emulation.setDeviceMetricsOverride',{width:1100,height:760,deviceScaleFactor:1,mobile:false});
     if(cpuThrottle>1)await cdp('Emulation.setCPUThrottlingRate',{rate:cpuThrottle});
     await cdp('Page.navigate',{url:origin+'/notelab.html'});await cdp('Page.bringToFront');await ready();
+    await evaluate('canvas.focus()');await quickOpen();
+    await key('Escape','Escape',27);
+    await click(118,23);await promptReady();await key('Escape','Escape',27);
     const documentFor=text=>({type:'doc',attrs:{writingUnknown:4503599627370501},content:[{type:'paragraph',content:[{type:'text',text}]}]});
     const originalAlpha=JSON.stringify(documentFor('Draft alpha alpha')),originalBeta=JSON.stringify(documentFor('Beta needle 中文'));
-    await evaluate(`new Promise((resolve,reject)=>{FS.writeFile(${JSON.stringify(alpha)},${JSON.stringify(originalAlpha)});FS.writeFile(${JSON.stringify(beta)},${JSON.stringify(originalBeta)});FS.syncfs(false,e=>e?reject(e):resolve());})`);
+    const river='/notes/River.json',chinese='/notes/河岸手记.json';
+    const articles=[[alpha,originalAlpha],[beta,originalBeta],
+        [river,JSON.stringify(documentFor('A river in spring'))],['/notes/River journal.json',JSON.stringify(documentFor('Field notes'))],
+        ['/notes/Along the River.json',JSON.stringify(documentFor('Downstream'))],[chinese,JSON.stringify(documentFor('沿着河岸向前走。'))]];
+    await evaluate(`new Promise((resolve,reject)=>{for(const [name,data] of ${JSON.stringify(articles)})FS.writeFile(name,data);
+        FS.syncfs(false,e=>e?reject(e):resolve());})`);
     await reload();await until(()=>evaluate('document.title.includes("000 Alpha.json")'),'first article restored');
+
+    await quickOpen();await cdp('Input.insertText',{text:'rIVer'});await rendered();
+    await screenshot('browser-writing-quick-open-desktop.png');
+    await key('Enter','Enter',13);await activeArticle('River');
+    await key('a','KeyA',65,2);await quickOpen(4);
+    await cdp('Input.insertText',{text:'no such river title'});await rendered();await key('Escape','Escape',27);
+    await activeArticle('River');await cdp('Input.insertText',{text:'selection retained'});await saved(river,'selection retained');
+    await key('z','KeyZ',90,2);await saved(river,'A river in spring');
+    await holdPickerSaves();
+    await key('End','End',35);await cdp('Input.insertText',{text:' revised'});
+    await until(()=>evaluate('!!window.finishPickerSave && Module.editorPersistencePending'),'current draft save pending');
+    await quickOpen();await cdp('Input.insertText',{text:'river'});await rendered();
+    await key('ArrowDown','ArrowDown',40);await key('Enter','Enter',13);await quickField();
+    assert.ok((await evaluate('document.title')).includes('River.json'),'current draft remains open while its save is pending');
+    await evaluate('finishPickerSave(false);delete window.finishPickerSave;true');
+    await until(()=>evaluate('Module.editorUnsaved && !Module.editorPersistencePending'),'failed draft save remains retryable');
+    await quickField();
+    assert.equal(treeText(JSON.parse(await durable(river))),'A river in spring','failed write preserves the persisted draft');
+    await key('Enter','Enter',13);
+    await until(()=>evaluate('!!window.finishPickerSave && Module.editorPersistencePending'),'single Enter retries the selected article');
+    await evaluate('FS.syncfs=originalPickerSync;finishPickerSave(true);true');
+    await activeArticle('River journal');await saved(river,'A river in spring revised');
+    await quickOpen();await key('Enter','Enter',13);await activeArticle('River');
+    await holdPickerSaves();
+    await key('End','End',35);await cdp('Input.insertText',{text:' again'});
+    await until(()=>evaluate('!!window.finishPickerSave && Module.editorPersistencePending'),'second draft save pending');
+    await quickOpen();await cdp('Input.insertText',{text:'river journal'});await rendered();
+    await key('Enter','Enter',13);await quickField();await key('Escape','Escape',27);
+    await evaluate('FS.syncfs=originalPickerSync;finishPickerSave(true);true');
+    await saved(river,'A river in spring revised again');await activeArticle('River');
+    await quickOpen();await cdp('Input.insertText',{text:'000 alpha'});await rendered();
+    await key('Enter','Enter',13);await activeArticle('000 Alpha');
+    pass('Quick open ranks titles, suppresses print, preserves selection on cancellation and switches only after the draft save succeeds');
 
     await key('h','KeyH',72,10);await submit('alpha');await submit('omega');await saved(alpha,'Draft omega omega');
     assert.equal(JSON.parse(await raw(alpha)).attrs.writingUnknown,4503599627370501);
@@ -153,7 +224,7 @@ try {
     const initialHistory=await until(async()=>{const records=await archives(false,'000 Alpha.json');return records.some(r=>treeText(JSON.parse(r.data))==='Draft alpha alpha')&&records;},'automatic pre-save history snapshot');
     pass('Replace all uses the browser shortcut, preserves metadata, and has one-step undo/redo with an automatic history snapshot');
 
-    await openSearch('needle',beta);
+    await openSearch('needle',beta,true);
     await cdp('Input.insertText',{text:'FOUND'});await saved(beta,'Beta FOUND 中文');
     await key('z','KeyZ',90,2);await saved(beta,'Beta needle 中文');
     pass('Cross-article search opens the matching article and selects the actual match for replacement');
@@ -187,16 +258,15 @@ try {
     pass('History previews without mutation, restores through the UI, retains the previous version, and supports undo/redo');
 
     await openSearch('needle',beta);const beforeTrash=await raw(beta);
-    if(await evaluate('Module.editorInputArea.y*canvas.getBoundingClientRect().height/canvas.height<160'))await key('t','KeyT',84,10);
-    await until(()=>evaluate('Module.editorInputArea.y*canvas.getBoundingClientRect().height/canvas.height>=160'),'expanded tools before trash');
-    await click(440,106);await key('Enter','Enter',13);
+    const chooseTool=browserTools(evaluate,click);
+    await chooseTool('delete');await key('Enter','Enter',13);
     await until(async()=>!await exists(beta)&&await idle(),'article moved to trash and persisted');
     assert.equal(await durable(beta),null);
     const trash=await archives(true,'001 Beta.json');assert.equal(trash.length,1);assert.equal(trash[0].data,beforeTrash);
     assert.deepEqual(trash[0].article,expectedInfo);
     // No article is active after deletion. Use the visible controls rather
     // than a browser-owned shortcut when the native input target is disabled.
-    await click(960,24);await click(676,65);await click(650,290);await click(200,102);
+    await click(75,75);await click(650,290);await click(200,102);
     await screenshot('browser-writing-trash-validation.png');await click(170,35);await submit('002 Restored.json');
     await until(async()=>await exists(restored)&&await idle(),'trash restoration persisted');
     assert.equal(await raw(restored),beforeTrash);assert.equal(await durable(restored),beforeTrash);
@@ -204,6 +274,312 @@ try {
     assert.equal((await archives(true,'001 Beta.json'))[0].data,beforeTrash,'recovery copy remains available');
     await reload();assert.equal(await raw(restored),beforeTrash);assert.deepEqual((await catalog()).articles['002 Restored.json'],expectedInfo);
     pass('Trash preserves exact article bytes and properties; restore as a new file survives IndexedDB reload without discarding its recovery copy');
+
+    // A distinctive colored line lets the test measure its painted position.
+    // The browser text input rectangle describes the whole writing column.
+    const focusPath='/notes/000 000 Focus.json', line='河岸边的灯光 River light';
+    const manuscript=documentFor(line);
+    manuscript.content[0].content[0].marks=[{type:'textStyle',attrs:{color:'#b40040'}}];
+    for(let i=1;i<=32;i++) manuscript.content.push(documentFor(`第 ${i} 段。我们沿着河岸向前走。`).content[0]);
+    await evaluate(`new Promise((resolve,reject)=>{FS.writeFile(${JSON.stringify(focusPath)},${JSON.stringify(JSON.stringify(manuscript))});FS.syncfs(false,e=>e?reject(e):resolve());})`);
+    await reload();
+    await pickArticle('000 000 Focus');
+    const normalLeft=await evaluate('Module.editorInputArea.x');
+    await click(796,24);
+    await until(()=>evaluate(`Module.editorInputArea.x<${normalLeft}`),'focus writing column centered');
+    await key('F8','F8',119);
+
+    async function paintedInk(clip,measureDensity=false){
+        await rendered();
+        const {data}=await cdp('Page.captureScreenshot',clip?{clip:{...clip,scale:1}}:{});
+        return evaluate(`(async()=>{
+            const image=await createImageBitmap(await (await fetch('data:image/png;base64,'+${JSON.stringify(data)})).blob());
+            const context=new OffscreenCanvas(image.width,image.height).getContext('2d');
+            context.drawImage(image,0,0);image.close();
+            const {data:rgba,width}=context.getImageData(0,0,context.canvas.width,context.canvas.height);
+            let first=-1,last=-1,pixels=0,detailed=0;
+            for(let i=0;i<rgba.length;i+=4) {
+                const matches=${clip?'rgba[i]<135 && rgba[i+1]<135 && rgba[i+2]<135':
+                    'rgba[i]>130 && rgba[i+1]<70 && rgba[i+2]<130 && rgba[i]-rgba[i+1]>100'};
+                if(matches) {
+                    const y=Math.floor(i/(4*width));if(first<0)first=y;last=y;pixels++;
+                    // A 1x glyph enlarged with nearest-neighbor sampling gives
+                    // each 2x2 physical-pixel cell four identical values.
+                    const x=(i/4)%width;
+                    if(${measureDensity} && !(x%2) && !(y%2) && x+1<width && y+1<context.canvas.height) {
+                        const edge=[i+4,i+4*width,i+4*width+4].some(j=>Math.abs(rgba[i+1]-rgba[j+1])>24);
+                        if(edge)detailed++;
+                    }
+                }
+            }
+            return {pixels,detailed,rows:first<0?0:last-first+1,center:first<0?null:(first+last)/2};
+        })()`);
+    }
+    const paintedLineY=async()=>(await paintedInk()).center;
+    const midpoint=await evaluate('Module.editorInputArea.y+Module.editorInputArea.h/2');
+    const centered=await paintedLineY();
+    assert.ok(centered!==null && Math.abs(centered-midpoint)<18,`first line y=${centered}, center=${midpoint}`);
+    await screenshot('browser-writing-typewriter-validation.png');
+    await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:550,y:380,deltaX:0,deltaY:72});
+    const scrolled=await until(async()=>{
+        const y=await paintedLineY();return y!==null && y<centered-8 && {y};
+    },'wheel moves the current line up');
+    await sleep(650);
+    const still=await paintedLineY();
+    assert.ok(still!==null && Math.abs(still-scrolled.y)<3,'browsing position survives an idle cursor blink');
+    await cdp('Input.insertText',{text:'续写'});
+    await until(async()=>treeText(JSON.parse(await raw(focusPath)).content[0])==='续写'+line && await idle(),'typing at the first line persists');
+    const resumed=await paintedLineY();
+    assert.ok(resumed!==null && Math.abs(resumed-midpoint)<18,'editing re-centers the current line');
+    await key('F8','F8',119);await key('Escape','Escape',27);
+    await until(()=>evaluate(`Module.editorInputArea.x===${normalLeft} && document.activeElement.id==='editor-input'`),'return to the previous writing workspace');
+    assert.equal(await durable(focusPath),await raw(focusPath));
+    pass('Focus hides navigation, F8 centers the first line, wheel browsing holds until typing resumes, and Escape restores the workspace');
+
+    await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
+    await cdp('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+    await until(()=>evaluate('canvas.width===780 && canvas.height===1688'),'phone writing viewport');
+    await rendered();
+    const phoneTop=await evaluate('Module.editorInputArea.y');
+    async function tap(x,y){
+        await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y,id:1,radiusX:2,radiusY:2,force:1}]});
+        await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await rendered();
+    }
+    await tap(80,22);
+    await until(()=>evaluate(`Module.editorInputArea.y<${phoneTop}`),'focus on phone');
+    await tap(48,22);
+    await until(()=>evaluate("document.activeElement.id!=='editor-input'"),'writing options owns input');
+    const tick={x:13,y:101,width:18,height:19};
+    assert.equal((await paintedInk(tick)).pixels,0,'paragraph focus starts unchecked');
+    await tap(92,110);
+    await until(async()=>(await paintedInk(tick)).pixels>4,'paragraph focus checkmark after touch');
+    await screenshot('browser-writing-focus-options-phone.png');
+    await key('Escape','Escape',27);
+    await until(()=>evaluate(`document.activeElement.id==='editor-input' && Module.editorInputArea.y<${phoneTop}`),'dismiss options back to the focused editor');
+    await cdp('Input.insertText',{text:'继续'});
+    await until(async()=>treeText(JSON.parse(await raw(focusPath)).content[0])==='续写继续'+line && await idle(),'phone input resumes at previous caret');
+    await key('Escape','Escape',27);
+    await until(()=>evaluate(`Module.editorInputArea.y===${phoneTop}`),'second Escape returns to phone workspace');
+    assert.equal(await durable(focusPath),await raw(focusPath));
+    pass('Touch toggles paragraph focus in Writing Options; Escape returns input to the same caret before leaving focus');
+
+    const bodyInk=await paintedInk(null,true);
+    const toolbarInk=await paintedInk({x:64,y:10,width:48,height:27},true);
+    assert.ok(bodyInk.pixels>200 && toolbarInk.pixels>60,'sampled body and toolbar glyphs are visible');
+    assert.ok(bodyInk.detailed>75,`DPR 2 colored body glyphs have ${bodyInk.detailed} detailed cells`);
+    assert.ok(toolbarInk.detailed>18,`DPR 2 toolbar label has ${toolbarInk.detailed} detailed cells`);
+    proof.dpr2GlyphCells={body:bodyInk.detailed,toolbar:toolbarInk.detailed};
+    pass('DPR 2 mixed-script body text and toolbar labels render contours at device-pixel resolution');
+
+    await evaluate(`(()=>{const input=document.getElementById('editor-input');input.blur();canvas.focus();
+        window.quickTouchFocus=false;let trustedRelease=false;
+        window.addEventListener('pointerup',e=>{trustedRelease=e.isTrusted&&e.pointerType==='touch';},true);
+        window.addEventListener('pointerup',()=>{trustedRelease=false;});
+        const focus=input.focus.bind(input);
+        input.focus=(...args)=>{if(trustedRelease)quickTouchFocus=true;return focus(...args);};return true;})()`);
+    await tap(335,69);await quickField();
+    assert.ok(await evaluate('quickTouchFocus'),'the touch release focuses the query while the user gesture is active');
+    // Headless Chromium has no system keyboard. Exercise the reduced-height
+    // viewport delivered while a keyboard occupies the lower phone screen.
+    await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:492,deviceScaleFactor:2,mobile:true});
+    await until(()=>evaluate('canvas.width===780 && canvas.height===984'),'short phone viewport');
+    await cdp('Input.insertText',{text:'河岸'});await rendered();
+    const query=await quickField();
+    assert.ok(query.x>=6 && query.x+query.w<=384 && query.y>=0 && query.y+query.h+57<492,'the query field and first result fit above the keyboard');
+    await screenshot('browser-writing-quick-open-phone.png');
+    await tap(query.x+36,query.y+query.h+57);await activeArticle('河岸手记');
+    assert.equal(await text(chinese),'沿着河岸向前走。');
+    pass('Touch opens Quick Open with immediate query focus, filters Chinese titles and opens a result in a short phone viewport');
+
+    // Model a keyboard that resizes/pans only VisualViewport. The canvas
+    // stays tall, so a CSS layout/window resize alone cannot pass this case.
+    await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:760,deviceScaleFactor:2,mobile:true});
+    await until(()=>evaluate('canvas.width===780 && canvas.height===1520'),'tall phone layout viewport');
+    await tap(335,69);await quickField();
+    await evaluate(`(()=>{const v=window.visualViewport;
+        for(const [key,value] of Object.entries({offsetLeft:18,offsetTop:40,width:350,height:220}))
+            Object.defineProperty(v,key,{configurable:true,value});
+        v.dispatchEvent(new Event('resize'));return true;})()`);
+    const visualField=await until(async()=>{const f=await quickField();return f.x>25 && f.w<315 && f.y<160 && f.y+f.h+57<260 && f;},
+        'query and first row move into the short visual viewport');
+    await evaluate(`(()=>{const v=window.visualViewport;
+        Object.defineProperty(v,'offsetTop',{configurable:true,value:125});
+        v.dispatchEvent(new Event('scroll'));return true;})()`);
+    await until(async()=>{const f=await quickField();return Math.abs(f.y-visualField.y-85)<2;},'picker follows visual viewport pan');
+    await cdp('Input.insertText',{text:'River journal'});await rendered();
+    const panned=await quickField();
+    assert.ok(panned.x+36>=18 && panned.y+panned.h+57<345 && await evaluate('canvas.height===1520'));
+    await screenshot('browser-writing-quick-open-keyboard.png');
+    await tap(panned.x+36,panned.y+panned.h+57);await activeArticle('River journal');
+    await evaluate(`(()=>{for(const k of ['offsetLeft','offsetTop','width','height'])delete visualViewport[k];
+        visualViewport.dispatchEvent(new Event('resize'));return true;})()`);
+    pass('Quick Open adapts the rendered field and a touch target to a panned visual viewport with an unchanged canvas');
+
+    const draft='沿河札记',draftPath='/notes/'+draft+'.json',selection='逆流而上 upstream';
+    const source=documentFor('');
+    source.content=Array.from({length:42},(_,i)=>{
+        const line=i===18?'石桥下的水声':i===32?'这一稿保留 '+selection+' 的段落。':
+            '第 '+(i+1)+' 段，从小路向北走。春天的暖风吹过河岸，the path along the water slowly opens into the valley.';
+        const paragraph=documentFor(line).content[0];
+        if(i===18)paragraph.content[0].marks=[{type:'textStyle',attrs:{color:'#b40040'}}];
+        return paragraph;
+    });
+    await evaluate(`new Promise((r,j)=>{FS.writeFile(${JSON.stringify(draftPath)},${JSON.stringify(JSON.stringify(source))});
+        FS.syncfs(false,e=>e?j(e):r());})`);
+    await cdp('Emulation.setDeviceMetricsOverride',{width:1100,height:760,deviceScaleFactor:1,mobile:false});
+    await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});
+    await reload();await openSearch(selection,draftPath);
+    const wheel=async deltaY=>{
+        await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:550,y:370,deltaX:0,deltaY});await rendered();
+    };
+    const editorTop=()=>evaluate('Module.editorInputArea.y*canvas.clientHeight/canvas.height');
+    let marker=await paintedLineY(),top=await editorTop();
+    for(let step=0;step<12 && marker===null;step++){await wheel(-400);marker=await paintedLineY();}
+    assert.notEqual(marker,null,'the colored reading landmark above the selection is visible');
+    for(let step=0;step<16 && marker>top+62;step++){await wheel(100);marker=await paintedLineY();}
+    assert.ok(marker!==null && marker>=top && marker<top+65,'manual scroll pins the landmark near the top');
+    const landmarkOffset=marker-top;
+    await screenshot('browser-writing-resume-reading.png');
+    const positions='/notes/.notelab-recovery/positions.json';
+    const savedPositions=async()=>JSON.parse(await durable(positions))?.articles;
+    const persistedArticle=name=>until(async()=>{
+        return (await savedPositions())?.[0]?.name===name+'.json' && await idle();
+    },`active writing position for ${name} committed to IndexedDB`);
+    await until(async()=>{
+        const state=(await savedPositions())?.[0];
+        return state?.name===draft+'.json' && state.manual && !state.caretVisible && state.anchor>0 &&
+            Math.abs(state.highlight2-state.highlight1)===Buffer.byteLength(selection) && await idle();
+    },'idle capture durably saves the offscreen UTF-8 selection and independent reading anchor');
+    await pickArticle('River journal');await persistedArticle('River journal');await pickArticle(draft);
+    async function readingOffset(){const y=await paintedLineY();return y===null?null:y-await editorTop();}
+    const returned=await readingOffset();
+    assert.ok(returned!==null && Math.abs(returned-landmarkOffset)<3,'returning to the article restores the same reading position');
+
+    await persistedArticle(draft);await reload();await activeArticle(draft);
+    const reloaded=await readingOffset();
+    assert.ok(reloaded!==null && Math.abs(reloaded-landmarkOffset)<3,'restart restores the captured reading position');
+    await pickArticle('River journal');
+    await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:760,deviceScaleFactor:1,mobile:true});
+    await until(()=>evaluate('canvas.width===390 && canvas.height===760'),'narrow writing viewport');
+    await pickArticle(draft);
+    const narrow=await readingOffset();
+    assert.ok(narrow!==null && Math.abs(narrow-landmarkOffset)<42,`reflow keeps the same reading line (wide ${landmarkOffset}, narrow ${narrow})`);
+    await screenshot('browser-writing-resume-narrow.png');
+    const previousSignature=(await savedPositions()).find(row=>row.name===draft+'.json').fingerprint;
+    await cdp('Input.insertText',{text:'桥南新稿'});
+    const revised=treeText(source).replace(selection,'桥南新稿');
+    await saved(draftPath,revised);
+    proof.resumeLandmark={before:landmarkOffset,returned,reloaded,narrow};
+    pass('Switching and reopening restore the active draft, offscreen selection and manually scrolled reading line across wide and narrow layouts');
+
+    await until(async()=>{const row=(await savedPositions())?.[0];return row?.name===draft+'.json' &&
+        row.fingerprint!==previousSignature && await idle();},'updated text signature committed before external edit');
+    // Both strings have the same UTF-8 length. A length-only stale-position
+    // check would resume in the middle of the externally revised manuscript.
+    const external=(await raw(draftPath)).replace('桥南新稿','桥南旧稿');
+    await evaluate(`new Promise((r,j)=>{FS.writeFile(${JSON.stringify(draftPath)},${JSON.stringify(external)});
+        FS.syncfs(false,e=>e?j(e):r());})`);
+    await reload();await activeArticle(draft);
+    await cdp('Input.insertText',{text:'序 '});await saved(draftPath,'序 '+revised.replace('桥南新稿','桥南旧稿'));
+    await persistedArticle(draft);
+    await evaluate(`new Promise((r,j)=>{FS.unlink(${JSON.stringify(draftPath)});
+        FS.syncfs(false,e=>e?j(e):r());})`);
+    await reload();await activeArticle('River journal');
+    pass('An external edit of the same byte length clears the stale caret, and removing the last draft reopens the next recent article');
+
+    await persistedArticle('River journal');await rendered();
+    const beforePreference=await raw('/notes/River journal.json');
+    await holdPickerSaves();
+    await key('Home','Home',36,2);await key('ArrowRight','ArrowRight',39);await key('ArrowRight','ArrowRight',39);
+    await until(()=>evaluate('!!window.finishPickerSave'),'cursor-only preference flush is in flight');
+    assert.ok(await idle(),'preference-only flush leaves document and navigation clean');
+    await pickArticle('000 Alpha');
+    await evaluate('FS.syncfs=originalPickerSync;finishPickerSave(false);true');
+    await rendered();
+    assert.equal(await raw('/notes/River journal.json'),beforePreference);
+    assert.ok(await idle(),'preference write failure leaves the active document clean');
+    await key('End','End',35,2);const alphaBefore=await text(alpha);
+    await cdp('Input.insertText',{text:' 保存'});await saved(alpha,alphaBefore+' 保存');
+    pass('An in-flight or failed reading-position sync leaves article switching and subsequent document saves available');
+
+    const toolsTitle='工具札记',toolsPath='/notes/'+toolsTitle+'.json';
+    const mixedDraft=documentFor('春水');
+    mixedDraft.content[0].content[0].marks=[{type:'bold'}];
+    mixedDraft.content[0].content.push({type:'text',text:'走过石桥'});
+    await evaluate(`new Promise((r,j)=>{FS.writeFile(${JSON.stringify(toolsPath)},${JSON.stringify(JSON.stringify(mixedDraft))});
+        FS.syncfs(false,e=>e?j(e):r());})`);
+    await cdp('Emulation.setDeviceMetricsOverride',{width:1100,height:760,deviceScaleFactor:1,mobile:false});
+    await reload();await pickArticle(toolsTitle);
+    const desktopTools=toolsTargets(1100,760),markBox=desktopTools.indicator(0);
+    const editorBox=()=>evaluate('Module.editorInputArea');
+    const menuOwnsKeyboard=()=>evaluate("document.activeElement===canvas");
+    const editorOwnsKeyboard=()=>evaluate("document.activeElement.id==='editor-input'");
+    const toggleTools=()=>key('t','KeyT',84,10);
+    const wideBox=await editorBox();
+    await key('End','End',35,2);await click(...desktopTools.open);await click(...desktopTools.tab('text'));
+    assert.ok(await menuOwnsKeyboard(),'tools receives keyboard input while it is open');
+    assert.deepEqual(await editorBox(),wideBox);
+    assert.equal((await paintedInk(markBox)).pixels,0,'plain end of the paragraph has no Bold indicator');
+    await key('Escape','Escape',27);assert.ok(await editorOwnsKeyboard());
+    await key('a','KeyA',65,2);await toggleTools();
+    const mixedMark=await paintedInk(markBox);
+    assert.ok(mixedMark.rows===1 && mixedMark.pixels>=7,`mixed Bold draws a dash (${JSON.stringify(mixedMark)})`);
+    await screenshot('browser-writing-tools-mixed.png');
+    await click(...desktopTools.item(0));
+    async function committedMarks(expected,absent=[]){
+        await until(async()=>{
+            const doc=JSON.parse(await raw(toolsPath)),spans=doc.content[0].content;
+            const matches=spans.every(span=>{
+                const present=(span.marks||[]).map(mark=>mark.type);
+                return expected.every(type=>present.includes(type)) && absent.every(type=>!present.includes(type));
+            });
+            return treeText(doc)==='春水走过石桥' && matches && await idle() && await durable(toolsPath)===await raw(toolsPath);
+        },'selection formatting reached IndexedDB');
+    }
+    await committedMarks(['bold']);assert.ok(await editorOwnsKeyboard());
+    await toggleTools();const activeMark=await paintedInk(markBox);
+    assert.ok(activeMark.rows>=5 && activeMark.pixels>=8,`uniform Bold draws a check (${JSON.stringify(activeMark)})`);
+    await screenshot('browser-writing-tools-active.png');
+    assert.deepEqual(await editorBox(),wideBox);
+    proof.toolsMarkInk={mixed:mixedMark,active:activeMark};
+    pass('Tools keeps the manuscript viewport fixed and shows no mark, a mixed dash and an active check matching saved rich formatting');
+
+    await key('b','KeyB',66,2);await committedMarks([],['bold']);
+    assert.ok(await editorOwnsKeyboard(),'the Tools shortcut returns input to the selected range');
+    await toggleTools();assert.equal((await paintedInk(markBox)).pixels,0);
+    pass('Ctrl+B from Tools dismisses the menu and removes bold once across the original selection');
+
+    await key('Tab','Tab',9);await key('Tab','Tab',9,8);await key('Home','Home',36);
+    await key('ArrowRight','ArrowRight',39);await key('Enter','Enter',13);
+    await committedMarks(['italic'],['bold']);assert.ok(await editorOwnsKeyboard());
+    await toggleTools();await click(310,390);assert.ok(await editorOwnsKeyboard());
+    await cdp('Input.insertText',{text:'新稿'});await saved(toolsPath,'新稿');
+    pass('Keyboard category and command navigation applies italic to the retained range, and outside dismissal returns the next edit to that selection');
+
+    await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:260,deviceScaleFactor:2,mobile:true});
+    await cdp('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+    await until(()=>evaluate('canvas.width===640 && canvas.height===520'),'short narrow tools viewport');
+    await rendered();const shortBox=await editorBox(),phoneTools=toolsTargets(320,260);
+    await tap(...phoneTools.open);await tap(...phoneTools.tab('article'));
+    assert.ok(await menuOwnsKeyboard());assert.deepEqual(await editorBox(),shortBox);
+    const touchPoint=y=>({x:100,y,id:1,radiusX:2,radiusY:2,force:1});
+    for(let i=0;i<2;i++){
+        await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touchPoint(238)]});
+        for(const y of [219,201,183,165]){await cdp('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[touchPoint(y)]});await rendered();}
+        await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await rendered();
+        assert.ok(await menuOwnsKeyboard(),'scrolling the tool list leaves it open');
+    }
+    await screenshot('browser-writing-tools-short-phone.png');
+    const background={x:5,y:102,width:6,height:6};
+    assert.equal((await paintedInk(background)).pixels,0,'workspace initially uses light paper');
+    await tap(phoneTools.item(8)[0],phoneTools.listBottom-22);
+    assert.ok(await editorOwnsKeyboard());assert.deepEqual(await editorBox(),shortBox);
+    assert.ok((await paintedInk(background)).pixels>20,'last-row theme command switched the workspace to dark');
+    assert.equal(await text(toolsPath),'新稿');
+    pass('A short 320-point phone viewport scrolls the article commands by touch and activates the last row without moving or editing the manuscript');
+
+    await checkArticleSidebar({cdp,evaluate,rendered,reload,activeArticle,pickArticle,until,
+        key,click,tap,raw,text,saved,durable,treeText,screenshot,pass,proof});
 
     assert.deepEqual(exceptions,[]);assert.deepEqual(dialogs,[]);
     assert.deepEqual(await hashes(),proof.artifacts);proof.completed=new Date().toISOString();

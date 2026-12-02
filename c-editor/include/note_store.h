@@ -46,6 +46,14 @@ void note_store_list_free(NoteList *list);
  * Release returned strings/data with note_store_free(). */
 NoteResult note_store_read(NoteStore *store, const char *name,
                            char **data, size_t *size);
+/* Refuse excess content before growing the read buffer past limit+2 bytes. */
+NoteResult note_store_read_limited(NoteStore *store,const char *name,size_t limit,char **data,size_t *size);
+/* Read at most limit bytes plus one probe byte using the same regular-file
+ * checks. The returned buffer contains <=limit bytes and a NUL terminator.
+ * Supply truncated to accept a prefix; NULL retains the strict limit. */
+NoteResult note_store_read_prefix(NoteStore *store,const char *name,size_t limit,char **data,size_t *size,int *truncated);
+/* Install a complete private state file atomically, creating or replacing it. */
+NoteResult note_store_upsert(NoteStore *store,const char *name,const void *data,size_t size);
 NoteResult note_store_create(NoteStore *store, const char *name,
                              const void *data, size_t size);
 /* Save replaces an existing regular file atomically; it will not create a
