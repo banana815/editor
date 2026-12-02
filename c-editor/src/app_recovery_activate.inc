@@ -76,6 +76,7 @@ static void recovery_activation_saved(bool success,const char *error,void *conte
     /* Async clipboard requests own their allocations until completion; the
      * citation revision increment below invalidates them before any commit. */
     for(size_t i=0;i<16;i++){SDL_DestroySurface(a->images.cache[i].surface);a->images.cache[i].surface=NULL;}a->images.cache_bytes=a->images.cache_tick=0;
+    list_stats_cancel(a);
     a->manager_open=a->search_open=a->library_open=false;a->prompt_mode=PROMPT_NONE;EditBox_SetFocus(a->prompt,false);EditBox_SetFocus(a->edit,false);
     a->tools=a->tools_pointer=a->focus_options_open=false;
     a->outline_keyboard=a->outline_outside=a->outline_restore_input=false;

@@ -5,6 +5,7 @@
 #include <SDL3_ttf/SDL_ttf.h>
 #include "document.h"
 #include "writing_stats.h"
+#include "list_writing_stats.h"
 #include "writing_store.h"
 #include "writing_positions.h"
 #include "article_history.h"
@@ -21,6 +22,7 @@
 #include "platform_image_clipboard.h"
 #include "app_preview_state.h"
 #include "app_tool_state.h"
+#include "app_list_stats_view.h"
 #include "app_book_picker.h"
 #include <time.h>
 #include "rich_layout.h"
@@ -68,7 +70,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK,
-    ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
+    ACT_LIST_STATS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_PICKER } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned,material; } ArticleRow;
 typedef struct {
@@ -136,6 +138,9 @@ typedef struct {
     NoteList files;
     char *active, *previous_article;
     CeWritingPositions positions;
+    CeListStatsScan list_scan;
+    bool list_scanning;
+    char list_error[256];
     CeArticleHistory history;
     int history_direction;
     uint64_t history_revision;
@@ -213,6 +218,7 @@ typedef struct {
     uint64_t stats_revision;
     size_t stats_start, stats_end;
     bool stats_valid;
+    ListStatsPanel list_panel;
     CeWritingStore writing_store;
     CeArticleInfo article_info;
     bool manager_open, paragraph_focus, manager_diff;
@@ -314,6 +320,10 @@ static void manager_load_article(App *a);
 static bool manager_save_info(App *a);
 static bool manager_checkpoint(App *a,bool force);
 static void manager_show(App *a,int mode);
+static void list_stats_start(App *a);
+static void list_stats_cancel(App *a);
+static bool list_stats_running(const App *a);
+static CeListStatsView list_stats_view(const App *a,bool include_material);
 static bool manager_prompt_accept(App *a,const char *value);
 static void recovery_backup(App *a);
 static void recovery_import(App *a);
@@ -1031,6 +1041,7 @@ static void action(App *a, Action which) {
         return;
     }
     if (which == ACT_EXPORT_BOOK) { book_picker_begin(a); return; }
+    if(which==ACT_LIST_STATS) { manager_show(a,MANAGER_LIST_STATS); return; }
     if (which == ACT_MANAGE) { manager_show(a,0); return; }
     if (which == ACT_SEARCH_ALL) { search_begin_all(a); return; }
     if (which == ACT_REFRESH) { if (refresh_files(a)) message(a, "笔记列表已刷新"); return; }
@@ -1977,6 +1988,7 @@ static float workspace_footer_height(App *a) {
     if(!a->active) return 32;
     return a->width>=760 && a->status_width<=a->width*.5f-32?32:50;
 }
+#include "app_list_stats.inc"
 #include "app_manager.inc"
 #include "app_preview.inc"
 #include "app_preview_keys.inc"
@@ -2220,7 +2232,7 @@ static void layout(App *a) {
     if(a->prompt_mode==PROMPT_PICKER) picker_layout(a);
     else prompt_layout(a);
     int input_target = a->prompt_mode != PROMPT_NONE ? (a->prompt->has_focus ? 2 : 0) :
-        (a->book.open || a->tools || a->outline_keyboard || a->article_nav.keyboard || a->focus_options_open ||
+        ((a->manager_open && a->manager_mode==MANAGER_LIST_STATS) || a->book.open || a->tools || a->outline_keyboard || a->article_nav.keyboard || a->focus_options_open ||
          (preview_visible(a) && a->preview.keyboard && !a->manager_open && !a->library_open && !a->search_open)) ?
         PLATFORM_WEB_INPUT_MENU : (a->edit->has_focus ? 1 : 0);
     SDL_FRect input_area=input_target==2?a->prompt_input_area:a->editor_area;
@@ -2335,7 +2347,7 @@ static void editor_handle_event(App *a,SDL_Event *event) {
 static void touch_cancel(App *a) {
     ce_touch_cancel(&a->touch);
     a->touch_ui_active=false; a->touch_menu_visible=false; a->touch_menu_pressed=-1;
-    a->library_dragging=false; a->resizing_sidebar=false;
+    a->library_dragging=false; a->resizing_sidebar=false; a->manager_pointer=false;
     a->picker_pressed=0; a->picker_history_pressed=0;
     a->tools_pointer=false; a->book.pressed=false;
     a->article_nav.outside=a->outline_outside=false; outline_cancel_pointer(a);
@@ -2356,7 +2368,7 @@ static void touch_selection_move(App *a,float x,float y) {
 static void touch_apply(App *a,CeTouchResult r) {
     if(r.actions&CE_TOUCH_CANCEL) {
         a->touch_ui_active=false; a->touch_menu_visible=false; a->touch_menu_pressed=-1;
-        a->library_dragging=false; a->resizing_sidebar=false;
+        a->library_dragging=false; a->resizing_sidebar=false; a->manager_pointer=false;
         a->picker_pressed=0; a->picker_history_pressed=0;
         a->tools_pointer=false;
         a->article_nav.outside=a->outline_outside=false; outline_cancel_pointer(a);
@@ -3356,6 +3368,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
     }
     Uint64 now=SDL_GetTicks();
     search_tick(a);
+    list_stats_tick(a);
     history_tick(a);
     article_list_tick(a);
     article_excerpt_tick(a);
@@ -3374,12 +3387,14 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
     (void)result; App *a=state; if(!a) return;
     if(a->active && !ce_document_is_modified(a->doc)) position_checkpoint(a);
     book_export_cancel(a); book_picker_clear(&a->book);
+    list_stats_cancel(a);
     ce_positions_close(&a->positions);
     ce_appearance_close(&a->appearance);
     platform_web_input_destroy();
     images_destroy(a); recovery_shutdown(a);
     clipboard_request_free(a->clipboard_event); a->clipboard_event=NULL;
     TTF_DestroyText(a->focus_feedback);
+    list_panel_clear(&a->list_panel);
     clear_prompt_error(a); TTF_DestroyText(a->prompt_detail);
     EditBox_Destroy(a->prompt); EditBox_Destroy(a->edit);
     ce_rich_layout_destroy(a->rich);

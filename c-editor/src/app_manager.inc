@@ -102,22 +102,36 @@ static void manager_preview_clear(App *a) {
     a->manager_preview_text=a->manager_archive_data=a->manager_archive_name=NULL;
     a->manager_selected=-1; a->manager_preview_scroll=0;
 }
+#include "app_list_stats_panel.inc"
 static void manager_close(App *a) {
+    if(a->manager_mode==MANAGER_LIST_STATS && a->manager_open) {
+        bool restore=a->list_panel.restore_input;
+        list_stats_cancel(a); list_panel_clear(&a->list_panel);
+        a->manager_open=a->manager_pointer=false;
+        EditBox_SetFocus(a->edit,restore && a->active); layout(a); platform_web_input_request_focus();
+        a->redraw=true;
+        return;
+    }
     a->manager_open=false; a->manager_pointer=false;
     EditBox_SetFocus(a->edit,a->active && !a->library_open && !a->search_open);
 }
 static void manager_show(App *a,int mode) {
     if(a->article_nav.keyboard) article_list_leave(a);
-    if(!manager_ready(a)) return;
+    if(mode!=MANAGER_LIST_STATS && !manager_ready(a)) return;
     if(mode==1 && !a->active) { message(a,"请先打开文章查看历史版本"); return; }
     if(a->edit->composition_length) { message(a,"请先完成输入法选词"); return; }
     if(a->library_open) library_close(a);
     if(a->search_open) search_close(a);
+    if(a->manager_open && a->manager_mode==MANAGER_LIST_STATS) manager_close(a);
+    if(mode==MANAGER_LIST_STATS) a->list_panel.restore_input=a->edit->has_focus;
     editing_break(a); a->manager_pointer=false; a->manager_mode=mode; a->manager_scroll=0; manager_preview_clear(a);
     if((mode==1 || mode==2) && !ce_writing_archive_list(&a->writing_store,mode==2,mode==1?a->active:NULL,&a->manager_archives)) {
         message(a,a->writing_store.error); return;
     }
     a->manager_open=true; a->touch_menu_visible=false; EditBox_SetFocus(a->edit,false);
+    if(mode==MANAGER_LIST_STATS) {
+        list_stats_start(a); layout(a); platform_web_input_request_focus(); a->redraw=true;
+    }
 }
 static bool manager_save_info(App *a) {
     if(!a->active || !manager_ready(a)) return false;
@@ -230,6 +244,7 @@ static void manager_action(App *a,int action) {
     else if(action==MAN_STATUS) { a->article_info.status=(a->article_info.status+1)%3; manager_save_info(a); }
 }
 static void manager_layout(App *a) {
+    if(a->manager_mode==MANAGER_LIST_STATS) { list_panel_layout(a); return; }
     float width=SDL_min(900.0f,a->width-16.0f),height=SDL_max(80.0f,a->height-64.0f);
     a->manager_area=(SDL_FRect){(a->width-width)/2,8,width,height};
     float x=a->manager_area.x;
@@ -257,6 +272,7 @@ static void manager_layout(App *a) {
 }
 static void manager_draw(App *a) {
     if(!a->manager_open) return;
+    if(a->manager_mode==MANAGER_LIST_STATS) { list_panel_draw(a); return; }
     manager_layout(a);
     SDL_Color text=ink(a),surface=a->dark?(SDL_Color){44,51,58,255}:(SDL_Color){237,242,238,255};
     SDL_SetRenderDrawBlendMode(a->renderer,SDL_BLENDMODE_BLEND);
@@ -326,6 +342,7 @@ static void manager_draw(App *a) {
 }
 static bool manager_event(App *a,SDL_Event *event) {
     if(!a->manager_open) return false;
+    if(a->manager_mode==MANAGER_LIST_STATS) { list_panel_event(a,event); return true; }
     manager_layout(a);
     if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST) a->manager_pointer=false;
     if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) manager_close(a);

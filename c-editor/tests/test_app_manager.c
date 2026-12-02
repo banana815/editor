@@ -133,6 +133,7 @@ static void article_synopsis_checks(App *a) {
     a->edit->highlight1=a->edit->highlight2=-1;
 }
 #include "material_controls_checks.inc"
+#include "list_stats_panel_checks.inc"
 int main(int argc,char **argv) {
 #ifdef _WIN32
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);_CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
@@ -147,6 +148,7 @@ int main(int argc,char **argv) {
     assert(manager_save_info(a));manager_load_article(a);assert(a->article_info.pinned&&a->article_info.goal==100);
     article_synopsis_checks(a);
     material_controls_checks(a);
+    list_stats_panel_checks(a);
     manager_show(a,0);screenshot(a,argv[1],"article-management");manager_close(a);
     strcpy(a->folder_filter,"博客");manager_filter_files(a);assert(a->visible_count>=1&&!strcmp(a->files.names[a->visible_files[0].file],"managed.json"));
     strcpy(a->folder_filter,"不存在");manager_filter_files(a);assert(a->visible_count==0);*a->folder_filter=0;manager_filter_files(a);

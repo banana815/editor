@@ -4,7 +4,7 @@ const tabs=['text','paragraph','edit','article','publish'];
 const buttons={
     bold:['text',0],zoomIn:['text',7],
     save:['article',2],delete:['article',7],lineUpper:['article',9],lineLower:['article',11],theme:['article',12],
-    synopsis:['article',13],lineMarker:['article',14],back:['article',15],forward:['article',16],material:['article',17],
+    synopsis:['article',13],lineMarker:['article',14],back:['article',15],forward:['article',16],material:['article',17],listStats:['article',18],
     preview:['publish',0],json:['publish',1],markdown:['publish',4],html:['publish',5],image:['publish',6],
     imageAlt:['publish',7],imageCaption:['publish',8],imageWidth:['publish',9],epub:['publish',10],collection:['publish',11]
 };

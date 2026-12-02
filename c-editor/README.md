@@ -62,6 +62,14 @@ drawn by the editor.
   Ctrl/Cmd+Shift+L opens keyboard navigation. Use the arrow keys, Page Up/Down,
   or Home/End to move the highlight between candidate rows. Enter opens the selected article,
   and Escape returns to the manuscript at the previous reading position.
+- **工具 → 文章 → 列表统计** totals the articles in the current folder, tag,
+  status and manuscript-type filters. It uses the current draft for the open
+  article, including unsaved edits. Choose **仅正文** or **含素材** to see the
+  article, character, word and paragraph counts and the total reading time.
+  Reading time rounds up once across the whole selection. The panel shows
+  how many files were skipped and the first affected filename and reason.
+  **刷新** starts a new scan. Escape or **取消** stops a scan and returns to
+  the same passage and selection.
 - **快速打开** opens from the title arrow on the compact desktop toolbar. Choose
   **切换** on a narrow screen, or **工具 → 文章 → 切换文章** at any width.
   Type part of a title to search across folders. Exact titles come first, followed
