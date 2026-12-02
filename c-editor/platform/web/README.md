@@ -134,7 +134,20 @@ actual glyph/ZWJ rendering; byte-preservation assertions alone cannot prove
 font rendering. The integrated checks passed locally with
 Emscripten 4.0.14 and Chrome 157.0.8103.79 on macOS.
 
-This is Chromium integration evidence. Safari, Firefox, Android/iOS keyboard UI,
+The Web workflow also runs the compiled application in headless Firefox, using
+its built-in WebDriver BiDi endpoint and a temporary browser profile. To run
+the same input and persistence checks locally with Node 22+:
+
+```sh
+node c-editor/tests/test_browser_firefox.mjs c-editor/build-web "$(command -v firefox)"
+```
+
+The Firefox suite creates a Unicode-named article with keypad Enter, writes
+paragraphs with both Enter keys, waits for IndexedDB, reloads, and replaces a
+selection in the restored article. It checks the painted manuscript and saves
+`firefox-writing-validation.png` in the build directory.
+
+Safari, Android/iOS keyboard UI,
 accessibility, browser quota eviction and device behavior still need platform
 validation. The C rewrite's remaining feature parity work is tracked in the
 main `c-editor/README.md`.

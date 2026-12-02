@@ -2,6 +2,12 @@
 
 更新于 2026-12-02。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-02 Firefox 写作与数字小键盘回车
+
+Firefox 的真实键盘测试发现，输入中文文件名后，数字小键盘回车无法提交新建文章。当前主回车和小键盘回车都可提交单行提示框、在正文中分段，以及在引述备注中换行。多行引述备注用 Ctrl/Cmd 加任一回车确认。
+
+Linux Firefox 161.0.1 在独立配置目录启动同一份 WASM，以小键盘回车创建《纸舟》，用两种回车写出三段中英文内容。验证 IndexedDB 写入后刷新页面，原稿重新打开，可选中「声」并改成「章」，实际绘制的正文也通过截图检查。测试使用 Node 22 和 Firefox 自带的 WebDriver BiDi，已加入应用的 Web 工作流。Linux 原生编辑、文献等专项 7/7、Emscripten CTest 38/38 通过。
+
 ## 2026-12-02 正文栏宽与行距
 
 在「工具 → 文字」或专注模式的「写作选项」点「栏宽」可依次切换标准、宽、窄，点「行距」可切换标准、宽松、紧凑。两项设置随工作区重开。窄屏也会调整留白。富文本与双向文字的纯文本回退均支持调整行距。设计参考了 [Ulysses 编辑器设置](https://help.ulysses.app/dive-into-editing/editor-customization-guide) 和 [Inspire 写作区域设置](https://www.inspire-writer.com/kb/change-text-font-spacing-line-height-and-the-width-of-the-writing-area-in-inspire)。
@@ -311,7 +317,7 @@ f25cb1f91c877f0fd9b557414645529df07c0e0892a3fb4988aaf35d303f639c
 
 原有对齐快捷键仍未补齐。旧清单中的输入合并撤销、已有链接编辑、鼠标多击选区已在 0.4.0 实现；H1–H6、Markdown 标题输入和列表切换已在 0.3.x 实现。各功能的本轮验证以当前检查表及实际 CI 为准。
 
-其他验收边界：完整富文本双向排版、其他浏览器、手机实体键盘/输入法/生命周期/文件提供器、移动签名与更新、无障碍及发行许可核查仍未完成。当前固定样式和代表性测试不构成完整 CSL 或 APA/IEEE/GB 标准符合性证明；不支持的活动构造会明确报错。Zotero 字段映射的再分发依据也仍列在第三方说明中待核查。
+其他验收边界：完整富文本双向排版、Safari、Firefox 上的完整功能回归、手机实体键盘/输入法/生命周期/文件提供器、移动签名与更新、无障碍及发行许可核查仍未完成。当前固定样式和代表性测试不构成完整 CSL 或 APA/IEEE/GB 标准符合性证明；不支持的活动构造会明确报错。Zotero 字段映射的再分发依据也仍列在第三方说明中待核查。
 
 HTTP 下载受 CORS、系统网络权限和 TLS 校验约束。Better BibTeX 阻止浏览器直接拉取，浏览器可导入其导出文件；手机上的 `127.0.0.1` 指手机自身。详细合同见 [平台数据源说明](platform/LIBRARY_SOURCE.md)。
 

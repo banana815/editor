@@ -12,7 +12,7 @@ static void editing_event(App *a,const SDL_Event *event) {
         if((event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI|SDL_KMOD_ALT)) ||
            key==SDLK_LEFT || key==SDLK_RIGHT || key==SDLK_UP || key==SDLK_DOWN ||
            key==SDLK_HOME || key==SDLK_END || key==SDLK_PAGEUP || key==SDLK_PAGEDOWN ||
-           key==SDLK_BACKSPACE || key==SDLK_DELETE || key==SDLK_RETURN || key==SDLK_TAB || key==SDLK_ESCAPE)
+           key==SDLK_BACKSPACE || key==SDLK_DELETE || key==SDLK_RETURN || key==SDLK_KP_ENTER || key==SDLK_TAB || key==SDLK_ESCAPE)
             editing_break(a);
     }
 }

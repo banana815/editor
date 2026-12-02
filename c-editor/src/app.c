@@ -1913,7 +1913,8 @@ static void library_event(App *a,SDL_Event *event) {
     if(event->type==SDL_EVENT_KEY_DOWN) {
         if(event->key.key==SDLK_ESCAPE) library_close(a);
         else if(event->key.key==SDLK_F && (event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI))) { a->library_citation_mode=false; library_prompt(a,PROMPT_LIBRARY_SEARCH); }
-        else if(event->key.key==SDLK_RETURN && !a->library.collections_view) library_action(a,LIB_INSERT);
+        else if((event->key.key==SDLK_RETURN || event->key.key==SDLK_KP_ENTER) && !a->library.collections_view)
+            library_action(a,LIB_INSERT);
         else if(!a->library_citation_mode && !a->library.collections_view && event->key.key==SDLK_A && (event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI))) library_action(a,LIB_CHECK_ALL);
         else if(!a->library_citation_mode && !a->library.collections_view && event->key.key==SDLK_SPACE && a->library.selected_item<a->library.library.item_count)
             ce_library_panel_check(&a->library,a->library.selected_item,!a->library.checked[a->library.selected_item]);
@@ -3164,7 +3165,8 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
                     return SDL_APP_CONTINUE;
                 }
         }
-        if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_RETURN && !a->prompt->composition_length &&
+        if(event->type==SDL_EVENT_KEY_DOWN && (event->key.key==SDLK_RETURN || event->key.key==SDLK_KP_ENTER) &&
+           !a->prompt->composition_length &&
            (a->prompt_mode!=PROMPT_CITATION_NOTE || (event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI)))) accept_prompt(a);
         else if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) close_prompt(a);
         else if(event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button==SDL_BUTTON_LEFT && contains(a->prompt_accept,event->button.x,event->button.y)) accept_prompt(a);

@@ -190,8 +190,10 @@ try {
     await key('[','BracketLeft',219,2);await key(']','BracketRight',221,4);
     assert.deepEqual(await evaluate('promptBrackets'),[false,false],'filename inputs retain their native bracket shortcuts');
     assert.equal(await evaluate('document.activeElement.id'),'editor-input');
-    await cdp('Input.insertText', {text:'浏览器测试'}); await key('Enter','Enter',13);
-    await until(() => evaluate(`FS.analyzePath(${JSON.stringify(file)}).exists`), 'note creation');
+    await cdp('Input.insertText', {text:'浏览器测试'});
+    for(const type of ['rawKeyDown','keyUp'])
+        await cdp('Input.dispatchKeyEvent',{type,key:'Enter',code:'NumpadEnter',location:3,isKeypad:true,windowsVirtualKeyCode:13});
+    await until(() => evaluate(`FS.analyzePath(${JSON.stringify(file)}).exists`), 'note creation using keypad Enter');
     await click(400,200);
     await cdp('Input.insertText', {text:'Hello 中文🙂'});
     await saved('<p>Hello 中文🙂</p>');

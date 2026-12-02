@@ -300,8 +300,8 @@ int main(int argc,char **argv) {
     test_library_source_controller(a);
     unchanged(a,before); a->library.selected_item=0;
     press(a,LIB_PAGE); input(a,"12–14"); key(a,SDLK_RETURN,0); assert(a->library_open && a->prompt_mode==PROMPT_NONE);
-    press(a,LIB_NOTE); input(a,"中文摘录"); key(a,SDLK_RETURN,0); assert(a->prompt_mode==PROMPT_CITATION_NOTE);
-    input(a,"第二行 <&>"); key(a,SDLK_RETURN,SDL_KMOD_CTRL); assert(a->prompt_mode==PROMPT_NONE);
+    press(a,LIB_NOTE); input(a,"中文摘录"); key(a,SDLK_KP_ENTER,0); assert(a->prompt_mode==PROMPT_CITATION_NOTE);
+    input(a,"第二行 <&>"); key(a,SDLK_KP_ENTER,SDL_KMOD_CTRL); assert(a->prompt_mode==PROMPT_NONE);
     assert(!strcmp(a->insert_note,"中文摘录\n第二行 <&>")); unchanged(a,before);
     press(a,LIB_NOTE);
     SDL_Event preedit={0}; preedit.type=SDL_EVENT_TEXT_EDITING; preedit.edit.text="尚未提交"; preedit.edit.start=0; preedit.edit.length=4;

@@ -1449,7 +1449,7 @@ bool EditBox_HandleEvent(EditBox *edit, SDL_Event *event)
             }
             break;
 
-        case SDLK_RETURN:
+        case SDLK_RETURN: case SDLK_KP_ENTER:
             EditBox_Insert(edit, "\n");
             break;
 

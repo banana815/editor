@@ -300,6 +300,8 @@ jobs:
           EDITOR_TEST_CPU_THROTTLE=6 node c-editor/tests/test_browser_library.mjs c-editor/build-web "$(command -v google-chrome)"
           node c-editor/tests/test_browser_writing.mjs c-editor/build-web "$(command -v google-chrome)"
           node c-editor/tests/test_browser_longform.mjs c-editor/build-web "$(command -v google-chrome)"
+      - name: Firefox writing and persistence
+        run: node c-editor/tests/test_browser_firefox.mjs c-editor/build-web "$(command -v firefox)"
       - name: Run C core fixtures in WebAssembly
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
