@@ -229,10 +229,13 @@ static void test_vertical_navigation(App *a) {
     key_editing(a,SDLK_HOME,0); key_editing(a,SDLK_UP,0); assert(a->edit->cursor==7);
     key_editing(a,SDLK_UP,0); assert(a->edit->cursor==0);
 }
-static void assert_centered(App *a,int offset) {
+static void assert_line_position(App *a,int offset,float fraction) {
     SDL_FRect caret; assert(EditBox_CaretRect(a->edit,offset,&caret));
-    float screen_middle=a->edit->rect.y+caret.y+caret.h*.5f;
-    assert(SDL_fabsf(screen_middle-(a->editor_area.y+a->editor_area.h*.5f))<.01f);
+    float top=a->edit->rect.y+caret.y;
+    assert(SDL_fabsf(top-(a->editor_area.y+(a->editor_area.h-caret.h)*fraction))<.01f);
+}
+static void assert_centered(App *a,int offset) {
+    assert_line_position(a,offset,.5f);
 }
 static void wheel_editing(App *a,float amount) {
     SDL_Event e; SDL_zero(e); e.type=SDL_EVENT_MOUSE_WHEEL;
@@ -257,6 +260,11 @@ static void test_typewriter(App *a) {
     action(a,ACT_TYPEWRITER);
     assert(a->typewriter && a->scroll<0);
     assert_centered(a,0);
+    action(a,ACT_LINE_UPPER);
+    assert_line_position(a,0,1.0f/3);
+    wheel_editing(a,10000); assert_line_position(a,0,1.0f/3);
+    assert(tool_state(a,ACT_LINE_UPPER)==TOOL_ON && tool_state(a,ACT_LINE_MIDDLE)==TOOL_OFF);
+    action(a,ACT_LINE_MIDDLE); assert_centered(a,0);
 
     SDL_Event click; SDL_zero(click); click.type=SDL_EVENT_MOUSE_BUTTON_DOWN; click.button.button=SDL_BUTTON_LEFT;
     click.button.down=true; click.button.clicks=1;
@@ -286,23 +294,26 @@ static void test_typewriter(App *a) {
 
     wheel_editing(a,4); input_editing(a,"尾"); assert_centered(a,a->edit->cursor);
     key_editing(a,SDLK_HOME,SDL_KMOD_CTRL); assert_centered(a,0);
+    action(a,ACT_LINE_LOWER);
+    assert_line_position(a,0,2.0f/3);
     a->edit->cursor=6; a->edit->highlight1=0; a->edit->highlight2=6;
     char candidate[4096]="";
     for(int i=0;i<90;++i) SDL_strlcat(candidate,"中文候选",sizeof candidate);
     SDL_Event ime; SDL_zero(ime); ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text=candidate;
     size_t length=ce_document_length(a->doc);
     assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && a->edit->composition_length>0);
-    assert_centered(a,a->edit->composition_start+a->edit->composition_cursor);
+    assert_line_position(a,a->edit->composition_start+a->edit->composition_cursor,2.0f/3);
     assert(ce_document_length(a->doc)==length);
     key_editing(a,SDLK_ESCAPE,0);
     assert(!a->edit->composition_length && a->edit->cursor==6 && a->edit->highlight1==0 && a->edit->highlight2==6);
-    assert_centered(a,a->edit->cursor);
+    assert_line_position(a,a->edit->cursor,2.0f/3);
 
     wheel_editing(a,-2); action(a,ACT_TYPEWRITER); assert(!a->typewriter && a->scroll==0);
     key_editing(a,SDLK_END,SDL_KMOD_CTRL);
     float normal_bottom=ce_rich_layout_height(a->rich)-a->editor_area.h+24;
     assert(a->scroll>=0 && a->scroll<=normal_bottom);
-    action(a,ACT_TYPEWRITER); assert_centered(a,a->edit->cursor);
+    action(a,ACT_TYPEWRITER); assert_line_position(a,a->edit->cursor,2.0f/3);
+    wheel_editing(a,-10000); assert_line_position(a,a->edit->cursor,2.0f/3);
     action(a,ACT_TYPEWRITER); assert(a->scroll<=normal_bottom);
     key_editing(a,SDLK_HOME,SDL_KMOD_CTRL);
 }

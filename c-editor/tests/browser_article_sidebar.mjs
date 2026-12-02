@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {toolsTargets} from './browser_tools.mjs';
 
-export async function checkArticleSidebar({cdp,evaluate,rendered,reload,activeArticle,pickArticle,until,
+export async function checkArticleSidebar({cdp,evaluate,rendered,reload,activeArticle,persistedArticle,pickArticle,until,
     key,click,tap,raw,text,saved,durable,treeText,screenshot,pass,proof}){
     const sidebarRoot='/notes/.notelab-restored/field-journal';
     const sidebarDraft='Atlas of the inlet';
@@ -133,6 +133,7 @@ export async function checkArticleSidebar({cdp,evaluate,rendered,reload,activeAr
     const deep=await state();
     assert.ok(deep.current!==null && deep.candidate!==null && Math.abs(deep.current-deep.candidate)<2,'refresh followed by opening the list reveals the active deep article');
     await key('ArrowUp','ArrowUp',38);await key('Enter','Enter',13);await activeArticle(ordered.at(-2));
+    await persistedArticle(ordered.at(-2),sidebarRoot+'/.notelab-recovery/positions.json');
     await reload();await activeArticle(ordered.at(-2));await openList();await key('Enter','Enter',13);await activeArticle(ordered.at(-2));
     await key('f','KeyF',70,10);const focusedColumn=await evaluate('Module.editorInputArea');
     await openList();assert.ok(await reader(),'the article drawer accepts keys in focus writing');

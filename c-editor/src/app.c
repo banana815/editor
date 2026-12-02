@@ -59,7 +59,8 @@ typedef enum { LIB_CLOSE, LIB_IMPORT, LIB_ITEMS, LIB_CURRENT, LIB_SEARCH,
     LIB_CHECK_ALL, LIB_CHECK_NONE, LIB_BIBLIOGRAPHY, LIB_SOURCE, LIB_SOURCE_REFRESH, LIB_SOURCE_CANCEL, LIB_BUTTON_COUNT } LibraryAction;
 typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_ITALIC, ACT_UNDERLINE, ACT_HIGHLIGHT, ACT_RED, ACT_LINK, ACT_BULLETS,
-    ACT_NUMBERS, ACT_HEADING, ACT_FIND, ACT_THEME, ACT_TYPEWRITER, ACT_JSON,
+    ACT_NUMBERS, ACT_HEADING, ACT_FIND, ACT_THEME, ACT_TYPEWRITER,
+    ACT_LINE_UPPER, ACT_LINE_MIDDLE, ACT_LINE_LOWER, ACT_JSON,
     ACT_DELETE, ACT_REFRESH, ACT_PARAGRAPH, ACT_CLEAR, ACT_LEFT, ACT_CENTER,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
@@ -181,6 +182,7 @@ typedef struct {
     ArticleNavigation article_nav;
     bool resizing_sidebar;
     bool dark, sidebar, sidebar_manual, typewriter, scroll_manual, smoke;
+    int typewriter_band; /* -1 upper third, 0 middle, 1 lower third */
     bool focus, outline, tools;
     bool outline_keyboard,outline_restore_input,outline_previous_sidebar,outline_previous_manual,outline_outside;
     SDL_FPoint outline_outside_start;
@@ -949,6 +951,12 @@ static void action(App *a, Action which) {
     if (which == ACT_THEME) { a->dark = !a->dark; return; }
     if (which == ACT_TYPEWRITER) {
         a->typewriter = !a->typewriter;
+        reveal_cursor(a);
+        return;
+    }
+    if(which>=ACT_LINE_UPPER && which<=ACT_LINE_LOWER) {
+        a->typewriter_band=(int)which-ACT_LINE_MIDDLE;
+        a->typewriter=true;
         reveal_cursor(a);
         return;
     }
@@ -2107,6 +2115,10 @@ static void place_editor_scroll(App *a,float position) {
     a->edit->rect.y=a->editor_area.y-position;
     a->edit->rect.h=a->editor_area.h+position;
 }
+static float typewriter_line_scroll(const App *a,SDL_FRect caret) {
+    float fraction=.5f+a->typewriter_band/6.0f;
+    return caret.y+(caret.h-a->editor_area.h)*fraction;
+}
 static void scroll_editor_to(App *a,float position) {
     if(!a->active) return;
     float height;
@@ -2118,14 +2130,14 @@ static void scroll_editor_to(App *a,float position) {
     }
     float viewport=a->editor_area.h,low=0,high=SDL_max(0,height-viewport+24);
     if(a->typewriter) {
-        /* The first and last baselines can both reach the middle, including
+        /* The first and last lines can both reach the writing band, including
          * a final empty paragraph or an uncommitted, wrapped IME candidate. */
         size_t end=ce_document_length(a->doc);
         if(a->edit->composition_snapshot)
             end=end-(size_t)a->edit->composition_removed_length+(size_t)a->edit->composition_length;
         SDL_FRect edge;
-        if(EditBox_CaretRect(a->edit,0,&edge)) low=SDL_min(low,edge.y+(edge.h-viewport)*.5f);
-        if(EditBox_CaretRect(a->edit,(int)end,&edge)) high=SDL_max(high,edge.y+(edge.h-viewport)*.5f);
+        if(EditBox_CaretRect(a->edit,0,&edge)) low=SDL_min(low,typewriter_line_scroll(a,edge));
+        if(EditBox_CaretRect(a->edit,(int)end,&edge)) high=SDL_max(high,typewriter_line_scroll(a,edge));
     }
     place_editor_scroll(a,SDL_clamp(position,low,high));
 }
@@ -2136,7 +2148,7 @@ static void reveal_cursor(App *a) {
     if(!EditBox_CaretRect(a->edit,index,&caret)) return;
     a->scroll_manual=false;
     if(a->typewriter) {
-        place_editor_scroll(a,caret.y+(caret.h-a->editor_area.h)*.5f);
+        place_editor_scroll(a,typewriter_line_scroll(a,caret));
         return;
     }
     float position=a->scroll;
@@ -2529,7 +2541,8 @@ static bool prompt_scroll_event(App *a,const SDL_Event *e) {
     return false;
 }
 
-enum { FOCUS_TYPEWRITER,FOCUS_PARAGRAPH,FOCUS_OUTLINE,FOCUS_OPTION_COUNT };
+enum { FOCUS_TYPEWRITER,FOCUS_PARAGRAPH,FOCUS_OUTLINE,
+    FOCUS_LINE_UPPER,FOCUS_LINE_MIDDLE,FOCUS_LINE_LOWER,FOCUS_OPTION_COUNT };
 static void focus_options_set_open(App *a,bool open);
 static SDL_FRect focus_option_box(const App *a,int row) {
     SDL_FRect button=a->focus_options_button;
@@ -2541,12 +2554,14 @@ static SDL_FRect focus_option_box(const App *a,int row) {
 static void focus_option_toggle(App *a,int row) {
     if(row==FOCUS_TYPEWRITER) action(a,ACT_TYPEWRITER);
     else if(row==FOCUS_PARAGRAPH) manager_action(a,MAN_PARAGRAPH);
-    else { focus_options_set_open(a,false); action(a,ACT_OUTLINE); }
+    else if(row==FOCUS_OUTLINE) { focus_options_set_open(a,false); action(a,ACT_OUTLINE); }
+    else if(row>=FOCUS_LINE_UPPER && row<=FOCUS_LINE_LOWER)
+        action(a,(Action)(ACT_LINE_UPPER+(row-FOCUS_LINE_UPPER)));
 }
 
 static void focus_options_draw(App *a) {
     if(!a->focus_options_open) return;
-    const char *names[]={"打字机滚动","段落聚焦","文章大纲"};
+    const char *names[]={"打字机滚动","段落聚焦","文章大纲","打字行靠上","打字行居中","打字行靠下"};
     const char *shortcuts[]={"F8","Shift+F8"};
     SDL_Color rule=a->dark?(SDL_Color){70,82,79,255}:(SDL_Color){202,213,205,255};
     SDL_Color active=a->dark?(SDL_Color){49,66,60,255}:(SDL_Color){232,239,231,255};
@@ -2556,7 +2571,8 @@ static void focus_options_draw(App *a) {
         box=focus_option_box(a,i);
         fill(a,box,a->focus_options_row==i?active:paper(a));
         float mid=SDL_floorf(box.y+box.h*.5f);
-        if((i==FOCUS_TYPEWRITER && a->typewriter) || (i==FOCUS_PARAGRAPH && a->paragraph_focus)) {
+        bool active_band=i>=FOCUS_LINE_UPPER && a->typewriter && i-FOCUS_LINE_MIDDLE==a->typewriter_band;
+        if(active_band || (i==FOCUS_TYPEWRITER && a->typewriter) || (i==FOCUS_PARAGRAPH && a->paragraph_focus)) {
             SDL_Color c=ink(a); SDL_SetRenderDrawColor(a->renderer,c.r,c.g,c.b,255);
             SDL_RenderLine(a->renderer,box.x+8,mid,box.x+12,mid+4);
             SDL_RenderLine(a->renderer,box.x+12,mid+4,box.x+20,mid-5);
@@ -2567,7 +2583,8 @@ static void focus_options_draw(App *a) {
             float x=box.x+box.w-17;
             SDL_RenderLine(a->renderer,x-2,mid-4,x+2,mid);
             SDL_RenderLine(a->renderer,x+2,mid,x-2,mid+4);
-        } else if(box.w>=198) small_label(a,shortcuts[i],(SDL_FRect){box.x+box.w-66,mid-10,62,22},secondary_ink(a));
+        } else if(i<(int)SDL_arraysize(shortcuts) && box.w>=198)
+            small_label(a,shortcuts[i],(SDL_FRect){box.x+box.w-66,mid-10,62,22},secondary_ink(a));
     }
 }
 

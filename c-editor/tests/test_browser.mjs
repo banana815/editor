@@ -279,6 +279,11 @@ try {
         const {screenInfo}=await cdp('Emulation.addScreen',{left,top:0,width:(bounds.width+64)*dpr,
             height:(bounds.height+64)*dpr,devicePixelRatio:dpr});
         const original=await evaluate('({width:innerWidth,height:innerHeight,title:document.title,origin:performance.timeOrigin})');
+        // Full Chrome can preserve the physical window size when the display
+        // changes. Pin only the CSS viewport so this exercises a density-only
+        // transition. A zero scale factor leaves the real display DPR in use.
+        await cdp('Emulation.setDeviceMetricsOverride',{width:original.width,height:original.height,
+            deviceScaleFactor:0,mobile:false});
         await cdp('Browser.setWindowBounds',{windowId,bounds:{left:left+8,top:8}});
         await until(()=>evaluate(`devicePixelRatio===${dpr} && canvas.width===Math.round(innerWidth*devicePixelRatio) &&
             canvas.height===Math.round(innerHeight*devicePixelRatio)`),'backing buffer follows the new display');
@@ -459,7 +464,9 @@ try {
         if (path) await cdp('DOM.setFileInputFiles',{nodeId:input,files:[path]});
         else await evaluate("document.querySelector('[data-editor-import]').dispatchEvent(new Event('cancel'))");
         await until(() => evaluate(`window.importResults.length === ${before + 1} && !document.querySelector('[data-editor-import]')`), 'import completion');
-        await sleep(120);
+        // The bridge callback precedes the SDL frame that consumes and frees
+        // the import job. A second chooser cannot open until that frame runs.
+        await rendered();
         return evaluate('window.importResults.at(-1)');
     }
     const importedItem = {id:'browser-csl-one',type:'article-journal',title:'浏览器导入文献🙂',

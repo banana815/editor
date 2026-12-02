@@ -2,6 +2,14 @@
 
 更新于 2026-12-02。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-02 Web 跨屏检查与打字行位置
+
+主分支的 [GitHub Actions 运行 46834614002](https://github.com/banana815/editor/actions/runs/46834614002) 完成了 WebAssembly 编译。浏览器移到 2 倍密度的虚拟屏幕后，Chrome 将视口从 1100×673 调整为 550×293 CSS 像素，导致固定视口断言失败。回归测试现在固定 CSS 视口，让虚拟屏幕决定实际像素密度，并继续检查画布尺寸、稿件标题和页面是否重载。连续导入会等待应用处理上一笔导入的渲染帧。文章库重启测试会先从 IndexedDB 确认刚打开的稿件已记为当前文章。
+
+在「工具 → 文章」或专注模式的「写作选项」中，选择「打字行靠上」「打字行居中」「打字行靠下」会立即启用打字机滚动。默认居中，F8 开关沿用本次运行选过的位置。手动翻阅后继续输入，当前行回到所选高度。设计参考了 [Ulysses 的固定滚动](https://help.ulysses.app/editor-customization-guide) 和 [Inspire Writer 的打字机模式](https://www.inspire-writer.com/kb/inspire-typewriter-mode)。
+
+本机 Linux Debug 通过 53/53，ASan/UBSan 应用专项通过 4/4。Emscripten 4.0.14 从空目录完成 Release 构建，Web CTest 通过 34/34。Chrome 的 22 项写作检查通过，同一句话在三档的字形中心分别位于 y=321.5、423.5、525.5 CSS 像素。
+
 ## 2026-12-02 文章库浏览
 
 文章库在可见条目中展示标题、可提取的正文摘录和文章属性，置顶稿件排在前面。长标题保留末尾，便于区分前缀相同的文章。Ctrl/Cmd+Shift+L 打开键盘浏览，方向键、Page Up/Down、Home 和 End 移动候选框，Enter 打开所选稿件，Esc 返回原稿的阅读位置和选区。触屏可滑动列表，轻点才打开文章。摘录在滚动停稳后按可见行分批读取，当前稿件使用内存中的正文。

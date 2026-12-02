@@ -155,9 +155,14 @@ The six writing workflows introduced in 0.4.0 remain available:
    per article with a snippet and jump to the match. Unreadable files are counted
    in the result message; there is no regex or linguistic Unicode case folding.
 5. **Focus and goals.** **段落聚焦** dims the paragraphs around the caret during
-   writing and IME composition. **打字机** centers the current line, including
-   the first and last lines. Scroll with a wheel or swipe to reread a passage.
-   Typing or moving the caret with the keyboard resumes centering.
+   writing and IME composition. **打字机** keeps the current line at a fixed
+   height, including the first and last lines. It starts in the middle.
+   In **工具 → 文章**, or **写作选项** in focus mode, choose **打字行靠上**,
+   **打字行居中** or **打字行靠下** to enable typewriter scrolling at the upper
+   third, middle or lower third of the writing area. F8 toggles scrolling
+   and remembers the position for the session. Scroll with a wheel or swipe
+   to reread a passage. Typing or moving the caret with the keyboard returns
+   to the chosen position.
    Each article can have a goal of
    0–10,000,000 non-whitespace Unicode scalar characters; 0 disables the goal.
    The progress bar always uses the full article, even when the footer shows

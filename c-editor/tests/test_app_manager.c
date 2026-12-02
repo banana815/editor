@@ -45,6 +45,10 @@ static void focus_controls(App *a) {
     assert(a->paragraph_focus && !a->typewriter);
     focus_key(a,SDLK_UP,0); focus_key(a,SDLK_RETURN,0);
     assert(a->typewriter && a->focus_options_open);
+    focus_tap(a,focus_option_box(a,FOCUS_LINE_UPPER));
+    assert(tool_state(a,ACT_LINE_UPPER)==TOOL_ON);
+    focus_key(a,SDLK_DOWN,0); focus_key(a,SDLK_RETURN,0);
+    assert(tool_state(a,ACT_LINE_MIDDLE)==TOOL_ON && tool_state(a,ACT_LINE_UPPER)==TOOL_OFF);
     focus_key(a,SDLK_ESCAPE,0);
     assert(a->focus && !a->focus_options_open && a->edit->has_focus);
     assert(a->edit->highlight1==at && a->edit->highlight2==at+3);

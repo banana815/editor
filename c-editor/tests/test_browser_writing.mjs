@@ -320,9 +320,24 @@ try {
     const centered=await paintedLineY();
     assert.ok(centered!==null && Math.abs(centered-midpoint)<18,`first line y=${centered}, center=${midpoint}`);
     await screenshot('browser-writing-typewriter-validation.png');
+    await key('F8','F8',119);
+    await click(48,22);
+    async function checkLinePosition(row,fraction) {
+        await click(100,45+(row+.5)*44);
+        const expected=await evaluate(`Module.editorInputArea.y + Module.editorInputArea.h * ${fraction}`);
+        const actual=await paintedLineY();
+        assert.ok(actual!==null && Math.abs(actual-expected)<18,`painted line y=${actual}, target=${expected}`);
+        return actual;
+    }
+    const upperLine=await checkLinePosition(3,1/3);
+    await checkLinePosition(4,1/2);
+    const lowerLine=await checkLinePosition(5,2/3);
+    proof.typewriterLineY={upper:upperLine,middle:centered,lower:lowerLine};
+    await key('Escape','Escape',27);
+    pass('Writing Options activates typewriter scrolling and places the first painted line at the upper, middle and lower positions');
     await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:550,y:380,deltaX:0,deltaY:72});
     const scrolled=await until(async()=>{
-        const y=await paintedLineY();return y!==null && y<centered-8 && {y};
+        const y=await paintedLineY();return y!==null && y<lowerLine-8 && {y};
     },'wheel moves the current line up');
     await sleep(650);
     const still=await paintedLineY();
@@ -330,9 +345,14 @@ try {
     await cdp('Input.insertText',{text:'续写'});
     await until(async()=>treeText(JSON.parse(await raw(focusPath)).content[0])==='续写'+line && await idle(),'typing at the first line persists');
     const resumed=await paintedLineY();
-    assert.ok(resumed!==null && Math.abs(resumed-midpoint)<18,'editing re-centers the current line');
+    assert.ok(resumed!==null && Math.abs(resumed-lowerLine)<3,'editing returns the line to its chosen position');
     await key('F8','F8',119);await key('Escape','Escape',27);
     await until(()=>evaluate(`Module.editorInputArea.x===${normalLeft} && document.activeElement.id==='editor-input'`),'return to the previous writing workspace');
+    await chooseTool('lineUpper');
+    const upperTarget=await evaluate('Module.editorInputArea.y+Module.editorInputArea.h/3');
+    const normalLine=await paintedLineY();
+    assert.ok(normalLine!==null && Math.abs(normalLine-upperTarget)<18,'article tools position the line in the normal workspace');
+    await key('F8','F8',119);
     assert.equal(await durable(focusPath),await raw(focusPath));
     pass('Focus hides navigation, F8 centers the first line, wheel browsing holds until typing resumes, and Escape restores the workspace');
 
@@ -441,9 +461,9 @@ try {
     const landmarkOffset=marker-top;
     await screenshot('browser-writing-resume-reading.png');
     const positions='/notes/.notelab-recovery/positions.json';
-    const savedPositions=async()=>JSON.parse(await durable(positions))?.articles;
-    const persistedArticle=name=>until(async()=>{
-        return (await savedPositions())?.[0]?.name===name+'.json' && await idle();
+    const savedPositions=async(path=positions)=>JSON.parse(await durable(path))?.articles;
+    const persistedArticle=(name,path)=>until(async()=>{
+        return (await savedPositions(path))?.[0]?.name===name+'.json' && await idle();
     },`active writing position for ${name} committed to IndexedDB`);
     await until(async()=>{
         const state=(await savedPositions())?.[0];
@@ -563,7 +583,7 @@ try {
     await tap(...phoneTools.open);await tap(...phoneTools.tab('article'));
     assert.ok(await menuOwnsKeyboard());assert.deepEqual(await editorBox(),shortBox);
     const touchPoint=y=>({x:100,y,id:1,radiusX:2,radiusY:2,force:1});
-    for(let i=0;i<2;i++){
+    for(let i=0;i<4;i++){
         await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touchPoint(238)]});
         for(const y of [219,201,183,165]){await cdp('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[touchPoint(y)]});await rendered();}
         await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await rendered();
@@ -572,13 +592,13 @@ try {
     await screenshot('browser-writing-tools-short-phone.png');
     const background={x:5,y:102,width:6,height:6};
     assert.equal((await paintedInk(background)).pixels,0,'workspace initially uses light paper');
-    await tap(phoneTools.item(8)[0],phoneTools.listBottom-22);
+    await tap(phoneTools.item(12)[0],phoneTools.listBottom-22);
     assert.ok(await editorOwnsKeyboard());assert.deepEqual(await editorBox(),shortBox);
     assert.ok((await paintedInk(background)).pixels>20,'last-row theme command switched the workspace to dark');
     assert.equal(await text(toolsPath),'新稿');
     pass('A short 320-point phone viewport scrolls the article commands by touch and activates the last row without moving or editing the manuscript');
 
-    await checkArticleSidebar({cdp,evaluate,rendered,reload,activeArticle,pickArticle,until,
+    await checkArticleSidebar({cdp,evaluate,rendered,reload,activeArticle,persistedArticle,pickArticle,until,
         key,click,tap,raw,text,saved,durable,treeText,screenshot,pass,proof});
 
     assert.deepEqual(exceptions,[]);assert.deepEqual(dialogs,[]);
