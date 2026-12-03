@@ -1,6 +1,12 @@
 # 项目状态与开发交接
 
-更新于 2026-12-02。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
+更新于 2026-12-03。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
+
+## 2026-12-03 大纲整节选择与键盘调序
+
+大纲里的「选本节」、Shift+Enter 或长按标题可选中该节的标题、正文和折叠的子节，光标停在标题。大纲获得键盘焦点时，Alt+↑/↓ 可交换相邻同级章节，再按一次撤销即可恢复整节。修复了拖住章节手柄时，先前的自动保存完成会取消这次拖放的问题。
+
+Chromium 实际拖住折叠章节，等待 IndexedDB 写入完成后松手，已验证新顺序及撤销后的原顺序。另验证了八行整节替换、下节保留，以及 320 点触屏长按选节。Linux Debug 59/59、ASan/UBSan 专项 5/5、WebAssembly CTest 40/40、Firefox 写入与刷新检查，以及 Chromium 的六组回归均通过，其中写作 37 项、长文 21 项。上一版摘录功能已通过 [GitHub 托管的 Web 构建与浏览器检查](https://github.com/banana815/editor/actions/runs/46947084610/job/143698299990)。
 
 ## 2026-12-02 将选区另存为独立文章
 

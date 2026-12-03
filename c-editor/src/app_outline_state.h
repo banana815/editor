@@ -11,8 +11,9 @@ typedef struct {
     size_t *visible, count, selected;
     const CeDocument *model;
     char *note;
-    uint64_t revision, drag_revision;
+    uint64_t revision, drag_revision, pressed_at;
     bool valid, pointer, moved, handle, disclosure, after;
+    bool header_pressed,hold_title,consume_release;
     size_t pressed, target;
     SDL_FRect pressed_list;
     float down_x, down_y, last_y, list_height;

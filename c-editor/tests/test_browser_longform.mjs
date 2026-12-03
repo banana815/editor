@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {browserTools} from './browser_tools.mjs';
 import {checkBookCollection} from './browser_book_collection.mjs';
+import {checkOutlineSections} from './browser_outline_sections.mjs';
 import {checkEpubDownload} from './browser_epub.mjs';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
@@ -639,6 +640,7 @@ try {
     pass('Whole-workspace backup restores pictures, history, synopsis and word goals to an independent copy that stays active after reload');
     await checkEpubDownload({chooseTool,until,downloadDir,build,unzip,evaluate,image,synopsis,pass,proof});
     await checkBookCollection({cdp,evaluate,reload,click,key,chooseTool,submit,promptReady,until,downloadDir,build,unzip,image,screenshot,durable,pass,proof});
+    await checkOutlineSections({cdp,evaluate,rendered,reload,until,key,click,tap,durable,raw,screenshot,pass,proof});
     // Load the exact exported HTML and ZIP assets in Chromium, not a synthetic
     // equivalent. No remote requests: only local images and an unclicked link.
     const exportRoot=join(build,'longform-export');await mkdir(join(exportRoot,'assets'),{recursive:true});

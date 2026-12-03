@@ -2580,11 +2580,17 @@ static void draw_sidebar(App *a,SDL_Color surface,SDL_Color text) {
             a->material_filter==1?"正文稿":a->material_filter==2?"素材稿":"文章库";
         label(a,"导入",a->note_import_button.x+11,area.y+9,accent);
     }
-    float header_end=showing_outline?area.w-6:a->note_import_button.x;
-    SDL_FRect heading_box={16,area.y+9,header_end-16-(showing_outline?0:21),28};
+    SDL_FRect section=outline_section_button(a);
+    float header_end=showing_outline?section.x:a->note_import_button.x;
+    float heading_x=showing_outline && area.w<168?8:16;
+    SDL_FRect heading_box={heading_x,area.y+9,header_end-heading_x-(showing_outline?0:21),28};
     if(showing_outline) clipped_label(a,heading,heading_box,text);
     else article_list_label(a,a->ui_font,heading,heading_box,text,false);
-    if(!showing_outline) {
+    if(showing_outline) {
+        float inset=SDL_max(0,(section.w-ui_label_width(a,a->ui_font,"选本节"))*.5f);
+        SDL_Color color=outline_section_row(a)!=SIZE_MAX?accent:muted;
+        clipped_label(a,"选本节",(SDL_FRect){section.x+inset,section.y+9,section.w-inset,28},color);
+    } else {
         /* The disclosure opens the workspace manager and its folder filters. */
         float x=header_end-15,y=area.y+20;
         SDL_SetRenderDrawColor(a->renderer,muted.r,muted.g,muted.b,255);
@@ -3409,6 +3415,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
     App *a=state;
     editing_tick(a);
     touch_tick(a);
+    if(outline_select_held(a,SDL_GetTicks())) a->outline_view.consume_release=true;
     images_poll(a);
     recovery_poll(a);
     book_export_tick(a);

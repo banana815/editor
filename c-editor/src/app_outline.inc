@@ -1,4 +1,6 @@
 /* Folding is presentation state; only a successful section move edits JSON. */
+static void outline_select_section(App *a,size_t visible_row);
+static void outline_move_sibling(App *a,size_t visible_row,int direction);
 typedef struct { uint64_t key; size_t ordinal; unsigned char folded; size_t used; } OutlineFold;
 static int outline_fold_compare(const void *left,const void *right) {
     const OutlineFold *a=left,*b=right;
@@ -26,7 +28,7 @@ static void outline_visible(App *a) {
 }
 static bool outline_refresh(App *a) {
     OutlineView *v=&a->outline_view;
-    uint64_t revision=ce_document_revision(a->doc);
+    uint64_t revision=ce_document_content_revision(a->doc);
     const char *name=a->active?a->active:"";
     if(v->valid && v->model==a->doc && v->revision==revision && v->note && !strcmp(v->note,name)) return true;
     CeOutline next={0};
@@ -81,15 +83,23 @@ static void outline_select_context(App *a) {
     a->outline_view.selected=row==SIZE_MAX?0:row;
     a->outline_view.list_height=outline_list_box(a).h;
 }
-static void outline_jump(App *a,size_t row) {
+static void outline_activate_row(App *a,size_t row,bool select_section) {
     if(!outline_refresh(a) || row>=a->outline_view.count) return;
-    const CeOutlineEntry *entry=&a->outline_view.index.entries[a->outline_view.visible[row]];
-    int offset=(int)entry->start;
+    OutlineView *v=&a->outline_view;
+    size_t index=v->visible[row],start=v->index.entries[index].start,end=start;
+    if(select_section && !ce_outline_section_range(a->doc,&v->index,index,&start,&end)) return;
     outline_return_to_manuscript(a);
-    a->edit->cursor=offset; a->edit->cursor_trailing=false; a->edit->highlight1=a->edit->highlight2=-1;
-    a->typing_mask=0; EditBox_SetFocus(a->edit,true);
+    EditBox *edit=a->edit;
+    /* Keep the caret at the heading so a long selection opens at its beginning. */
+    edit->cursor=(int)start; edit->cursor_trailing=false;
+    edit->highlight1=end>start?(int)end:-1;
+    edit->highlight2=end>start?(int)start:-1;
+    edit->highlighting=false; edit->selection_unit=0;
+    a->typing_mask=0; EditBox_SetFocus(edit,true);
     reveal_cursor(a); layout(a); platform_web_input_request_focus();
 }
+static void outline_jump(App *a,size_t row) { outline_activate_row(a,row,false); }
+static void outline_select_section(App *a,size_t row) { outline_activate_row(a,row,true); }
 static bool outline_reorder(App *a,size_t source,size_t target,bool after) {
     OutlineView *v=&a->outline_view;
     if(source>=v->index.count || target>=v->index.count) return false;
@@ -99,12 +109,45 @@ static bool outline_reorder(App *a,size_t source,size_t target,bool after) {
         after,&offset,a->edit_error,sizeof a->edit_error);
     if(!ok) { ce_document_free(candidate); message(a,a->edit_error); return false; }
     if(before==ce_document_revision(candidate)) { ce_document_free(candidate); return true; }
+    /* Citation processing may relocate a bibliography. The heading ordinal
+     * remains valid even if its UTF-8 offset changes as the edit commits. */
+    size_t ordinal=0;
+    CeBlockInfo block;
+    for(size_t i=0;i<ce_document_block_count(candidate);i++) {
+        if(!ce_document_block_info(candidate,i,&block) || block.start>=offset) break;
+        if(block.kind==CE_BLOCK_HEADING) ordinal++;
+    }
     if(!edit_commit(a,candidate,true,NULL,false)) { message(a,a->edit_error); return false; }
-    sync_view(a); a->edit->cursor=(int)SDL_min(offset,ce_document_length(a->doc));
+    sync_view(a);
+    if(outline_refresh(a) && ordinal<v->index.count) offset=v->index.entries[ordinal].start;
+    a->edit->cursor=(int)SDL_min(offset,ce_document_length(a->doc));
     a->edit->highlight1=a->edit->highlight2=-1; a->typing_mask=0;
     mark_changed(a); reveal_cursor(a);
     if(a->outline_keyboard) outline_select_context(a);
     message(a,"章节及其正文已移动 · 撤销可完整还原"); return true;
+}
+static void outline_move_sibling(App *a,size_t row,int direction) {
+    OutlineView *v=&a->outline_view;
+    if(!outline_refresh(a) || row>=v->count) return;
+    size_t source=v->visible[row],target=ce_outline_sibling(&v->index,source,direction);
+    if(target==SIZE_MAX) {
+        passive_message(a,direction<0?"上方没有可交换的同级章节":"下方没有可交换的同级章节"); return;
+    }
+    /* Preserve the two sibling subtrees' individual fold flags even when
+     * several headings have identical text and attributes. */
+    size_t first=SDL_min(source,target),second=SDL_max(source,target),end=second+1;
+    while(end<v->index.count && v->index.entries[end].level>v->index.entries[second].level) end++;
+    unsigned char *folds=malloc(end-first);
+    if(!folds) { message(a,"内存不足，章节保持原位"); return; }
+    memcpy(folds,v->folded+second,end-second);
+    memcpy(folds+end-second,v->folded+first,second-first);
+    uint64_t before=ce_document_content_revision(a->doc);
+    if(outline_reorder(a,source,target,direction>0) && before!=ce_document_content_revision(a->doc) &&
+       outline_refresh(a) && end<=v->index.count) {
+        memcpy(v->folded+first,folds,end-first);
+        outline_visible(a); outline_select_context(a);
+    }
+    free(folds);
 }
 static size_t outline_hit_row(const App *a,float x,float y) {
     SDL_FRect list=outline_list_box(a);
@@ -121,6 +164,15 @@ static float outline_indent(const App *a,size_t index) {
 static bool outline_disclosure_at(const App *a,size_t index,float x) {
     float indent=outline_indent(a,index);
     return a->outline_view.index.entries[index].children && x>=indent-3 && x<indent+22;
+}
+static SDL_FRect outline_section_button(const App *a) {
+    SDL_FRect side=a->sidebar_area;
+    float width=SDL_min(68.0f,side.w*.46f);
+    return (SDL_FRect){side.x+side.w-width-6,side.y,width,SIDEBAR_LIST_TOP};
+}
+static size_t outline_section_row(App *a) {
+    if(!outline_refresh(a) || !a->outline_view.count) return SIZE_MAX;
+    return a->outline_keyboard?a->outline_view.selected:outline_context_row(a);
 }
 static void outline_toggle_fold(App *a,size_t row) {
     OutlineView *v=&a->outline_view;
@@ -220,12 +272,24 @@ static void outline_draw(App *a,SDL_Rect side,SDL_Color text) {
     }
 }
 static bool outline_key_event(App *a,SDL_Event *event) {
-    if(!a->outline_keyboard || !outline_is_visible(a)) return false;
+    if(!a->outline_keyboard || !outline_is_visible(a)) {
+        if(a->outline_view.pointer && event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) {
+            outline_cancel_pointer(a); return true;
+        }
+        return false;
+    }
     if(event->type!=SDL_EVENT_KEY_DOWN) return event->type==SDL_EVENT_TEXT_INPUT ||
         event->type==SDL_EVENT_TEXT_EDITING || event->type==SDL_EVENT_KEY_UP;
-    if(event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI|SDL_KMOD_ALT)) return false;
-    outline_cancel_pointer(a);
     SDL_Keycode key=event->key.key;
+    if(event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI)) return false;
+    if(event->key.mod&SDL_KMOD_ALT) {
+        if((event->key.mod&SDL_KMOD_SHIFT) || (key!=SDLK_UP && key!=SDLK_DOWN)) return false;
+        outline_cancel_pointer(a);
+        if(!event->key.repeat && outline_refresh(a) && a->outline_view.count)
+            outline_move_sibling(a,a->outline_view.selected,key==SDLK_UP?-1:1);
+        return true;
+    }
+    outline_cancel_pointer(a);
     if(key==SDLK_ESCAPE || key==SDLK_TAB) {
         if(!event->key.repeat) outline_leave_keyboard(a);
         return true;
@@ -256,7 +320,10 @@ static bool outline_key_event(App *a,SDL_Event *event) {
             }
             break;
         case SDLK_RETURN: case SDLK_KP_ENTER:
-            if(!event->key.repeat) outline_jump(a,row);
+            if(!event->key.repeat) {
+                if(event->key.mod&SDL_KMOD_SHIFT) outline_select_section(a,row);
+                else outline_jump(a,row);
+            }
             return true;
         default: return true;
     }
@@ -270,14 +337,39 @@ static void outline_drop_target(App *a,SDL_FRect list,float y) {
     v->target=v->visible[row];
     v->after=position-row*OUTLINE_ROW_HEIGHT>=OUTLINE_ROW_HEIGHT/2;
 }
+static bool outline_pointer_valid(App *a,SDL_FRect list) {
+    OutlineView *v=&a->outline_view;
+    return v->model==a->doc && v->note && a->active && !strcmp(v->note,a->active) &&
+        v->drag_revision==ce_document_content_revision(a->doc) && outline_is_visible(a) &&
+        !a->tools && !a->book.open && !a->manager_open && !a->search_open && !a->library_open &&
+        !a->focus_options_open && !a->recovery.busy && a->prompt_mode==PROMPT_NONE &&
+        SDL_RectsEqualFloat(&list,&v->pressed_list);
+}
+static bool outline_select_held(App *a,Uint64 now) {
+    OutlineView *v=&a->outline_view;
+    if(!v->pointer || !v->hold_title || v->moved || now<v->pressed_at || now-v->pressed_at<CE_TOUCH_LONG_PRESS_MS)
+        return false;
+    if(!outline_pointer_valid(a,outline_list_box(a))) { outline_cancel_pointer(a); return false; }
+    size_t row=outline_hit_row(a,v->down_x,v->down_y);
+    if(row==SIZE_MAX || v->visible[row]!=v->pressed) { outline_cancel_pointer(a); return false; }
+    outline_cancel_pointer(a);
+    outline_select_section(a,row);
+    return true;
+}
 static bool outline_event(App *a,SDL_Event *event) {
     OutlineView *v=&a->outline_view;
-    if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST) { outline_cancel_pointer(a); return false; }
+    if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST) { v->consume_release=false; outline_cancel_pointer(a); return false; }
+    if(v->consume_release) {
+        if(event->type==SDL_EVENT_MOUSE_BUTTON_UP && event->button.button==SDL_BUTTON_LEFT) {
+            v->consume_release=false; return true;
+        }
+        if(event->type==SDL_EVENT_MOUSE_MOTION) return true;
+        if(event->type==SDL_EVENT_MOUSE_BUTTON_DOWN) v->consume_release=false;
+    }
+    if(v->pointer && !v->handle && event->type==SDL_EVENT_MOUSE_WHEEL) outline_cancel_pointer(a);
     SDL_FRect list=outline_list_box(a);
     if(v->pointer && (event->type==SDL_EVENT_MOUSE_MOTION || event->type==SDL_EVENT_MOUSE_BUTTON_UP)) {
-        if(v->model!=a->doc || !v->note || !a->active || strcmp(v->note,a->active) ||
-           v->drag_revision!=ce_document_revision(a->doc) || !outline_is_visible(a) ||
-           !SDL_RectsEqualFloat(&list,&v->pressed_list)) {
+        if(!outline_pointer_valid(a,list)) {
             outline_cancel_pointer(a); return true;
         }
         float x=event->type==SDL_EVENT_MOUSE_MOTION?event->motion.x:event->button.x;
@@ -285,6 +377,7 @@ static bool outline_event(App *a,SDL_Event *event) {
         if(event->type==SDL_EVENT_MOUSE_BUTTON_UP && event->button.button!=SDL_BUTTON_LEFT) return true;
         if(SDL_fabsf(x-v->down_x)>=CE_TOUCH_SLOP || SDL_fabsf(y-v->down_y)>=CE_TOUCH_SLOP) v->moved=true;
         if(event->type==SDL_EVENT_MOUSE_MOTION) {
+            if(v->header_pressed) return true;
             float limit=sidebar_scroll_max(a);
             if(v->moved && !v->handle) a->sidebar_scroll=SDL_clamp(a->sidebar_scroll+v->last_y-y,0,limit);
             if(v->moved && v->handle) {
@@ -294,6 +387,15 @@ static bool outline_event(App *a,SDL_Event *event) {
             }
             v->last_y=y; return true;
         }
+        if(v->header_pressed) {
+            size_t row=outline_section_row(a);
+            bool select=!v->moved && contains(outline_section_button(a),x,y) &&
+                        row<v->count && v->visible[row]==v->pressed;
+            outline_cancel_pointer(a);
+            if(select) outline_select_section(a,row);
+            return true;
+        }
+        if(outline_select_held(a,SDL_GetTicks()) || !v->pointer) return true;
         size_t row=outline_hit_row(a,x,y),pressed=v->pressed;
         bool move=v->moved && v->handle,click=!v->moved,disclosure=v->disclosure;
         outline_cancel_pointer(a);
@@ -314,13 +416,18 @@ static bool outline_event(App *a,SDL_Event *event) {
     float x=event->button.x,y=event->button.y;
     if(!a->focus && a->width>=700 && x>=a->sidebar_area.x+a->sidebar_area.w-4) return false;
     if(!outline_refresh(a)) return true;
-    size_t row=outline_hit_row(a,x,y);
-    if(row==SIZE_MAX) return true;
+    v->header_pressed=contains(outline_section_button(a),x,y);
+    size_t row=v->header_pressed?outline_section_row(a):outline_hit_row(a,x,y);
+    if(row>=v->count) return true;
     size_t index=v->visible[row];
     v->selected=row; v->pointer=true; v->moved=false;
-    v->handle=x>=list.x+list.w-32;
-    v->disclosure=outline_disclosure_at(a,index,x);
+    v->handle=!v->header_pressed && x>=list.x+list.w-32;
+    v->disclosure=!v->header_pressed && outline_disclosure_at(a,index,x);
+    float row_y=list.y+row*OUTLINE_ROW_HEIGHT-a->sidebar_scroll;
+    v->hold_title=!v->header_pressed && !v->handle && !v->disclosure &&
+                  x>=outline_indent(a,index)+22 && y<row_y+26;
+    v->pressed_at=SDL_GetTicks();
     v->pressed=v->target=index; v->after=false;
     v->down_x=x; v->down_y=v->last_y=y;
-    v->pressed_list=list; v->drag_revision=ce_document_revision(a->doc); SDL_CaptureMouse(true); return true;
+    v->pressed_list=list; v->drag_revision=ce_document_content_revision(a->doc); SDL_CaptureMouse(true); return true;
 }

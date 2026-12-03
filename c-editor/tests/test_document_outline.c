@@ -87,11 +87,67 @@ static void test_heading_keys(void) {
     uint64_t hash=17; assert(!ce_document_block_json_hash(doc,4,&hash) && hash==17);
     ce_outline_free(&out); ce_document_free(doc);
 }
+
+static void range_text(const CeDocument *doc,const CeOutline *outline,size_t i,const char *expected) {
+    size_t start=SIZE_MAX,end=SIZE_MAX;
+    assert(ce_outline_section_range(doc,outline,i,&start,&end));
+    assert(end>=start && end-start==strlen(expected));
+    assert(!memcmp(ce_document_text(doc)+start,expected,end-start));
+}
+
+static void test_section_actions(void) {
+    CeDocument *doc=ce_document_new(); CeOutline outline={0}; char error[256];
+    size_t start=123,end=456;
+    assert(doc && ce_outline_build(doc,&outline) && outline.count==0);
+    assert(!ce_outline_section_range(doc,&outline,0,&start,&end) && start==123 && end==456);
+    assert(ce_outline_sibling(&outline,0,-1)==SIZE_MAX);
+    const char *markup="<p>preface</p><h1>卷</h1><h2>A</h2><h3>B</h3><h4>C</h4><h5>D</h5>"
+        "<h6>末</h6><p>正文</p><h6>二</h6><p></p><h2>下</h2><p></p><h1>尾</h1><p></p>";
+    assert(ce_document_import(doc,markup,CE_FORMAT_HTML,error,sizeof error));
+    char *before=ce_document_export_json(doc); assert(before);
+    assert(ce_outline_build(doc,&outline) && outline.count==9);
+    for(size_t i=0;i<6;i++) assert(outline.entries[i].level==i+1);
+    /* These full-index ranges include all nested headings even if the UI
+     * displays only the two top-level rows. Keep all actual empty paragraphs. */
+    range_text(doc,&outline,0,"卷\nA\nB\nC\nD\n末\n正文\n二\n\n下\n");
+    range_text(doc,&outline,1,"A\nB\nC\nD\n末\n正文\n二\n");
+    range_text(doc,&outline,5,"末\n正文");
+    range_text(doc,&outline,6,"二\n");
+    range_text(doc,&outline,7,"下\n");
+    range_text(doc,&outline,8,"尾\n");
+    assert(ce_outline_section_range(doc,&outline,7,&start,&end) &&
+           !strncmp(ce_document_text(doc)+end,"\n尾",4));
+    assert(ce_outline_sibling(&outline,0,+1)==8 && ce_outline_sibling(&outline,8,-1)==0);
+    assert(ce_outline_sibling(&outline,1,+1)==7 && ce_outline_sibling(&outline,7,-1)==1);
+    assert(ce_outline_sibling(&outline,5,+1)==6 && ce_outline_sibling(&outline,6,-1)==5);
+    assert(ce_outline_sibling(&outline,5,-1)==SIZE_MAX && ce_outline_sibling(&outline,6,+1)==SIZE_MAX);
+    assert(ce_outline_sibling(&outline,2,+1)==SIZE_MAX && ce_outline_sibling(&outline,7,+1)==SIZE_MAX);
+    assert(ce_outline_sibling(&outline,8,0)==SIZE_MAX && ce_outline_sibling(&outline,SIZE_MAX,-1)==SIZE_MAX);
+    unchanged(doc,before); free(before); assert(!ce_document_can_undo(doc));
+
+    assert(ce_document_import(doc,"<h2>前</h2><h4>子</h4><h1></h1>",CE_FORMAT_HTML,error,sizeof error));
+    assert(ce_outline_build(doc,&outline) && outline.count==3);
+    range_text(doc,&outline,0,"前\n子"); range_text(doc,&outline,1,"子"); range_text(doc,&outline,2,"");
+    assert(ce_outline_sibling(&outline,0,+1)==SIZE_MAX && ce_outline_sibling(&outline,2,-1)==SIZE_MAX);
+    assert(ce_document_import(doc,"<h2>前</h2><h4></h4>",CE_FORMAT_HTML,error,sizeof error));
+    assert(ce_outline_build(doc,&outline)); range_text(doc,&outline,0,"前\n"); range_text(doc,&outline,1,"");
+    assert(ce_document_import(doc,"<h3></h3>",CE_FORMAT_HTML,error,sizeof error));
+    assert(ce_outline_build(doc,&outline) && outline.count==1);
+    range_text(doc,&outline,0,"");
+    assert(ce_outline_sibling(&outline,0,-1)==SIZE_MAX && ce_outline_sibling(&outline,0,+1)==SIZE_MAX);
+
+    assert(ce_document_import(doc,"<blockquote><h2>quote</h2></blockquote><h2>outside</h2>",CE_FORMAT_HTML,error,sizeof error));
+    assert(ce_outline_build(doc,&outline) && ce_outline_sibling(&outline,0,1)==1);
+    before=ce_document_export_json(doc); assert(before);
+    assert(!ce_outline_move(doc,outline.entries[0].block_index,outline.entries[1].block_index,true,NULL,error,sizeof error));
+    unchanged(doc,before); free(before);
+    ce_outline_free(&outline); ce_document_free(doc);
+}
 int main(void) {
 #ifdef _MSC_VER
     _set_error_mode(_OUT_TO_STDERR);
 #endif
-    exact_and_failure(); test_heading_keys();
+    exact_and_failure(); test_heading_keys(); test_section_actions();
     CeDocument *doc=load("{\"type\":\"doc\",\"custom\":{\"keep\":true},\"content\":["
         "{\"type\":\"heading\",\"attrs\":{\"level\":1},\"content\":[{\"type\":\"text\",\"text\":\"A\"}]},"
         "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"intro\"}]},"

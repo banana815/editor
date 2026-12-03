@@ -319,6 +319,7 @@ static void duplicate_heading_folds(App *a) {
     assert(ce_document_undo(a->doc)); sync_view(a);
     assert(outline_count(a)==3 && v->folded[0] && !v->folded[2] && v->index.entries[0].key==folded_key);
 }
+#include "outline_section_controls_checks.inc"
 int main(int argc,char **argv) {
 #ifdef _WIN32
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE); _CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
@@ -352,6 +353,7 @@ int main(int argc,char **argv) {
     outline_navigation_regressions(a,root);
     outline_drag_refresh_regressions(a);
     duplicate_heading_folds(a);
+    outline_section_controls_checks(a,root);
 
     assert(images_ready(a)); char uri[83]; assert(ce_image_store_add(&a->images.store,image_png,sizeof image_png,uri,NULL));
     const char *article="<h1>给文字留出空间</h1><p>这是发布前的检查：图片、链接和代码都应该出现在最终文章里。A long article needs a readable line length and a clear hierarchy. The preview lets us inspect the same article at desktop and phone widths before export.</p><blockquote><p>先把想法写下来，再慢慢整理。</p></blockquote><pre><code>int main(void) {\n    return 0;\n}</code></pre><p><a href=\"https://example.com/article\">查看文章链接</a></p>";

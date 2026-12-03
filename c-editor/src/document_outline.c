@@ -51,6 +51,49 @@ bool ce_outline_build(const CeDocument *doc,CeOutline *out) {
     ce_outline_free(out); *out=next; return true;
 }
 
+static size_t following_section(const CeOutline *outline,size_t heading) {
+    const CeOutlineEntry *entry=&outline->entries[heading];
+    size_t lo=heading+1,hi=outline->count;
+    while(lo<hi) {
+        size_t mid=lo+(hi-lo)/2;
+        if(outline->entries[mid].start<entry->section_end) lo=mid+1;
+        else hi=mid;
+    }
+    /* A final empty heading can start at the document length, even when it
+     * belongs inside this section. Check its level to distinguish that case. */
+    return lo<outline->count && outline->entries[lo].level<=entry->level?lo:SIZE_MAX;
+}
+
+bool ce_outline_section_range(const CeDocument *doc,const CeOutline *outline,size_t heading,
+                              size_t *start,size_t *end) {
+    if(!doc || !outline || heading>=outline->count || !start || !end) return false;
+    const CeOutlineEntry *entry=&outline->entries[heading];
+    size_t limit=entry->section_end;
+    if(limit>ce_document_length(doc)) return false;
+    if(following_section(outline,heading)!=SIZE_MAX) {
+        if(!limit || ce_document_text(doc)[limit-1]!='\n') return false;
+        limit--;
+    }
+    if(limit<entry->end) return false;
+    *start=entry->start; *end=limit;
+    return true;
+}
+
+size_t ce_outline_sibling(const CeOutline *outline,size_t heading,int direction) {
+    if(!outline || heading>=outline->count) return SIZE_MAX;
+    const CeOutlineEntry *entry=&outline->entries[heading];
+    size_t other;
+    if(direction==1) other=following_section(outline,heading);
+    else if(direction==-1 && heading) {
+        other=heading-1;
+        while(outline->entries[other].parent!=entry->parent && outline->entries[other].parent!=SIZE_MAX)
+            other=outline->entries[other].parent;
+    } else return SIZE_MAX;
+    if(other==SIZE_MAX) return SIZE_MAX;
+    const CeOutlineEntry *candidate=&outline->entries[other];
+    return candidate->level==entry->level && candidate->parent==entry->parent?other:SIZE_MAX;
+}
+
 typedef struct { cJSON *node,*array; } MoveRef;
 typedef struct {
     size_t block,from,to,work;

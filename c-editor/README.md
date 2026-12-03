@@ -112,10 +112,14 @@ drawn by the editor.
   to browse, tap a disclosure arrow to fold or expand, or select a title to jump.
   Browsing and folding affect only the view. Drag the right-hand handle to move
   a section with its body and subheadings in one undoable edit.
+  Choose **选本节** or hold a heading title to select the heading and everything
+  under it, including folded subsections. The selection opens at the heading.
 - Ctrl/Cmd+Shift+O opens the outline at the current section. Up and Down select
   visible headings. Home and End select the first and last. Right expands a
   heading or selects its first child. Left folds it or selects its parent.
-  Enter jumps to the selected heading. Escape or Tab returns keyboard control
+  Enter jumps to the selected heading. Shift+Enter selects its entire section.
+  Alt+Up or Alt+Down swaps it with an adjacent heading at the same level and
+  under the same parent. Escape or Tab returns keyboard control
   to the manuscript. A side-by-side outline stays open, and an overlay closes.
   In focus mode, use the shortcut or **写作选项 → 文章大纲** to open a temporary drawer. Dismissing it keeps the
   original selection and reading position.

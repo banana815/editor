@@ -16,6 +16,15 @@ typedef struct { CeOutlineEntry *entries; size_t count; } CeOutline;
  * Keys identify heading JSON for presentation state, not persistent document IDs. */
 bool ce_outline_build(const CeDocument *doc, CeOutline *out);
 void ce_outline_free(CeOutline *outline);
+/* Offsets for a heading and its subtree in the indexed document. The range
+ * excludes only the separator before the next section. An empty heading may
+ * produce an empty range. Failure leaves the offsets untouched. */
+bool ce_outline_section_range(const CeDocument *doc,const CeOutline *outline,size_t heading,
+                              size_t *start,size_t *end);
+/* Adjacent outline sibling of the same level, or SIZE_MAX. Direction is -1
+ * (previous) or +1 (next). ce_outline_move checks the JSON container. Both
+ * operations use indices in the full outline, including collapsed children. */
+size_t ce_outline_sibling(const CeOutline *outline,size_t heading,int direction);
 /* Move a heading and the following sibling subtrees up to the next heading of
  * equal/lower level. A heading leading a list item moves its complete item and
  * following section items. Different containers and drops into one's own
