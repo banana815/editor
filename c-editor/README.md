@@ -194,6 +194,14 @@ The six writing workflows introduced in 0.4.0 remain available:
    source for a blog's Markdown/HTML source editor. **导出 Markdown** and **导出 HTML**
    create `.md` and UTF-8 `.html` files through the platform save/download flow
    for text-only articles; articles containing images export as ZIP bundles.
+   Choose **工具 → 发布 → 导出 Word** for an editable `.docx` copy of the current
+   draft. Word's navigation pane uses the six heading styles. Lists retain
+   their numbering, hyperlinks stay active, and illustrations are embedded
+   with their captions and alternative text. The exporter regenerates
+   citations and bibliographies from their sources. It preserves APA hanging
+   indents and uses editable table cells for numbered IEEE and GB/T entries.
+   If a source image or required citation format is unavailable, the editor
+   explains the problem before writing a file.
    Choose **工具 → 发布 → 导出 EPUB** to save the current manuscript as an EPUB 3
    book. The article name supplies the title. Headings form a linked table of
    contents, including subsections. PNG and JPEG illustrations are embedded,

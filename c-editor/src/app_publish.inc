@@ -128,6 +128,7 @@ static void publish_bundle_action(App *a,CePublishFormat format) {
     else message(a,*a->edit_error?a->edit_error:"无法准备文章图片包");
 }
 #include "app_epub.inc"
+#include "app_docx.inc"
 #ifdef __EMSCRIPTEN__
 static void publish_copy_complete(bool success,const char *plain,const char *html,const char *typed,
                                   const char *error,void *context) {

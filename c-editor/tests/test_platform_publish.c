@@ -50,8 +50,8 @@ int main(int argc,char **argv) {
     note_store_list_free(&listed); note_store_destroy(&store);
     canceled=false;
     const unsigned char binary[]={0x50,0x4b,0,255,128,0,13,10};
-    for(int kind=PLATFORM_EXPORT_ZIP;kind<=PLATFORM_EXPORT_EPUB;kind++) {
-        expected_filter=kind==PLATFORM_EXPORT_EPUB?"epub":"zip";
+    for(int kind=PLATFORM_EXPORT_ZIP;kind<=PLATFORM_EXPORT_DOCX;kind++) {
+        expected_filter=kind==PLATFORM_EXPORT_DOCX?"docx":kind==PLATFORM_EXPORT_EPUB?"epub":"zip";
         char filename[32]; snprintf(filename,sizeof filename,"bundle.%s",expected_filter);
         snprintf(path,sizeof path,"%s/%s",argv[1],filename); selected_path=path;
         job=platform_export_bytes(NULL,filename,binary,sizeof binary,(PlatformExportKind)kind);

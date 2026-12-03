@@ -2,6 +2,14 @@
 
 更新于 2026-12-03。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-03 单篇 Word 文档导出
+
+「工具 → 发布 → 导出 Word」把当前草稿保存为可编辑的 DOCX。标题会进入 Word 导航窗格，嵌套列表保留编号与起始值，图片内嵌并保留说明和替代文本。引文与书目从来源重新生成，APA 使用悬挂缩进，IEEE 与 GB/T 的编号和条目分别放在表格两列。图片缺失或活动格式无法准确表示时，编辑器会给出原因。该工作流参考了 [Ulysses 的 DOCX 导出](https://help.ulysses.app/export) 和 [Inspire Writer 的 Word 标题样式](https://www.inspire-writer.com/blog/inspire-2-21)。
+
+从实际 Chromium 下载图文、APA、IEEE 三份稿件，用 python-docx 分别追加一段中英文、另存并重新打开。微软 Open XML SDK 3.5.1 对三份原件及三份另存件均报告 0 个校验错误。LibreOffice Writer 26.8.3.1 打开三个原件并各渲染为一页，确认图文稿的三张 240 × 120 插图、引述的换行及两种书目内容。另用实际 GB/T 来源验证了上标、双列表格和 Word XML。桌面 Microsoft Word 的视觉显示仍待实测。
+
+Linux Debug 62/62、ASan/UBSan 专项 9/9、WebAssembly CTest 43/43、Firefox 写入与刷新验证通过。最终 WASM 通过 Chromium 常规 27 项、写作 37 项、长文 22 项、触屏、HTTP 来源和 6 倍 CPU 降速文献库 8 项。触屏首次并行运行时轻点未取得输入焦点，随后独立运行同一构建通过。
+
 ## 2026-12-03 大纲整节选择与键盘调序
 
 大纲里的「选本节」、Shift+Enter 或长按标题可选中该节的标题、正文和折叠的子节，光标停在标题。大纲获得键盘焦点时，Alt+↑/↓ 可交换相邻同级章节，再按一次撤销即可恢复整节。修复了拖住章节手柄时，先前的自动保存完成会取消这次拖放的问题。

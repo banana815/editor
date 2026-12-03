@@ -2,6 +2,8 @@
 // profile and temporary HTTP origin; never opens the user's browser or notes.
 // node tests/test_browser.mjs <wasm-build-dir> [chromium-executable]
 import assert from 'node:assert/strict';
+import {unzip} from './browser_zip.mjs';
+import {checkCitedWord} from './browser_word.mjs';
 import {browserTools} from './browser_tools.mjs';
 import {spawn} from 'node:child_process';
 import {mkdtemp, readFile, writeFile, rm, mkdir, readdir, open} from 'node:fs/promises';
@@ -548,8 +550,12 @@ try {
     await key('Escape','Escape',27); await key('z','KeyZ',90,2);
     await until(async()=>{const s=await citationState();return s.saved && s.settings?.['data-citation-profile']==='apa';},'one undo restores APA style and output');
     assert.equal(formalState(await citationState(),'apa').citation.sourceDigest,apaDigest);
+    const wordOptions={chooseTool,until,downloadDir:downloads,build,unzip,evaluate};
+    const apaText=controlledRuns(formalState(await citationState(),'apa').citation.runs);
+    await checkCitedWord(wordOptions,'apa',apaText,quotation,importedItem);
     await key('y','KeyY',89,2);
     await until(async()=>{const s=await citationState();return s.saved && s.settings?.['data-citation-profile']==='ieee';},'one redo restores IEEE style and output');
+    await checkCitedWord(wordOptions,'ieee','[1, pp. 12–13]',quotation,importedItem);
     assert.equal(formalState(await citationState(),'ieee').citation.sourceDigest,ieeeDigest);
     await click(1047,24); await click(970,697);
     await until(async()=>{const s=await citationState();return s.saved && s.cite?.citationid===citationId;},'explicit synchronization retains formal citation identity');

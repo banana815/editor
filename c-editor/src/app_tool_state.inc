@@ -109,7 +109,7 @@ static ToolState tool_state(App *a,Action which) {
         case ACT_UNDO: return ce_document_can_undo(a->doc)?TOOL_OFF:TOOL_DISABLED;
         case ACT_REDO: return ce_document_can_redo(a->doc)?TOOL_OFF:TOOL_DISABLED;
         case ACT_SAVE: return a->saving?TOOL_DISABLED:TOOL_OFF;
-        case ACT_EXPORT_MD: case ACT_EXPORT_HTML: case ACT_EXPORT_EPUB: case ACT_JSON:
+        case ACT_EXPORT_MD: case ACT_EXPORT_HTML: case ACT_EXPORT_EPUB: case ACT_EXPORT_DOCX: case ACT_JSON:
             return a->export_job?TOOL_DISABLED:TOOL_OFF;
         case ACT_BOLD: return tool_mark_state(a,CE_MARK_BOLD);
         case ACT_ITALIC: return tool_mark_state(a,CE_MARK_ITALIC);

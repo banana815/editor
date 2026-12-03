@@ -71,7 +71,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_DELETE, ACT_REFRESH, ACT_PARAGRAPH, ACT_CLEAR, ACT_LEFT, ACT_CENTER,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
-    ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK,
+    ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK, ACT_EXPORT_DOCX,
     ACT_LIST_STATS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_SAVE_EXCERPT, ACT_PICKER } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned,material; } ArticleRow;
@@ -1084,7 +1084,7 @@ static void action(App *a, Action which) {
     if(a->preview.keyboard) {
         switch(which) {
             case ACT_MATERIAL: case ACT_PREVIEW: case ACT_SAVE: case ACT_JSON: case ACT_COPY_MD: case ACT_COPY_HTML:
-            case ACT_EXPORT_MD: case ACT_EXPORT_HTML: case ACT_EXPORT_EPUB: break;
+            case ACT_EXPORT_MD: case ACT_EXPORT_HTML: case ACT_EXPORT_EPUB: case ACT_EXPORT_DOCX: break;
             default: preview_return_to_writer(a); break;
         }
     }
@@ -1121,6 +1121,7 @@ static void action(App *a, Action which) {
         case ACT_EXPORT_MD: publish_action(a,CE_PUBLISH_MARKDOWN,false); break;
         case ACT_EXPORT_HTML: publish_action(a,CE_PUBLISH_HTML,false); break;
         case ACT_EXPORT_EPUB: publish_epub_action(a); break;
+        case ACT_EXPORT_DOCX: publish_docx_action(a); break;
         case ACT_SAVE:
             if(save_document(a)) { position_record(a); platform_persist_preferences(position_write(a)); }
             break;

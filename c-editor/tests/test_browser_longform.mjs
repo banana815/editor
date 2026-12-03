@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import {browserTools} from './browser_tools.mjs';
 import {checkBookCollection} from './browser_book_collection.mjs';
+import {crc32,unzip} from './browser_zip.mjs';
+import {checkRichWord} from './browser_word.mjs';
 import {checkOutlineSections} from './browser_outline_sections.mjs';
 import {checkEpubDownload} from './browser_epub.mjs';
 import {createHash} from 'node:crypto';
@@ -149,21 +151,11 @@ try {
     if(cpuThrottle>1)await cdp('Emulation.setCPUThrottlingRate',{rate:cpuThrottle});
     await cdp('Page.navigate',{url:origin+'/notelab.html'});await cdp('Page.bringToFront');await ready();
 
-    function crc32(bytes){let c=0xffffffff;for(const b of bytes){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((0-(c&1))&0xedb88320);}return(c^0xffffffff)>>>0;}
     function png(){
         const chunk=(type,data)=>{const t=Buffer.from(type),out=Buffer.alloc(data.length+12);out.writeUInt32BE(data.length);t.copy(out,4);data.copy(out,8);out.writeUInt32BE(crc32(Buffer.concat([t,data])),8+data.length);return out;};
         const header=Buffer.alloc(13);header.writeUInt32BE(240);header.writeUInt32BE(120,4);header[8]=8;header[9]=2;
         const pixels=Buffer.alloc(120*(1+240*3));for(let y=0;y<120;y++)for(let x=0;x<240;x++){const i=y*721+1+x*3;pixels[i]=x<120?40:230;pixels[i+1]=100+y;pixels[i+2]=x<120?210:60;}
         return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk('IDAT',deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]);
-    }
-    function unzip(bytes){
-        const data=Buffer.from(bytes),entries=new Map();let at=0;
-        while(data.readUInt32LE(at)===0x04034b50){
-            assert.equal(data.readUInt16LE(at+8),0);const length=data.readUInt32LE(at+18),nameLength=data.readUInt16LE(at+26),extra=data.readUInt16LE(at+28);
-            const name=data.subarray(at+30,at+30+nameLength).toString('utf8'),start=at+30+nameLength+extra,body=data.subarray(start,start+length);
-            assert.equal(crc32(body),data.readUInt32LE(at+14));assert.ok(!entries.has(name));entries.set(name,body);at=start+length;
-        }
-        assert.equal(data.readUInt32LE(at),0x02014b50);return entries;
     }
     const p=text=>({type:'paragraph',content:text?[{type:'text',text}]:[]});
     const h=(level,text)=>({type:'heading',attrs:{level},content:[{type:'text',text}]});
@@ -639,6 +631,8 @@ try {
     await screenshot('browser-longform-restored-validation.png');
     pass('Whole-workspace backup restores pictures, history, synopsis and word goals to an independent copy that stays active after reload');
     await checkEpubDownload({chooseTool,until,downloadDir,build,unzip,evaluate,image,synopsis,pass,proof});
+    await checkRichWord({chooseTool,until,downloadDir,build,unzip,evaluate,image,synopsis,screenshot,pass,proof,
+        asset:restoredRoot+'/.notelab-writing/assets/'+src.slice(14)});
     await checkBookCollection({cdp,evaluate,reload,click,key,chooseTool,submit,promptReady,until,downloadDir,build,unzip,image,screenshot,durable,pass,proof});
     await checkOutlineSections({cdp,evaluate,rendered,reload,until,key,click,tap,durable,raw,screenshot,pass,proof});
     // Load the exact exported HTML and ZIP assets in Chromium, not a synthetic

@@ -95,7 +95,7 @@ static bool book_export_chapter(App *a,BookExportJob *job) {
     bool ok=index==job->active_index?publish_source(a,&source):book_export_read(a,name,&source);
     char *body=NULL;
     if(ok) body=ce_image_publish_resources(source.document,CE_PUBLISH_XHTML,publish_atom_html,source.snapshot,
-        &a->images.store,epub_encode_png,&job->images,a->edit_error,sizeof a->edit_error);
+        &a->images.store,publish_encode_png,&job->images,a->edit_error,sizeof a->edit_error);
     publish_source_free(&source);
     char title[256]; article_title(name,title);
     char *owned_title=body?copy_string(title):NULL;
@@ -122,7 +122,7 @@ static bool book_export_save(App *a,BookExportJob *job) {
     unsigned char *book=NULL; size_t size=0;
     if(!ce_epub_export_book(job->title,job->chapters,job->done,modified,job->images.entries,job->images.count,
                             &book,&size,a->edit_error,sizeof a->edit_error)) return false;
-    a->export_job=epub_save(a,job->title,book,size);
+    a->export_job=publish_binary_save(a,job->title,book,size,PLATFORM_EXPORT_EPUB);
     free(book);
     return a->export_job || book_export_error(a,"无法保存合订 EPUB");
 }

@@ -150,7 +150,7 @@ static bool image_node(Publisher *p,PublishBuffer *b,const cJSON *node) {
         !strncmp(url,"data:image/bmp;base64,",22) || (!strncmp(url,"assets/",7) && safe_link(url));
     if(!safe) { free(url); return publish_fail(p,"图片发布地址无效"); }
     if(p->xhtml && strncmp(url,"assets/",7)) {
-        free(url); return publish_fail(p,"EPUB 图片须打包为本地资源");
+        free(url); return publish_fail(p,"图片须打包为本地资源");
     }
     puts_b(b,"<figure><img src=\""); escape(b,url,ATTRIBUTE); free(url); puts_b(b,"\" alt=\""); escape(b,alt,p->xhtml?ATTRIBUTE:HTML_TEXT);
     puts_b(b,"\" style=\"max-width:100%;height:auto\"");
@@ -336,14 +336,14 @@ static bool xhtml_link_encoding(const char *href) {
 static void XMLCALL xhtml_start(void *context,const char *name,const char **attributes) {
     if(strcmp(name,XHTML_NS "|a")) return;
     XhtmlCheck *check=context;
-    if(check->inside_link) check->problem="EPUB 不支持嵌套的链接";
+    if(check->inside_link) check->problem="导出文档不支持嵌套的链接";
     check->inside_link=true;
     for(size_t i=0;attributes[i];i+=2) {
         if(strcmp(attributes[i],"href")) continue;
         if(!xhtml_link_encoding(attributes[i+1]))
-            check->problem="EPUB 链接含空白或无效的百分号编码，请将空格写为 %20，百分号写为 %25";
+            check->problem="链接含空白或无效的百分号编码，请将空格写为 %20，百分号写为 %25";
         else if(!xhtml_link_target(attributes[i+1],check->headings))
-            check->problem="EPUB 链接找不到目标，请使用完整网址、邮件地址或本书的 #section-N 章节链接";
+            check->problem="链接找不到目标，请使用完整网址、邮件地址或本稿的 #section-N 章节链接";
     }
     if(check->problem) XML_StopParser(check->parser,XML_FALSE);
 }
@@ -356,7 +356,7 @@ static void XMLCALL xhtml_end(void *context,const char *name) {
  * the namespace in which the packaging layer will embed it. */
 static bool validate_xhtml(Publisher *p,const PublishBuffer *body) {
     XhtmlCheck check={.parser=XML_ParserCreateNS("UTF-8",'|'),.headings=p->headings};
-    if(!check.parser) return publish_fail(p,"内存不足，无法校验 EPUB 正文");
+    if(!check.parser) return publish_fail(p,"内存不足，无法校验出版正文");
     XML_SetUserData(check.parser,&check);
     XML_SetElementHandler(check.parser,xhtml_start,xhtml_end);
     const char root[]="<body xmlns=\"" XHTML_NS "\">";
@@ -369,7 +369,7 @@ static bool validate_xhtml(Publisher *p,const PublishBuffer *body) {
     }
     if(ok) ok=XML_Parse(check.parser,"</body>",7,XML_TRUE)==XML_STATUS_OK;
     XML_ParserFree(check.parser);
-    return ok || publish_fail(p,check.problem?check.problem:"正文或引文含有 XML 不支持的字符或格式，无法导出 EPUB");
+    return ok || publish_fail(p,check.problem?check.problem:"正文或引文含有 XML 不支持的字符或格式，无法导出文档");
 }
 char *ce_document_publish(const CeDocument *document,CePublishFormat format,CePublishAtomHtml resolver,
                           void *context,char *error,size_t capacity) {

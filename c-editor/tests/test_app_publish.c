@@ -38,6 +38,41 @@ static void check_book_preparation(App *a) {
     unchanged(a,before); free(before);
     assert(note_store_delete(&a->store,"secondary.txt")==NOTE_OK);
 }
+/* Library selections can be the manuscript's only references. Run the same
+ * private preparation and packaging as the Word command, including clearing
+ * the explicit selection while keeping the bibliography section. */
+static void check_selected_word(App *a,const CeZoteroItem *item) {
+    const CeZoteroItem *items[]={item};
+    assert(ce_document_import(a->doc,"无正文引用的阅读笔记",CE_FORMAT_TEXT,a->edit_error,sizeof a->edit_error));
+    for(int include=1;include>=0;include--) {
+        assert(ce_bibliography_select(a->doc,items,(size_t)include,a->edit_error,sizeof a->edit_error));
+        sync_view(a);
+        char *before=ce_document_export_json(a->doc);
+        bool undo=ce_document_can_undo(a->doc);
+        PublishSource source={0};
+        assert(publish_source(a,&source));
+        const CeCitationProcessStats *stats=ce_citation_prepared_stats(source.snapshot);
+        assert(stats && !stats->citation_count && stats->selected_bibliography && stats->selected_count==(size_t)include);
+        unsigned char *bytes=NULL;
+        size_t size=0;
+        assert(ce_docx_export(source.document,source.snapshot,"阅读笔记",&a->images.store,
+            publish_encode_png,&bytes,&size,a->edit_error,sizeof a->edit_error));
+        CeBundle bundle={0};
+        assert(ce_bundle_read(bytes,size,&bundle,a->edit_error,sizeof a->edit_error));
+        char *body=NULL;
+        for(size_t i=0;i<bundle.count;i++) if(!strcmp(bundle.entries[i].name,"word/document.xml")) {
+            body=SDL_strndup((const char *)bundle.entries[i].data,bundle.entries[i].size);
+            break;
+        }
+        assert(body && strstr(body,"无正文引用的阅读笔记") && !strstr(body,"selectedItemsJson"));
+        assert((strstr(body,"An authoritative book")!=NULL)==(include!=0));
+        assert((strstr(body,"w:pStyle w:val=\"Bibliography\"")!=NULL)==(include!=0));
+        SDL_free(body); ce_bundle_free(&bundle); free(bytes); publish_source_free(&source);
+        unchanged(a,before); free(before);
+        assert(ce_document_can_undo(a->doc)==undo);
+    }
+}
+
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
     char *args[]={"publish-test","--notes",argv[1],"--font",argv[2]};
@@ -91,5 +126,8 @@ int main(int argc,char **argv) {
     book=NULL;
     assert(!publish_epub_book(a,"引文手记","2026-12-02T16:00:00Z",&book,&size) && !book && *a->edit_error);
     unchanged(a,before); free(before);
+    publish_docx_action(a);
+    assert(!a->export_job && *a->edit_error);
+    check_selected_word(a,&item);
     SDL_AppQuit(a,SDL_APP_SUCCESS); return 0;
 }

@@ -1,6 +1,6 @@
 #include "epub_export.h"
 
-static bool epub_encode_png(const CeImageInfo *info,unsigned char *rgba,unsigned char **out,
+static bool publish_encode_png(const CeImageInfo *info,unsigned char *rgba,unsigned char **out,
                             size_t *size,char *error,size_t capacity) {
     SDL_Surface *surface=SDL_CreateSurfaceFrom((int)info->width,(int)info->height,
         SDL_PIXELFORMAT_RGBA32,rgba,(int)info->width*4);
@@ -16,7 +16,7 @@ static bool epub_encode_png(const CeImageInfo *info,unsigned char *rgba,unsigned
     }
     if(stream) SDL_CloseIO(stream);
     SDL_DestroySurface(surface);
-    if(!png && error && capacity) SDL_strlcpy(error,"无法将 BMP 图片转换为 EPUB 所需的 PNG",capacity);
+    if(!png && error && capacity) SDL_strlcpy(error,"无法将 BMP 图片转换为出版文档所需的 PNG",capacity);
     return png!=NULL;
 }
 
@@ -25,7 +25,7 @@ static bool publish_epub_book(App *a,const char *title,const char *modified,unsi
     CeBundle assets={0}; char *body=NULL;
     if(publish_source(a,&source))
         body=ce_image_publish_resources(source.document,CE_PUBLISH_XHTML,publish_atom_html,source.snapshot,
-            &a->images.store,epub_encode_png,&assets,a->edit_error,sizeof a->edit_error);
+            &a->images.store,publish_encode_png,&assets,a->edit_error,sizeof a->edit_error);
     bool ok=body && ce_epub_export(source.document,title,body,modified,assets.entries,assets.count,book,size,
                                   a->edit_error,sizeof a->edit_error);
     free(body); ce_bundle_free(&assets); publish_source_free(&source);
@@ -40,13 +40,15 @@ static bool epub_timestamp(char modified[32]) {
     return true;
 }
 
-static PlatformExport *epub_save(App *a,const char *title,const unsigned char *book,size_t size) {
+static PlatformExport *publish_binary_save(App *a,const char *title,const unsigned char *book,size_t size,
+                                           PlatformExportKind kind) {
+    const char *extension=kind==PLATFORM_EXPORT_DOCX?".docx":".epub";
     char filename[256];
-    size_t stem=SDL_min(strlen(title),sizeof filename-sizeof ".epub");
+    size_t stem=SDL_min(strlen(title),sizeof filename-strlen(extension)-1);
     while(stem && ((unsigned char)title[stem]&0xc0)==0x80) --stem;
-    SDL_snprintf(filename,sizeof filename,"%.*s.epub",(int)stem,title);
-    return platform_export_bytes(a->window,note_store_valid_export_name(filename)?filename:"合订稿.epub",
-                                 book,size,PLATFORM_EXPORT_EPUB);
+    SDL_snprintf(filename,sizeof filename,"%.*s%s",(int)stem,title,extension);
+    const char *fallback=kind==PLATFORM_EXPORT_DOCX?"文章.docx":"合订稿.epub";
+    return platform_export_bytes(a->window,note_store_valid_export_name(filename)?filename:fallback,book,size,kind);
 }
 
 static void publish_epub_action(App *a) {
@@ -56,7 +58,7 @@ static void publish_epub_action(App *a) {
     article_title(a->active,title);
     unsigned char *book=NULL; size_t size=0;
     if(publish_epub_book(a,title,modified,&book,&size))
-        a->export_job=epub_save(a,title,book,size);
+        a->export_job=publish_binary_save(a,title,book,size,PLATFORM_EXPORT_EPUB);
     free(book);
     if(a->export_job) message(a,"请选择 EPUB 电子书的导出位置");
     else message(a,*a->edit_error?a->edit_error:"未能生成 EPUB 电子书");

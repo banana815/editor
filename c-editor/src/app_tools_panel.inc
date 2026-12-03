@@ -26,7 +26,7 @@ static const ToolCommand tool_publish_commands[]={
     {ACT_PREVIEW,"预览"},{ACT_JSON,"导出 JSON"},{ACT_COPY_MD,"复制 Markdown"},{ACT_COPY_HTML,"复制 HTML"},
     {ACT_EXPORT_MD,"导出 Markdown"},{ACT_EXPORT_HTML,"导出 HTML"},{ACT_IMAGE,"插入图片"},{ACT_IMAGE_ALT,"替代文本"},
     {ACT_IMAGE_CAPTION,"图片说明"},{ACT_IMAGE_WIDTH,"图片宽度"},{ACT_EXPORT_EPUB,"导出 EPUB"},
-    {ACT_EXPORT_BOOK,"合订 EPUB"}
+    {ACT_EXPORT_BOOK,"合订 EPUB"},{ACT_EXPORT_DOCX,"导出 Word"}
 };
 static const struct {
     const char *name;
