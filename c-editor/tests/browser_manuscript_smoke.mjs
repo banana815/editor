@@ -3,6 +3,7 @@ import {createServer} from 'node:http';
 import {createReadStream} from 'node:fs';
 import {stat} from 'node:fs/promises';
 import {join} from 'node:path';
+import {toolsTargets} from './browser_tools.mjs';
 
 const types={'notelab.html':'text/html; charset=utf-8','notelab.js':'application/javascript',
     'notelab.wasm':'application/wasm','notelab.data':'application/octet-stream'};
@@ -73,5 +74,18 @@ export async function verifyManuscript({keys,click,evaluate,until,ready,rendered
     await keys('校');
     blocks[4][1]='校潮位观测';
     await savedBlocks(blocks);
+
+    const first='天刚亮。　',middle='“潮水涨了！”',last='　渔船出港。';
+    await keys([end],[control]);await keys([primaryReturn]);await keys(first+middle+last);
+    const original=[...blocks,['P',first+middle+last]];
+    const before=await savedBlocks(original);
+    await keys(Array(last.length+3).fill(left));
+    const [width,height]=JSON.parse(await evaluate('JSON.stringify([canvas.clientWidth,canvas.clientHeight])'));
+    const tools=toolsTargets(width,height);
+    for(const [x,y] of [tools.open,tools.tab('edit'),tools.item(7)]) await click(Math.round(x),Math.round(y));
+    await keys('晴');
+    await savedBlocks([...blocks,['P',first+'晴'+last]]);
+    await keys('z',[control]);
+    assert.equal(await savedBlocks(original),before,'Undo restores the complete persisted manuscript');
     return png;
 }

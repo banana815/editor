@@ -73,7 +73,7 @@ try {
     await cmd('/url',{url:'http://127.0.0.1:'+serverPort+'/notelab.html'});await ready();
     const png=await verifyManuscript({keys,click,evaluate,until,ready,rendered,reload:()=>cmd('/refresh',{}),capture:()=>cmd('/screenshot')});
     await writeFile(join(build,'webkit-writing-validation.png'),Buffer.from(png,'base64'));
-    console.log('WebKitGTK '+session.capabilities.browserVersion+' passed manuscript creation, editing, durable reload, selection replacement, outline heading search and canvas rendering.');
+    console.log('WebKitGTK '+session.capabilities.browserVersion+' passed manuscript creation, editing, durable reload, selection replacement, outline heading search, Select Sentence replacement and undo, and canvas rendering.');
 } catch(error) {
     if(sessionId)try {
         console.error('Page:',await evaluate("JSON.stringify({title:document.title,status:document.querySelector('#status')?.textContent,area:window.Module?.editorInputArea,files:typeof FS==='undefined'?[]:FS.readdir('/notes'),focus:document.activeElement.id})"));
