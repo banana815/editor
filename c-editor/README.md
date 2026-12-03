@@ -57,7 +57,12 @@ drawn by the editor.
   The sidebar labels material articles. In **文章管理**, the manuscript-type
   filter cycles through all articles, writing and material. It works together
   with the current folder, tag and status filters. Press M there to cycle it.
-  Pinned articles appear first. Scroll with the wheel or by swiping, tap an
+  In **文章管理**, tap **排序** or press S to switch between title order and
+  most recently modified. Pinned drafts stay first in both modes. Equal file
+  timestamps use filename order. Saving a manuscript updates its position,
+  and **刷新** picks up changes made outside Note Lab. The workspace remembers
+  this setting. Bulk selection from the current list follows the displayed
+  order in the EPUB picker. Scroll with the wheel or by swiping, tap an
   article to open it, or select the list header to manage articles and filters.
   Ctrl/Cmd+Shift+L opens keyboard navigation. Use the arrow keys, Page Up/Down,
   or Home/End to move the highlight between candidate rows. Enter opens the selected article,

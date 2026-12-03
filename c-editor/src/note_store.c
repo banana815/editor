@@ -1,5 +1,8 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
+#endif
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
 #endif
@@ -171,31 +174,68 @@ static NoteResult validate_export(NoteStore *store,const char *name) {
     return NOTE_OK;
 }
 
-static NoteResult add_name(NoteStore *store, NoteList *list, const char *name) {
-    char **names;
-    char *copy;
-    size_t length = strlen(name);
-    if (list->count >= SIZE_MAX / sizeof(*names) - 1) return fail(store, NOTE_NO_MEMORY, "Too many notes");
-    copy = (char *)malloc(length + 1);
+typedef struct {
+    char *name;
+    int64_t modified_ms;
+} ListedNote;
+
+typedef struct {
+    ListedNote *notes;
+    size_t count, capacity;
+} NoteListing;
+
+static NoteResult add_name(NoteStore *store, NoteListing *listing, const char *name, int64_t modified_ms) {
+    if (listing->count == listing->capacity) {
+        size_t limit = SIZE_MAX / sizeof(*listing->notes);
+        if (listing->count == limit) return fail(store, NOTE_NO_MEMORY, "Too many notes");
+        size_t capacity = !listing->capacity ? 32 :
+                          listing->capacity > limit / 2 ? limit : listing->capacity * 2;
+        ListedNote *notes = realloc(listing->notes, capacity * sizeof(*notes));
+        if (!notes) return fail(store, NOTE_NO_MEMORY, "Cannot allocate note list");
+        listing->notes = notes;
+        listing->capacity = capacity;
+    }
+    size_t length = strlen(name) + 1;
+    char *copy = malloc(length);
     if (!copy) return fail(store, NOTE_NO_MEMORY, "Cannot allocate note filename");
-    memcpy(copy, name, length + 1);
-    names = (char **)realloc(list->names, (list->count + 1) * sizeof(*names));
-    if (!names) { free(copy); return fail(store, NOTE_NO_MEMORY, "Cannot allocate note list"); }
-    list->names = names;
-    list->names[list->count++] = copy;
+    memcpy(copy, name, length);
+    listing->notes[listing->count++] = (ListedNote){copy, modified_ms};
     return NOTE_OK;
 }
 
 static int compare_names(const void *a, const void *b) {
-    return strcmp(*(char *const *)a, *(char *const *)b);
+    return strcmp(((const ListedNote *)a)->name, ((const ListedNote *)b)->name);
+}
+
+static NoteResult finish_listing(NoteStore *store, NoteListing *listing, NoteList *list, NoteResult result) {
+    if (result == NOTE_OK && listing->count) {
+        char **names = malloc(listing->count * sizeof(*names));
+        int64_t *times = malloc(listing->count * sizeof(*times));
+        if (names && times) {
+            qsort(listing->notes, listing->count, sizeof(*listing->notes), compare_names);
+            for (size_t i = 0; i < listing->count; i++) {
+                names[i] = listing->notes[i].name;
+                times[i] = listing->notes[i].modified_ms;
+            }
+            *list = (NoteList){names, listing->count, times};
+        } else {
+            free(names); free(times);
+            result = fail(store, NOTE_NO_MEMORY, "Cannot allocate note list");
+        }
+    }
+    if (result != NOTE_OK) {
+        for (size_t i = 0; i < listing->count; i++) free(listing->notes[i].name);
+    }
+    free(listing->notes);
+    return result == NOTE_OK ? success(store) : result;
 }
 
 void note_store_list_free(NoteList *list) {
     if (!list) return;
     for (size_t i = 0; i < list->count; ++i) free(list->names[i]);
     free(list->names);
-    list->names = NULL;
-    list->count = 0;
+    free(list->modified_ms);
+    *list = (NoteList){0};
 }
 
 #ifdef _WIN32
@@ -328,6 +368,13 @@ void note_store_destroy(NoteStore *store) {
     if (store) { store->internal = NULL; store->error[0] = 0; }
 }
 
+static int64_t windows_modified_ms(FILETIME time) {
+    uint64_t ticks = ((uint64_t)time.dwHighDateTime << 32) | time.dwLowDateTime;
+    /* FILETIME counts 100 ns since 1601. Divide before subtracting the epoch
+     * difference to retain all valid values, including pre-1970 timestamps. */
+    return (int64_t)(ticks / 10000) - INT64_C(11644473600000);
+}
+
 static int ordinary_file(HANDLE file) {
     BY_HANDLE_FILE_INFORMATION info;
     return GetFileInformationByHandle(file, &info) && !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
@@ -341,7 +388,8 @@ NoteResult note_store_list(NoteStore *store, NoteList *list) {
     NoteResult result = NOTE_OK;
     DWORD last_error;
     if (!list) return fail(store, NOTE_IO_ERROR, "Missing note list output");
-    list->names = NULL; list->count = 0;
+    *list = (NoteList){0};
+    NoteListing listing = {0};
     if (!store || !(state = (StoreState *)store->internal)) return fail(store, NOTE_IO_ERROR, "Note storage is not open");
     pattern = joined(state, L"*");
     if (!pattern) return fail(store, NOTE_NO_MEMORY, "Cannot allocate list path");
@@ -356,16 +404,14 @@ NoteResult note_store_list(NoteStore *store, NoteList *list) {
         if (found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         name = utf8(found.cFileName);
         if (!name) { result = fail(store, NOTE_NO_MEMORY, "Cannot convert note filename"); break; }
-        if (note_store_valid_name(name)) result = add_name(store, list, name);
+        if (note_store_valid_name(name)) result = add_name(store, &listing, name, windows_modified_ms(found.ftLastWriteTime));
         free(name);
         if (result != NOTE_OK) break;
     } while (FindNextFileW(search, &found));
     last_error = GetLastError();
     FindClose(search);
     if (result == NOTE_OK && last_error != ERROR_NO_MORE_FILES) result = windows_error(store, "Cannot finish listing notes", last_error);
-    if (result != NOTE_OK) { note_store_list_free(list); return result; }
-    if (list->count > 1) qsort(list->names, list->count, sizeof(*list->names), compare_names);
-    return success(store);
+    return finish_listing(store, &listing, list, result);
 }
 
 static NoteResult read_file(NoteStore *store, const char *name, char **data, size_t *size,int asset,size_t limit,int *truncated) {
@@ -446,11 +492,25 @@ static NoteResult create_file(NoteStore *store, const char *name, const void *da
     return result == NOTE_OK ? success(store) : result;
 }
 
-static NoteResult check_windows_target(NoteStore *store, const wchar_t *path) {
-    DWORD attributes = GetFileAttributesW(path);
-    if (attributes == INVALID_FILE_ATTRIBUTES) return windows_error(store, "Cannot inspect note", GetLastError());
-    if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return fail(store, NOTE_IO_ERROR, "Note must be a regular file, not a link");
+static NoteResult check_windows_target(NoteStore *store, const wchar_t *path, int64_t *modified_ms) {
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &info))
+        return windows_error(store, "Cannot inspect note", GetLastError());
+    if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        return fail(store, NOTE_IO_ERROR, "Note must be a regular file, not a link");
+    if (modified_ms) *modified_ms = windows_modified_ms(info.ftLastWriteTime);
     return NOTE_OK;
+}
+
+NoteResult note_store_modified_ms(NoteStore *store, const char *name, int64_t *modified_ms) {
+    NoteResult result = validate(store, name);
+    if (result != NOTE_OK) return result;
+    if (!modified_ms) return fail(store, NOTE_IO_ERROR, "Missing modification time output");
+    wchar_t *path = note_path((StoreState *)store->internal, name);
+    if (!path) return fail(store, NOTE_NO_MEMORY, "Cannot allocate note path");
+    result = check_windows_target(store, path, modified_ms);
+    free(path);
+    return result == NOTE_OK ? success(store) : result;
 }
 
 static NoteResult save_file(NoteStore *store, const char *name, const void *data, size_t size,int exporting,int allow_create) {
@@ -463,7 +523,7 @@ static NoteResult save_file(NoteStore *store, const char *name, const void *data
     state = (StoreState *)store->internal;
     path = note_path(state, name);
     if (!path) return fail(store, NOTE_NO_MEMORY, "Cannot allocate note path");
-    result = check_windows_target(store, path);
+    result = check_windows_target(store, path, NULL);
     if(allow_create && result==NOTE_NOT_FOUND) result=NOTE_OK;
     if (result != NOTE_OK) { free(path); return result; }
     for (unsigned attempt = 0; attempt < 256; ++attempt) {
@@ -482,7 +542,7 @@ static NoteResult save_file(NoteStore *store, const char *name, const void *data
     result = windows_write(store, file, data, size);
     if (!CloseHandle(file) && result == NOTE_OK) result = windows_error(store, "Cannot close temporary note", GetLastError());
     if(result==NOTE_OK) {
-        result=check_windows_target(store,path);
+        result=check_windows_target(store,path,NULL);
         if(allow_create && result==NOTE_NOT_FOUND)
             result=MoveFileExW(temporary,path,MOVEFILE_WRITE_THROUGH)?NOTE_OK:windows_error(store,"Cannot install note",GetLastError());
         else if(result==NOTE_OK && !ReplaceFileW(path,temporary,NULL,0,NULL,NULL))
@@ -499,7 +559,7 @@ NoteResult note_store_delete(NoteStore *store, const char *name) {
     if (result != NOTE_OK) return result;
     path = note_path((StoreState *)store->internal, name);
     if (!path) return fail(store, NOTE_NO_MEMORY, "Cannot allocate note path");
-    result = check_windows_target(store, path);
+    result = check_windows_target(store, path, NULL);
     if (result == NOTE_OK && !DeleteFileW(path)) result = windows_error(store, "Cannot delete note", GetLastError());
     free(path);
     return result == NOTE_OK ? success(store) : result;
@@ -558,6 +618,26 @@ void note_store_destroy(NoteStore *store) {
     if (store) { store->internal = NULL; store->error[0] = 0; }
 }
 
+static int64_t posix_modified_ms(const struct stat *info) {
+#ifdef __APPLE__
+    struct timespec time = info->st_mtimespec;
+#else
+    struct timespec time = info->st_mtim;
+#endif
+    int64_t millis = time.tv_nsec / 1000000;
+#ifdef __EMSCRIPTEN__
+    /* MEMFS pairs floor(seconds) with a signed JavaScript ms remainder. */
+    if (millis < 0) millis += 1000;
+#endif
+    int64_t seconds = time.tv_sec;
+    if (seconds >= 0)
+        return seconds > (INT64_MAX - millis) / 1000 ? INT64_MAX : seconds * 1000 + millis;
+    /* Scale from the following second so INT64_MIN remains representable. */
+    if (seconds + 1 < INT64_MIN / 1000) return INT64_MIN;
+    int64_t next = (seconds + 1) * 1000, delta = 1000 - millis;
+    return next < INT64_MIN + delta ? INT64_MIN : next - delta;
+}
+
 NoteResult note_store_list(NoteStore *store, NoteList *list) {
     StoreState *state;
     DIR *directory;
@@ -565,7 +645,8 @@ NoteResult note_store_list(NoteStore *store, NoteList *list) {
     NoteResult result = NOTE_OK;
     int fd;
     if (!list) return fail(store, NOTE_IO_ERROR, "Missing note list output");
-    list->names = NULL; list->count = 0;
+    *list = (NoteList){0};
+    NoteListing listing = {0};
     if (!store || !(state = (StoreState *)store->internal)) return fail(store, NOTE_IO_ERROR, "Note storage is not open");
     fd = openat(state->directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return posix_error(store, "Cannot open note list");
@@ -582,13 +663,11 @@ NoteResult note_store_list(NoteStore *store, NoteList *list) {
             result = posix_error(store, "Cannot inspect note"); break;
         }
         if (!S_ISREG(info.st_mode)) continue;
-        result = add_name(store, list, entry->d_name);
+        result = add_name(store, &listing, entry->d_name, posix_modified_ms(&info));
         if (result != NOTE_OK) break;
     }
     if (closedir(directory) != 0 && result == NOTE_OK) result = posix_error(store, "Cannot close note list");
-    if (result != NOTE_OK) { note_store_list_free(list); return result; }
-    if (list->count > 1) qsort(list->names, list->count, sizeof(*list->names), compare_names);
-    return success(store);
+    return finish_listing(store, &listing, list, result);
 }
 
 static NoteResult read_file(NoteStore *store, const char *name, char **data, size_t *size,int asset,size_t limit,int *truncated) {
@@ -678,6 +757,17 @@ static NoteResult check_posix_target(NoteStore *store, const char *name, struct 
     if (fstatat(((StoreState *)store->internal)->directory, name, info, AT_SYMLINK_NOFOLLOW) != 0) return posix_error(store, "Cannot inspect note");
     if (!S_ISREG(info->st_mode)) return fail(store, NOTE_IO_ERROR, "Note must be a regular file, not a link");
     return NOTE_OK;
+}
+
+NoteResult note_store_modified_ms(NoteStore *store, const char *name, int64_t *modified_ms) {
+    NoteResult result = validate(store, name);
+    if (result != NOTE_OK) return result;
+    if (!modified_ms) return fail(store, NOTE_IO_ERROR, "Missing modification time output");
+    struct stat info;
+    result = check_posix_target(store, name, &info);
+    if (result != NOTE_OK) return result;
+    *modified_ms = posix_modified_ms(&info);
+    return success(store);
 }
 
 static NoteResult save_file(NoteStore *store, const char *name, const void *data, size_t size,int exporting,int allow_create) {

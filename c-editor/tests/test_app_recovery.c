@@ -33,8 +33,14 @@ int main(int argc,char **argv){
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);_CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
 #endif
     assert(argc>=3);char root[2048];SDL_snprintf(root,sizeof root,"%s/run-%llu",argv[1],(unsigned long long)SDL_GetPerformanceCounter());
+    NoteStore base_store={0}; assert(note_store_init(&base_store,root)==NOTE_OK); note_store_destroy(&base_store);
+    CeAppearanceStore legacy={0}; assert(ce_appearance_open(&legacy,root));
+    const char older[]="{\"version\":1,\"fontPoints\":20,\"dark\":false}";
+    assert(note_store_upsert(&legacy.sidecar,"appearance.json",older,sizeof older-1)==NOTE_OK);
+    ce_appearance_close(&legacy);
     void *state=NULL;char *args[]={"recovery-test","--notes",root,"--font",argv[2]};assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE);App *a=state;
     const char *old="<h1>备份文章</h1><p>完整的正文</p>";assert(note_store_create(&a->store,"backup.json",old,strlen(old))==NOTE_OK);assert(refresh_files(a));open_note(a,"backup.json");assert(a->active&&!strcmp(a->active,"backup.json"));
+    assert(!a->sort_modified);
     choose_writing_appearance(a);
     strcpy(a->article_info.folder,"博客");strcpy(a->article_info.tags,"历史,恢复");a->article_info.goal=1800;a->article_info.goal_words=true;a->article_info.pinned=true;assert(manager_save_info(a));
     assert(ce_writing_snapshot(&a->writing_store,a->active,"<p>之前的段落</p>",(int64_t)time(NULL)));assert(note_store_create(&a->store,"deleted.json","<p>deleted</p>",14)==NOTE_OK);assert(ce_writing_trash_note(&a->writing_store,&a->store,"deleted.json",(int64_t)time(NULL)));
@@ -43,6 +49,7 @@ int main(int argc,char **argv){
     const char *synopsis="待核对渡口名称";
     assert(ce_writing_article_set_synopsis(&a->writing_store,a->active,synopsis));
     unsigned char *zip=NULL;size_t size=0;char error[256];assert(ce_workspace_backup(a->notes_root,&zip,&size,error,sizeof error));
+    manager_show(a,0); manager_action(a,MAN_SORT); manager_close(a); assert(a->sort_modified);
     assert(ce_writing_article_set_synopsis(&a->writing_store,a->active,"修改后的提要"));
     assert(edit_replace(a,0,ce_document_length(a->doc),"after backup"));sync_view(a);mark_changed(a);assert(save_document(a));char *current_root=copy_string(a->notes_root);char *relative=NULL,*restored=NULL;assert(ce_workspace_restore_stage(a->base_notes_root,zip,size,&relative,&restored,error,sizeof error));
     /* A valid ZIP containing an invalid document cannot activate. */
@@ -56,11 +63,13 @@ int main(int argc,char **argv){
     assert(!a->recovery.busy&&!strcmp(a->notes_root,current_root)&&!strcmp(ce_document_text(a->doc),"after backup"));assert(ce_workspace_resolve(a->base_notes_root,&resolved,error,sizeof error)&&!strcmp(resolved,current_root));free(resolved);
     assert(recovery_activate(a,relative,restored));assert(!a->recovery.busy&&!strcmp(a->notes_root,restored)&&strcmp(a->notes_root,current_root));assert(strstr(ce_document_text(a->doc),"备份文章\n完整的正文")&&a->article_info.goal==1800&&a->article_info.goal_words&&a->article_info.pinned&&!strcmp(a->article_info.folder,"博客"));unsigned char *pixels=NULL;size_t pixel_size=0;assert(ce_image_store_read(&a->images.store,image_uri,&pixels,&pixel_size)&&pixel_size==sizeof image_png&&!memcmp(pixels,image_png,pixel_size));free(pixels);
     check_writing_appearance(a);
+    assert(a->sort_modified);
     assert(a->history.count==1 && !history_available(a,-1) && !history_available(a,1));
     CeArchiveList records={0};assert(ce_writing_archive_list(&a->writing_store,true,NULL,&records)&&records.count==1);ce_writing_archive_list_free(&records);assert(ce_workspace_resolve(a->base_notes_root,&resolved,error,sizeof error)&&!strcmp(resolved,restored));free(resolved);
     assert(!strcmp(ce_writing_article_synopsis(&a->writing_store,a->active),synopsis));
     char *original_data=NULL;size_t original_size=0;NoteStore original={0};assert(note_store_init(&original,current_root)==NOTE_OK);assert(note_store_read(&original,"backup.json",&original_data,&original_size)==NOTE_OK&&strstr(original_data,"after backup"));free(original_data);note_store_destroy(&original);
     SDL_AppQuit(a,SDL_APP_SUCCESS);state=NULL;assert(SDL_AppInit(&state,5,args)==SDL_APP_CONTINUE);a=state;check_writing_appearance(a);
+    assert(a->sort_modified);
     action(a,ACT_TYPEWRITER); assert(a->typewriter && a->typewriter_band==1);
     assert(!strcmp(a->notes_root,restored));open_note(a,"backup.json");assert(strstr(ce_document_text(a->doc),"完整的正文")&&a->article_info.goal==1800&&a->article_info.goal_words);SDL_AppQuit(a,SDL_APP_SUCCESS);
     free(current_root);free(relative);free(restored);free(zip);puts("History diff, rejected invalid recovery, durable workspace activation and restart passed");return 0;

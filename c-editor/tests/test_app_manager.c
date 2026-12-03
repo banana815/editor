@@ -21,7 +21,7 @@ static void finger(App *a,Uint32 type,float x,float y) {
     assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
 }
 static void focus_key(App *a,SDL_Keycode key,SDL_Keymod mod) {
-    SDL_Event e={0}; e.type=SDL_EVENT_KEY_DOWN; e.key.key=key; e.key.mod=mod;
+    SDL_Event e; SDL_zero(e); e.type=SDL_EVENT_KEY_DOWN; e.key.key=key; e.key.mod=mod;
     e.key.windowID=SDL_GetWindowID(a->window);
     assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
 }
@@ -56,7 +56,7 @@ static void focus_controls(App *a) {
     /* Composition replaces the selection, so the displayed paragraph is
      * longer than its committed version until the IME confirms or cancels. */
     CeBlockInfo block; assert(ce_document_block_at(a->doc,(size_t)at,&block));
-    SDL_Event e={0}; e.type=SDL_EVENT_TEXT_EDITING; e.edit.text="输入中";
+    SDL_Event e; SDL_zero(e); e.type=SDL_EVENT_TEXT_EDITING; e.edit.text="输入中";
     assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE && a->edit->composition_snapshot);
     focus_key(a,SDLK_F8,SDL_KMOD_SHIFT);
     assert(a->paragraph_focus && rich_prepare(a,a->edit));
@@ -136,6 +136,7 @@ static void article_synopsis_checks(App *a) {
 #include "list_stats_panel_checks.inc"
 #include "list_goal_controls_checks.inc"
 #include "saved_filters_panel_checks.inc"
+#include "article_sort_checks.inc"
 int main(int argc,char **argv) {
 #ifdef _WIN32
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);_CrtSetReportFile(_CRT_ASSERT,_CRTDBG_FILE_STDERR);
@@ -202,5 +203,6 @@ int main(int argc,char **argv) {
     article_list_view_checks(a);
     sidebar_touch_test(a);
     article_navigation_checks(a);
+    article_sort_checks(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS);puts("Article metadata, filters, history preview/undo, trash restore and goals passed");return 0;
 }

@@ -46,7 +46,7 @@ static bool recovery_prepare(RecoveryActivation *p,const char *root) {
     char *json=NULL;size_t size=0;NoteResult read=note_store_read(&p->library_store,"library.json",&json,&size);
     if(read!=NOTE_NOT_FOUND){CeZoteroLibrary library={0};bool ok=read==NOTE_OK&&!memchr(json,0,size)&&ce_zotero_cache_import(json,&library,a->edit_error,sizeof a->edit_error)&&ce_library_panel_replace(&p->library,&library);free(json);ce_zotero_library_free(&library);if(!ok)return false;}
     size_t count=0;
-    if(!article_rows(&p->files,&p->writing,"","",0,0,&p->visible,&count))return false;
+    if(!article_rows(&p->files,&p->writing,"","",0,0,false,&p->visible,&count))return false;
     if(count){p->active=copy_string(p->files.names[p->visible[0].file]);char *data=NULL;if(!p->active||note_store_read(&p->notes,p->active,&data,&size)!=NOTE_OK)return false;
         bool ok=ce_document_import(p->document,data,CE_FORMAT_AUTO,a->edit_error,sizeof a->edit_error);free(data);if(!ok)return false;
         char *original=ce_document_export_json(p->document);if(!original)return false;
@@ -54,6 +54,7 @@ static bool recovery_prepare(RecoveryActivation *p,const char *root) {
         if(processed){const char *replacement=ce_citation_prepared_json(ce_citation_session_prepared(p->session));p->normalized=strcmp(original,replacement)!=0;ok=ce_document_import(p->document,replacement,CE_FORMAT_JSON,a->edit_error,sizeof a->edit_error);}free(original);if(!ok)return false;
         if(!ce_writing_article_get(&p->writing,p->active,&p->article))return false;
     }
+    if(a->sort_modified) article_sort_recent(&p->files,p->visible,count);
     ce_document_mark_saved(p->document);p->edit=EditBox_Create(a->window,a->renderer,a->engine,a->writing_font,&a->edit->rect);
     if(!p->edit||!EditBox_SetText(p->edit,ce_document_text(p->document)))return false;EditBox_SetLayout(p->edit,&rich_hooks,a);
     size_t base_len=strlen(a->base_notes_root);const char *old="";

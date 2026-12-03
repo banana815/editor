@@ -2,7 +2,7 @@
  * source bytes; previewing never touches the active model or its savepoint. */
 enum { MAN_FOLDER, MAN_TAGS, MAN_PIN, MAN_STATUS, MAN_GOAL, MAN_PARAGRAPH,
        MAN_HISTORY, MAN_TRASH, MAN_NEW_FOLDER, MAN_FOLDERS, MAN_TAG_FILTER,
-       MAN_STATUS_FILTER, MAN_CLEAR_FILTER, MAN_RESTORE, MAN_DIFF, MAN_BACKUP, MAN_RECOVER, MAN_MATERIAL_FILTER, MAN_SAVED_FILTERS };
+       MAN_STATUS_FILTER, MAN_CLEAR_FILTER, MAN_RESTORE, MAN_DIFF, MAN_BACKUP, MAN_RECOVER, MAN_MATERIAL_FILTER, MAN_SAVED_FILTERS, MAN_SORT };
 static bool manager_ready(App *a) {
     if(a->writing_store.ready) return true;
     if(ce_writing_store_open(&a->writing_store,a->notes_root)) return true;
@@ -31,11 +31,23 @@ static bool article_collect_row(size_t file,const CeArticleInfo *info,void *cont
     char *folder=*info->folder?copy_string(info->folder):NULL;
     if(*info->folder && !folder) return false;
     size_t row=info->pinned?b->pinned++:--b->back;
-    b->rows[row]=(ArticleRow){file,folder,(unsigned char)info->status,info->pinned,info->material};
+    b->rows[row]=(ArticleRow){file,folder,(unsigned char)info->status,info->pinned,info->material,0};
     return true;
 }
+static int article_recent_order(const void *left,const void *right) {
+    const ArticleRow *a=left,*b=right;
+    if(a->pinned!=b->pinned) return a->pinned?-1:1;
+    if(a->modified_ms!=b->modified_ms) return a->modified_ms>b->modified_ms?-1:1;
+    /* NoteStore indices are already in stable filename order. */
+    return a->file<b->file?-1:a->file>b->file;
+}
+static void article_sort_recent(const NoteList *files,ArticleRow *rows,size_t count) {
+    if(!files->modified_ms) return;
+    for(size_t i=0;i<count;i++) rows[i].modified_ms=files->modified_ms[rows[i].file];
+    if(count>1) qsort(rows,count,sizeof *rows,article_recent_order);
+}
 static bool article_rows(const NoteList *files,CeWritingStore *store,const char *folder,
-                         const char *tag,int status,int material_filter,ArticleRow **rows,size_t *count) {
+                         const char *tag,int status,int material_filter,bool recent,ArticleRow **rows,size_t *count) {
     ArticleRow *next=calloc(files->count?files->count:1,sizeof *next);
     if(!next) return false;
     ArticleRowBuilder b={next,folder,tag,status,material_filter,0,files->count};
@@ -50,22 +62,27 @@ static bool article_rows(const NoteList *files,CeWritingStore *store,const char 
         ArticleRow saved=next[left]; next[left]=next[right]; next[right]=saved;
     }
     memmove(next+b.pinned,next+b.back,ordinary*sizeof *next);
-    *rows=next; *count=b.pinned+ordinary; return true;
+    size_t used=b.pinned+ordinary;
+    if(recent) article_sort_recent(files,next,used);
+    *rows=next; *count=used; return true;
 }
 static size_t article_find_row(const NoteList *files,const ArticleRow *rows,size_t count,const char *name) {
     if(name) for(size_t i=0;i<count;i++) if(!strcmp(files->names[rows[i].file],name)) return i;
     return SIZE_MAX;
 }
+static float *article_scroll_position(App *a) {
+    if(a->focus && a->outline_keyboard) return &a->outline_focus_scroll;
+    if(!a->focus && a->outline) return &a->outline_article_scroll;
+    return &a->sidebar_scroll;
+}
 static bool manager_filter_rows(App *a,const NoteList *previous) {
     ArticleRow *next=NULL; size_t count=0;
     CeWritingStore *store=manager_ready(a)?&a->writing_store:NULL;
-    if(!article_rows(&a->files,store,a->folder_filter,a->tag_filter,a->status_filter,a->material_filter,&next,&count)) {
+    if(!article_rows(&a->files,store,a->folder_filter,a->tag_filter,a->status_filter,a->material_filter,a->sort_modified,&next,&count)) {
         message(a,"无法更新文章列表"); return false;
     }
     ArticleNavigation *nav=&a->article_nav;
-    float *scroll=&a->sidebar_scroll;
-    if(a->focus && a->outline_keyboard) scroll=&a->outline_focus_scroll;
-    else if(!a->focus && a->outline) scroll=&a->outline_article_scroll;
+    float *scroll=article_scroll_position(a);
     size_t first=(size_t)(SDL_max(0,*scroll)/ARTICLE_ROW_HEIGHT);
     if(first<a->visible_count) {
         const char *name=previous->names[a->visible_files[first].file];
@@ -85,6 +102,59 @@ static bool manager_filter_rows(App *a,const NoteList *previous) {
 }
 static bool manager_filter_files(App *a) {
     return manager_filter_rows(a,&a->files);
+}
+static void manager_toggle_sort(App *a) {
+    a->sort_modified=!a->sort_modified;
+    /* Enabling the date view also picks up files changed outside this window. */
+    bool ok=a->sort_modified?refresh_files(a):manager_filter_files(a);
+    if(!ok) { a->sort_modified=!a->sort_modified; return; }
+    *article_scroll_position(a)=0;
+    appearance_save(a); a->redraw=true;
+}
+
+static size_t article_row_after_move(size_t row,size_t from,size_t to) {
+    if(row==from) return to;
+    if(from<row && row<=to) return row-1;
+    if(to<=row && row<from) return row+1;
+    return row;
+}
+
+static void manager_note_saved(App *a,const char *name) {
+    if(!a->sort_modified || !a->files.modified_ms) return;
+    size_t lo=0,hi=a->files.count;
+    while(lo<hi) {
+        size_t mid=lo+(hi-lo)/2;
+        if(strcmp(a->files.names[mid],name)<0) lo=mid+1; else hi=mid;
+    }
+    int64_t stamp;
+    if(lo==a->files.count || strcmp(a->files.names[lo],name) ||
+       note_store_modified_ms(&a->store,name,&stamp)!=NOTE_OK || a->files.modified_ms[lo]==stamp) return;
+    a->files.modified_ms[lo]=stamp;
+    size_t from=0;
+    ArticleRow *rows=a->visible_files;
+    while(from<a->visible_count && rows[from].file!=lo) ++from;
+    if(from==a->visible_count) return;
+    rows[from].modified_ms=stamp;
+    ArticleRow saved=rows[from];
+    size_t to=from;
+    while(to && article_recent_order(&saved,&rows[to-1])<0) --to;
+    if(to==from) {
+        while(to+1<a->visible_count && article_recent_order(&saved,&rows[to+1])>0) ++to;
+        if(to==from) return;
+        memmove(rows+from,rows+from+1,(to-from)*sizeof *rows);
+    } else memmove(rows+to+1,rows+to,(from-to)*sizeof *rows);
+    rows[to]=saved;
+    /* Keep the keyboard candidate and any scrolled reading position attached
+     * to their filenames while a background save moves one row. */
+    if(a->article_nav.keyboard)
+        a->article_nav.selected=article_row_after_move(a->article_nav.selected,from,to);
+    float *scroll=article_scroll_position(a);
+    size_t first=(size_t)(SDL_max(0,*scroll)/ARTICLE_ROW_HEIGHT);
+    if(first && first<a->visible_count) {
+        size_t next=article_row_after_move(first,from,to);
+        *scroll+=((float)next-(float)first)*ARTICLE_ROW_HEIGHT;
+    }
+    a->excerpts.seen=false; a->redraw=true;
 }
 static bool manager_checkpoint(App *a,bool force) {
     if(!a->active) return true;
@@ -235,6 +305,7 @@ static void manager_action(App *a,int action) {
     }
     if(action==MAN_HISTORY) { manager_show(a,1); return; }
     if(action==MAN_TRASH) { manager_show(a,2); return; }
+    if(action==MAN_SORT) { manager_toggle_sort(a); return; }
     if(action==MAN_SAVED_FILTERS) { manager_show(a,MANAGER_SAVED_FILTERS); return; }
     if(action==MAN_FOLDERS) { manager_show(a,3); return; }
     if(action==MAN_NEW_FOLDER) { manager_prompt(a,PROMPT_NEW_FOLDER,""); return; }
@@ -280,6 +351,7 @@ static void manager_layout(App *a) {
         a->manager_buttons[MAN_BACKUP]=(SDL_FRect){x+12+cell+12,84+6*60-a->manager_scroll,cell,52};
         a->manager_buttons[MAN_RECOVER]=(SDL_FRect){x+12,84+7*60-a->manager_scroll,cell,52};
         a->manager_buttons[MAN_SAVED_FILTERS]=(SDL_FRect){x+12,84+8*60-a->manager_scroll,cell,52};
+        a->manager_buttons[MAN_SORT]=(SDL_FRect){x+24+cell,84+8*60-a->manager_scroll,cell,52};
         a->manager_buttons[MAN_MATERIAL_FILTER]=(SDL_FRect){x+12+cell+12,84+7*60-a->manager_scroll,cell,52};
     } else {
         float restore_width=width<360?100:116;
@@ -324,13 +396,14 @@ static void manager_draw(App *a) {
         SDL_Rect clip={(int)a->manager_area.x+8,76,(int)a->manager_area.w-16,(int)a->manager_area.h-72}; SDL_SetRenderClipRect(a->renderer,&clip);
         for(size_t i=0;i<13;i++) { SDL_FRect box=a->manager_buttons[i]; fill(a,box,surface); clipped_label(a,names[i],(SDL_FRect){box.x+8,box.y+12,box.w-16,30},text); }
         const char *types[]={"类型筛选：全部","类型筛选：正文","类型筛选：素材"};
-        const char *extra[]={"备份整个资料库","恢复资料库副本",types[a->material_filter],"常用筛选"};
-        for(int i=MAN_BACKUP;i<=MAN_SAVED_FILTERS;i++) {
+        const char *extra[]={"备份整个资料库","恢复资料库副本",types[a->material_filter],"常用筛选",
+            a->sort_modified?"排序：最近修改":"排序：标题"};
+        for(int i=MAN_BACKUP;i<=MAN_SORT;i++) {
             SDL_FRect box=a->manager_buttons[i];
             fill(a,box,surface);
             clipped_label(a,extra[i-MAN_BACKUP],(SDL_FRect){box.x+8,box.y+12,box.w-16,30},text);
-            if(i==MAN_MATERIAL_FILTER && box.w>=170)
-                small_label(a,"M",(SDL_FRect){box.x+box.w-24,box.y+17,18,22},secondary_ink(a));
+            if((i==MAN_MATERIAL_FILTER || i==MAN_SORT) && box.w>=170)
+                small_label(a,i==MAN_SORT?"S":"M",(SDL_FRect){box.x+box.w-24,box.y+17,18,22},secondary_ink(a));
         }
         SDL_SetRenderClipRect(a->renderer,NULL);
     } else {
@@ -372,9 +445,9 @@ static bool manager_event(App *a,SDL_Event *event) {
     manager_layout(a);
     if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST) a->manager_pointer=false;
     if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) manager_close(a);
-    else if(!a->manager_mode && event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_M &&
+    else if(!a->manager_mode && event->type==SDL_EVENT_KEY_DOWN && (event->key.key==SDLK_M || event->key.key==SDLK_S) &&
             !(event->key.mod&(SDL_KMOD_ALT|SDL_KMOD_CTRL|SDL_KMOD_GUI|SDL_KMOD_SHIFT))) {
-        if(!event->key.repeat) manager_action(a,MAN_MATERIAL_FILTER);
+        if(!event->key.repeat) manager_action(a,event->key.key==SDLK_S?MAN_SORT:MAN_MATERIAL_FILTER);
     } else if(event->type==SDL_EVENT_MOUSE_WHEEL) {
         if(a->manager_mode && contains(a->manager_preview,event->wheel.mouse_x,event->wheel.mouse_y)) a->manager_preview_scroll-=event->wheel.y*40;
         else a->manager_scroll-=event->wheel.y*40;

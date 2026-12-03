@@ -2,6 +2,7 @@
 #define NOTE_STORE_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,7 @@ typedef struct NoteStore {
 typedef struct NoteList {
     char **names;
     size_t count;
+    int64_t *modified_ms; /* Unix milliseconds in the same filename order. */
 } NoteList;
 
 /* Zero-initialize before init; destroy before reinitializing. The caller chooses
@@ -41,6 +43,8 @@ NoteResult note_store_normalize_name(const char *input, char **name);
 
 NoteResult note_store_list(NoteStore *store, NoteList *list);
 void note_store_list_free(NoteList *list);
+/* Inspect a regular note without following links; failure preserves *modified_ms. */
+NoteResult note_store_modified_ms(NoteStore *store, const char *name, int64_t *modified_ms);
 
 /* Returned bytes are NUL-terminated, but size excludes the extra terminator.
  * Content is not transformed or interpreted. Embedded NULs are preserved.

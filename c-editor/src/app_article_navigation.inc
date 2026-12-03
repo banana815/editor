@@ -66,7 +66,7 @@ static void article_list_open(App *a,size_t row) {
     }
     nav->restore_input=true;
     article_list_dismiss(a);
-    article_list_reveal(a,row);
+    article_list_reveal(a,nav->selected);
 }
 
 static void article_list_tick(App *a) {

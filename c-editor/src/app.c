@@ -76,7 +76,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK, ACT_EXPORT_DOCX,
     ACT_LIST_STATS, ACT_SAVED_FILTERS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_SAVE_EXCERPT, ACT_PICKER, ACT_SENTENCE_FOCUS, ACT_COUNT } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
-typedef struct { size_t file; char *folder; unsigned char status; bool pinned,material; } ArticleRow;
+typedef struct { size_t file; char *folder; unsigned char status; bool pinned,material; int64_t modified_ms; } ArticleRow;
 typedef struct {
     size_t selected;
     float focus_scroll;
@@ -240,9 +240,10 @@ typedef struct {
     SavedFiltersPanel saved_filters;
     CeWritingStore writing_store;
     CeArticleInfo article_info;
-    bool manager_open, paragraph_focus, sentence_focus, manager_diff;
+    bool manager_open, paragraph_focus, sentence_focus, manager_diff,sort_modified;
+    char touch_article_name[256];
     int manager_mode, manager_selected, status_filter, material_filter;
-    SDL_FRect manager_area, manager_buttons[19], manager_rows, manager_preview, manager_close;
+    SDL_FRect manager_area, manager_buttons[20], manager_rows, manager_preview, manager_close;
     float manager_scroll, manager_preview_scroll, manager_preview_height;
     CeArchiveList manager_archives;
     char *manager_preview_text, *manager_archive_data, *manager_archive_name;
@@ -330,6 +331,7 @@ static void preview_return_to_writer(App *a);
 static bool manager_ready(App *a);
 static bool manager_filter_files(App *a);
 static bool manager_filter_rows(App *a,const NoteList *previous);
+static void manager_note_saved(App *a,const char *name);
 static void article_list_leave(App *a);
 static void article_list_begin(App *a);
 static void article_list_open(App *a,size_t row);
@@ -675,6 +677,7 @@ static void persistence_complete(bool success, const char *error, void *userdata
         }
         free(current);
     }
+    if(success && a->saving_name) manager_note_saved(a,a->saving_name);
     free(a->saving_name); free(a->saving_snapshot);
     a->saving_name = a->saving_snapshot = NULL;
     a->saving = false;
@@ -2553,6 +2556,9 @@ static bool touch_route(App *a,SDL_Event *event) {
         a->touch_articles=menu<0 && !a->tools && !a->book.open && article_list_visible(a) && !a->library_open && !a->manager_open &&
             !a->search_open && a->prompt_mode==PROMPT_NONE && contains(a->sidebar_area,finger.x,finger.y) &&
             finger.y>=a->sidebar_area.y+SIDEBAR_LIST_TOP;
+        size_t row=a->touch_articles?article_at(a,finger.x,finger.y):SIZE_MAX;
+        SDL_strlcpy(a->touch_article_name,row!=SIZE_MAX?a->files.names[a->visible_files[row].file]:"",
+                    sizeof a->touch_article_name);
         a->touch_articles_moved=false; a->touch_articles_scroll=a->sidebar_scroll;
         a->touch_menu_pressed=menu;
         if(menu<0) a->touch_menu_visible=false;
@@ -2569,7 +2575,8 @@ static bool touch_route(App *a,SDL_Event *event) {
             a->touch_ui_active=false; a->touch_articles=false;
             size_t row=article_at(a,finger.x,finger.y);
             if(list_visible && !a->touch_articles_moved && row!=SIZE_MAX &&
-               row==article_at(a,a->touch.down_x,a->touch.down_y))
+               row==article_at(a,a->touch.down_x,a->touch.down_y) &&
+               !strcmp(a->touch_article_name,a->files.names[a->visible_files[row].file]))
                 article_list_open(a,row);
         }
         return true;

@@ -325,10 +325,6 @@ jobs:
             c-editor/build-web/THIRD_PARTY.md
             c-editor/build-web/licenses/
             c-editor/build-web/*validation.png
-            c-editor/build-web/browser-library-*.png
-            c-editor/build-web/browser-library-*.json
-            c-editor/build-web/browser-writing-*.png
-            c-editor/build-web/browser-writing-*.json
-            c-editor/build-web/browser-longform-*.png
-            c-editor/build-web/browser-longform-*.json
+            c-editor/build-web/browser-*.png
+            c-editor/build-web/browser-*.json
           if-no-files-found: error

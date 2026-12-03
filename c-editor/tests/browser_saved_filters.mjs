@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
-import {join,posix} from 'node:path';
+import {join} from 'node:path';
+import {epubChapterTitles} from './browser_epub.mjs';
 
 export async function checkSavedFilters({cdp,evaluate,rendered,reload,click,tap,key,chooseTool,submit,promptReady,until,durable,
     downloadDir,unzip,screenshot,build,pass,proof}){
@@ -50,11 +51,7 @@ export async function checkSavedFilters({cdp,evaluate,rendered,reload,click,tap,
     await chooseTool('collection');await tab();await tab();await key(' ','Space',32);
     await enter();await enter();await submit(book);const bytes=await until(()=>readFile(join(downloadDir,book+'.epub')),'saved filter anthology downloaded');
     await writeFile(join(build,'browser-saved-filter-scope.epub'),bytes);
-    const archive=unzip(bytes),opf=[...archive.keys()].find(n=>n.endsWith('.opf'));
-    const spine=await evaluate(`(()=>{const d=new DOMParser().parseFromString(${JSON.stringify(archive.get(opf).toString())},'application/xml');
-        return [...d.querySelectorAll('itemref')].map(r=>d.getElementById(r.getAttribute('idref')).getAttribute('href'));})()`);
-    const titles=[];for(const href of spine){const chapter=archive.get(posix.join(posix.dirname(opf),href));
-        titles.push(await evaluate(`new DOMParser().parseFromString(${JSON.stringify(chapter.toString())},'application/xml').querySelector('title').textContent`));}
+    const titles=await epubChapterTitles(unzip(bytes),evaluate);
     assert.deepEqual(titles,[title,future]);await expectStored(combination);
 
     // Apply the same persisted selection on a narrow screen with actual touch.

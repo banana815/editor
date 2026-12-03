@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
 import {join,posix} from 'node:path';
 
+export async function epubChapterTitles(entries,evaluate) {
+    const read=(path,query)=>evaluate(`(()=>{
+        const doc=new DOMParser().parseFromString(${JSON.stringify(entries.get(path).toString('utf8'))},'application/xml');
+        if(doc.querySelector('parsererror'))throw Error(doc.documentElement.textContent);
+        return ${query};
+    })()`);
+    const opf=await read('META-INF/container.xml',"doc.querySelector('rootfile').getAttribute('full-path')");
+    const chapters=await read(opf,`[...doc.querySelectorAll('spine itemref')].map(ref=>
+        doc.getElementById(ref.getAttribute('idref')).getAttribute('href'))`);
+    return Promise.all(chapters.map(href=>read(posix.join(posix.dirname(opf),decodeURIComponent(href)),
+        "doc.querySelector('head title').textContent")));
+}
+
 export async function checkEpubDownload({chooseTool,until,downloadDir,build,unzip,evaluate,image,synopsis,pass,proof}) {
     await chooseTool('epub');
     const bytes=await until(()=>readFile(join(downloadDir,'001 Images.epub')),'EPUB file downloaded');

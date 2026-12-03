@@ -44,7 +44,7 @@ int main(void) {
     manuscript_title_spans();
     char *names[]={"in River.txt","river bend.json","RIVER.md","riveRS.TXT","River.JSON","up river.md",
         "河岸.River.md","河岸手记.md",".md","  .txt","Résumé.md","Résumé.TXT","aaaab.md"};
-    NoteList files={names,sizeof names/sizeof names[0]};
+    NoteList files={.names=names,.count=sizeof names/sizeof names[0]};
     expect(&files,NULL,names[2],names[5],(size_t[]){5,0,1,3,4,6,7,8,9,10,11,12,2},13);
     expect(&files,"",names[2],names[2],(size_t[]){0,1,3,4,5,6,7,8,9,10,11,12,2},13);
     expect(&files,"",names[0],"missing.md",(size_t[]){1,2,3,4,5,6,7,8,9,10,11,12,0},13);
@@ -64,7 +64,7 @@ int main(void) {
 
     char *journals[]={"旧河岸的 Winter 手记.md","河岸 手记.md","河岸 手记 · Winter.md",
         "手记：河岸.md","河岸 · Winter field notes 手记.md","西河岸 手记.md"};
-    NoteList journal={journals,6};
+    NoteList journal={.names=journals,.count=6};
     expect(&journal,"河岸 手记",NULL,NULL,(size_t[]){1,2,5,0,4},5);
     expect(&journal,"岸 winter 手",NULL,NULL,(size_t[]){0,4},2);
     expect(&journal,"河岸 河岸",NULL,NULL,NULL,0);
@@ -73,7 +73,7 @@ int main(void) {
     memset(long_name,'a',sizeof long_name);
     memcpy(long_name+252,".md",4);
     memset(long_query,'A',sizeof long_query);
-    char *single_name[]={long_name}; NoteList single={single_name,1};
+    char *single_name[]={long_name}; NoteList single={.names=single_name,.count=1};
     long_query[252]='\0'; expect(&single,long_query,long_name,NULL,(size_t[]){0},1);
     long_query[252]='A'; long_query[255]='\0'; expect(&single,long_query,NULL,NULL,NULL,0);
     long_query[255]='A'; long_query[257]='\0'; expect(&single,long_query,NULL,NULL,NULL,0);
