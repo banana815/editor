@@ -90,8 +90,9 @@ library intact. CSL JSON retains its original item metadata for citation
 snapshots. SQLite import reads a complete database snapshot in memory; a
 WAL-mode main file is rejected because its missing journal may contain newer
 records. Use a complete standalone backup or CSL JSON export in that case.
-Bibliography formatting is currently labeled approximate; it is not a full
-CSL processor.
+The C processor formats citations and bibliographies from source snapshots using
+pinned APA 7, IEEE 2023 and GB/T 7714-2015 numeric CSL profiles. It reports an
+error if formatting requires an unsupported CSL construct.
 The sidebar's import button also accepts old JSON/HTML notes and text files.
 Validated notes become new JSON copies, retaining formatting and citation
 metadata. Duplicate names receive a numbered suffix instead of replacing an
@@ -119,8 +120,8 @@ and read back the known fixture through the Clipboard API. That opt-in check
 overwrites the clipboard with test text before reading it.
 Additional checks exercise a DPR 3 mobile viewport, actual file-chooser and
 FileReader input, failed/oversized/invalid imports, library search, citation
-pages and multiline quotations, metadata editing with undo/redo, approximate
-bibliography synchronization, and reload followed by JSON export. It also
+pages and multiline quotations, metadata editing with undo/redo, bibliography
+updates across all three pinned styles, and reload followed by JSON export. It also
 checks cached-library recovery, preservation of malformed cache bytes, actual
 JSON/legacy HTML/TXT note import, duplicate-name protection, and directly
 fetchable third-party notices and license provenance.
