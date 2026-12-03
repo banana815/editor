@@ -47,7 +47,7 @@ static ToolSelection *tool_selection_summary(App *a) {
     }
     return s;
 }
-static const ToolCaret *tool_caret_summary(App *a) {
+static ToolCaret *tool_caret_summary(App *a) {
     ToolCaret *c=&a->tool_selection.caret;
     uint64_t revision=ce_document_revision(a->doc);
     if(c->session==a->citation_revision && c->revision==revision && c->cursor==a->edit->cursor) return c;
@@ -57,6 +57,22 @@ static const ToolCaret *tool_caret_summary(App *a) {
         c->can_move_up=block.start>0;
         c->can_move_down=block.end<ce_document_length(a->doc);
         c->image=block.kind==CE_BLOCK_IMAGE;
+    }
+    return c;
+}
+static const ToolCaret *tool_sentence(App *a) {
+    ToolCaret *c=tool_caret_summary(a);
+    if(c->sentence_checked) return c;
+    c->sentence_checked=true;
+    CeBlockInfo block;
+    if(!ce_document_block_at(a->doc,(size_t)c->cursor,&block)) return c;
+    switch(block.kind) {
+        case CE_BLOCK_PARAGRAPH: case CE_BLOCK_HEADING: case CE_BLOCK_BULLET:
+        case CE_BLOCK_ORDERED: case CE_BLOCK_QUOTE: case CE_BLOCK_CODE:
+            ce_sentence_selection(ce_document_text(a->doc),block.start,block.end,
+                                  (size_t)c->cursor,&c->sentence_start,&c->sentence_end);
+            break;
+        default: break;
     }
     return c;
 }
@@ -96,6 +112,12 @@ static ToolState tool_state(App *a,Action which) {
     }
     if(!a->active || !a->doc || !a->edit) return TOOL_DISABLED;
     switch(which) {
+        case ACT_SELECT_SENTENCE: {
+            bool writing=a->tools?a->tools_restore_input:a->edit->has_focus;
+            if(!writing || a->edit->composition_snapshot || a->edit->composition_length) return TOOL_DISABLED;
+            const ToolCaret *range=tool_sentence(a);
+            return range->sentence_start<range->sentence_end?TOOL_OFF:TOOL_DISABLED;
+        }
         case ACT_SAVE_EXCERPT: {
             bool writing=a->tools?a->tools_restore_input:a->edit->has_focus;
             size_t start,end; get_selection(a,&start,&end);

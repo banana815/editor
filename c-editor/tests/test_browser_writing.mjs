@@ -11,6 +11,7 @@ import {checkListStatistics} from './browser_list_statistics.mjs';
 import {checkListGoals} from './browser_list_goals.mjs';
 import {checkSaveExcerpt} from './browser_save_excerpt.mjs';
 import {checkSentenceFocus} from './browser_sentence_focus.mjs';
+import {checkSelectSentence} from './browser_select_sentence.mjs';
 import {checkManuscriptGeometry} from './browser_manuscript_geometry.mjs';
 import {browserTools,toolsTargets} from './browser_tools.mjs';
 import {createHash} from 'node:crypto';
@@ -632,6 +633,7 @@ try {
         promptReady,raw,durable,paintedInk,screenshot,proof,pass});
     await checkSentenceFocus({cdp,evaluate,rendered,reload,activeArticle,until,key,tap,chooseTool,
         durable,raw,screenshot,proof,pass});
+    await checkSelectSentence({cdp,evaluate,rendered,reload,activeArticle,key,tap,click,saved,durable,screenshot,pass,proof});
     assert.deepEqual(exceptions,[]);assert.deepEqual(dialogs,[]);
     assert.deepEqual(await hashes(),proof.artifacts);proof.completed=new Date().toISOString();
     await writeFile(join(build,'browser-writing-proof.json'),JSON.stringify(proof,null,2));

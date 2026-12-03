@@ -45,6 +45,40 @@ static void sentences(const char *const *parts, size_t count) {
     }
 }
 
+/* A sentence's assigned caret range can include whitespace on either edge.
+ * Check that every valid caret in that range selects precisely the content. */
+static void rewrites(const char *before, const char *leading, const char *content,
+                     const char *trailing, const char *after) {
+    char text[512];
+    const char *outside = "段外。\n";
+    int written = snprintf(text,sizeof text,"%s%s%s%s%s%s\n下一段",outside,before,leading,content,trailing,after);
+    assert(written >= 0 && (size_t)written < sizeof text);
+    size_t start = strlen(outside), begin = start + strlen(before);
+    size_t expected = begin + strlen(leading), stop = expected + strlen(content);
+    size_t boundary = stop + strlen(trailing), end = boundary + strlen(after);
+    for (size_t caret = begin; caret < boundary || (caret == boundary && boundary == end); ++caret) {
+        size_t first = 111, last = 222;
+        bool valid = caret == end || ((unsigned char)text[caret] & 0xc0) != 0x80;
+        if (!valid || !*content) {
+            assert(!ce_sentence_selection(text,start,end,caret,&first,&last) && first == 111 && last == 222);
+        } else {
+            assert(ce_sentence_selection(text,start,end,caret,&first,&last) && first == expected && last == stop);
+        }
+    }
+}
+
+static void check_sentence_selection(void) {
+    rewrites("", "　 ", "“雾浓了！”", "", "  下一句。");
+    rewrites("First?", "\t ", "Dr. Li paid 3.14.", "", " Next.");
+    rewrites("甲。", "　", "？！", "", " 乙。");
+    rewrites("上句！", " ", "👩‍💻读到省略号……」", "　\t", "");
+    rewrites("", "\t", "没有标点的 café", " 　 ", "");
+    rewrites("", "", "", "", "");
+    rewrites("", "　 \t", "", "", "");
+    size_t first = 11, last = 22;
+    assert(!ce_sentence_selection("x",0,1,2,&first,&last) && first == 11 && last == 22);
+}
+
 static void check_sentences(void) {
     const char *chinese[] = {"  「海上🌊？！』」", "下雨。", "　等一等……", "👩‍💻出发！"};
     const char *closing[] = {"“真的！”。", "〔回来了？〕", "  她点头。  "};
@@ -70,6 +104,7 @@ static void check_sentences(void) {
 
 int main(void) {
     check_sentences();
+    check_sentence_selection();
     for (utf8proc_int32_t cp = 0; cp <= 0x10ffff; ++cp) {
         if (cp >= 0xd800 && cp <= 0xdfff) continue;
         utf8proc_uint8_t bytes[4];

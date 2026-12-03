@@ -9,7 +9,8 @@ typedef enum { TOOL_OFF, TOOL_ON, TOOL_MIXED, TOOL_DISABLED } ToolState;
 typedef struct {
     uint64_t revision,session;
     int cursor;
-    bool can_move_up,can_move_down,image;
+    bool can_move_up,can_move_down,image,sentence_checked;
+    size_t sentence_start,sentence_end;
 } ToolCaret;
 typedef struct {
     uint64_t revision,session;

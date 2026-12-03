@@ -151,6 +151,7 @@ static void test_longform_input(App *a) {
 }
 #include "line_marker_checks.inc"
 #include "sentence_focus_checks.inc"
+#include "select_sentence_checks.inc"
 #include "writing_layout_controls_checks.inc"
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
@@ -164,6 +165,7 @@ int main(int argc,char **argv) {
     test_failed_heading_preserves_document(a); test_longform_input(a);
     test_line_marker(a);
     test_sentence_focus(a);
+    test_select_sentence(a);
     test_writing_layout_controls(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); puts("application writing commands passed"); return 0;
 }

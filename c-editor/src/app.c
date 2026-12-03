@@ -74,7 +74,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK, ACT_EXPORT_DOCX,
-    ACT_LIST_STATS, ACT_SAVED_FILTERS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_SAVE_EXCERPT, ACT_PICKER, ACT_SENTENCE_FOCUS, ACT_COUNT } Action;
+    ACT_LIST_STATS, ACT_SAVED_FILTERS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_SAVE_EXCERPT, ACT_PICKER, ACT_SENTENCE_FOCUS, ACT_SELECT_SENTENCE, ACT_COUNT } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned,material; int64_t modified_ms; } ArticleRow;
 typedef struct {
@@ -1093,6 +1093,17 @@ static void action(App *a, Action which) {
         return;
     }
     if (which == ACT_EXPORT_BOOK) { book_picker_begin(a); return; }
+    if(which==ACT_SELECT_SENTENCE) {
+        if(tool_state(a,which)==TOOL_DISABLED) return;
+        const ToolCaret *range=tool_sentence(a);
+        EditBox *edit=a->edit;
+        /* Keep the caret on the chosen sentence even when it ends directly
+         * against the next one. Repeating the command keeps the same range. */
+        edit->highlight1=(int)range->sentence_end; edit->highlight2=(int)range->sentence_start;
+        edit->cursor=edit->highlight2; edit->cursor_trailing=false;
+        edit->highlighting=false; edit->selection_unit=0;
+        a->typing_mask=0; reveal_cursor(a); a->redraw=true; return;
+    }
     if(which==ACT_SAVE_EXCERPT) {
         if(tool_state(a,which)==TOOL_DISABLED) { message(a,"请先在正文中选择要另存的文字"); return; }
         save_excerpt_begin(a); return;

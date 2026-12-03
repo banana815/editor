@@ -44,6 +44,12 @@ size_t ce_writing_characters(const char *text, size_t length);
 bool ce_sentence_range(const char *text, size_t start, size_t end, size_t caret,
                        size_t *first, size_t *last);
 
+/* Select the same sentence for rewriting, excluding surrounding Unicode
+ * whitespace. Empty or whitespace-only paragraphs and invalid arguments
+ * return false and preserve the caller's two offsets. */
+bool ce_sentence_selection(const char *text, size_t start, size_t end, size_t caret,
+                           size_t *first, size_t *last);
+
 #ifdef __cplusplus
 }
 #endif

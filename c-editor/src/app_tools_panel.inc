@@ -12,7 +12,7 @@ static const ToolCommand tool_block_commands[]={
 };
 static const ToolCommand tool_edit_commands[]={
     {ACT_UNDO,"撤销"},{ACT_REDO,"重做"},{ACT_FIND,"查找"},{ACT_REPLACE,"替换"},
-    {ACT_FIND_PREVIOUS,"上一匹配项"},{ACT_FIND_NEXT,"下一匹配项"},{ACT_REPLACE_ALL,"全部替换"}
+    {ACT_FIND_PREVIOUS,"上一匹配项"},{ACT_FIND_NEXT,"下一匹配项"},{ACT_REPLACE_ALL,"全部替换"},{ACT_SELECT_SENTENCE,"选本句"}
 };
 static const ToolCommand tool_article_commands[]={
     {ACT_NEW,"新建文章"},{ACT_PICKER,"切换文章"},{ACT_SAVE,"保存文章"},{ACT_MANAGE,"文章管理"},

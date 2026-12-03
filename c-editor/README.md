@@ -259,7 +259,11 @@ The six writing workflows introduced in 0.4.0 remain available:
    or **专注 → 写作选项 → 句子聚焦**. It keeps the sentence at the caret at full
    contrast, including when two sentences share a line. Sentence and paragraph
    focus are alternatives. Selecting text restores its usual contrast. The
-   workspace remembers the chosen focus mode. **打字机** keeps the current line at a fixed
+   workspace remembers the chosen focus mode. To rewrite the sentence at the
+   caret, choose **工具 → 编辑 → 选本句**. The selection includes the ending
+   punctuation and closing quote and leaves the surrounding spaces in place.
+   Undo after replacing the sentence restores its original text and formatting.
+   **打字机** keeps the current line at a fixed
    height, including the first and last lines. It starts in the middle.
    In **工具 → 文章**, or **写作选项** in focus mode, choose **打字行靠上**,
    **打字行居中** or **打字行靠下** to enable typewriter scrolling at the upper

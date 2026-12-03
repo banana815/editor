@@ -190,11 +190,30 @@ static bool internal_period(const unsigned char *s, size_t start, size_t dot, si
     return false;
 }
 
-bool ce_sentence_range(const char *text, size_t start, size_t end, size_t caret,
-                       size_t *first, size_t *last) {
+static bool sentence_span(const char *text, size_t start, size_t end, size_t caret,
+                          size_t *first, size_t *last, bool trim) {
     if (!text || !first || !last || first == last || start > caret || caret > end) return false;
     const unsigned char *s = (const unsigned char *)text;
     if (caret < end && (s[caret] & 0xc0) == 0x80) return false;
+    if (trim) {
+        /* Exclude blank edges before scanning. Bytes removed here need no
+         * further inspection, even for a long whitespace-only paragraph. */
+        while (start < end) {
+            size_t next = start;
+            if (!whitespace(next_scalar(s,end,&next))) break;
+            start = next;
+        }
+        if (start == end) return false;
+        while (end > start) {
+            size_t prev = end - 1;
+            while (prev > start && (s[prev] & 0xc0) == 0x80) --prev;
+            size_t next = prev;
+            if (!whitespace(next_scalar(s,end,&next))) break;
+            end = prev;
+        }
+        if (caret < start) caret = start;
+        if (caret > end) caret = end;
+    }
     size_t beginning = start, finish = end;
     bool url = false;
     for (size_t at = start; at < end;) {
@@ -224,9 +243,19 @@ bool ce_sentence_range(const char *text, size_t start, size_t end, size_t caret,
         }
         if (at == end) break;
         if (caret < boundary) { finish = boundary; break; }
-        beginning = boundary;
+        beginning = trim ? at : boundary;
         url = false;
     }
     *first = beginning; *last = finish;
     return true;
+}
+
+bool ce_sentence_range(const char *text, size_t start, size_t end, size_t caret,
+                       size_t *first, size_t *last) {
+    return sentence_span(text, start, end, caret, first, last, false);
+}
+
+bool ce_sentence_selection(const char *text, size_t start, size_t end, size_t caret,
+                           size_t *first, size_t *last) {
+    return sentence_span(text, start, end, caret, first, last, true);
 }
