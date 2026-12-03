@@ -86,7 +86,7 @@ try{
         reload:()=>command('browsingContext.reload',{context,wait:'complete'}),
         capture:async()=>(await command('browsingContext.captureScreenshot',{context})).data});
     await writeFile(join(build,'firefox-writing-validation.png'),Buffer.from(png,'base64'));
-    console.log('Firefox '+session.capabilities.browserVersion+' passed Unicode filename, main and keypad Enter, durable reload, selection replacement and canvas rendering.');
+    console.log('Firefox '+session.capabilities.browserVersion+' passed Unicode filename, main and keypad Enter, durable reload, selection replacement, outline heading search and canvas rendering.');
 }catch(error){
     if(context)try{console.error('Page:',await evaluate("JSON.stringify({title:document.title,status:document.querySelector('#status')?.textContent,area:window.Module?.editorInputArea,files:typeof FS==='undefined'?[]:FS.readdir('/notes'),focus:document.activeElement.id})"));}catch{}
     if(context && socket.readyState===WebSocket.OPEN)try{

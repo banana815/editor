@@ -33,25 +33,26 @@ export async function verifyManuscript({keys,click,evaluate,until,ready,rendered
         get.onsuccess=()=>{res(get.result?new TextDecoder().decode(get.result.contents):'');db.close()};
         get.onerror=()=>{rej(get.error);db.close()};};})`);
     }
-    async function savedParagraphs(expected) {
+    async function savedBlocks(expected) {
         const encoded=JSON.stringify(expected);
         return until(async()=>{
             const html=await durableText();
             if(!html)return false;
             const contents=await evaluate(`JSON.stringify(Array.from(new DOMParser().parseFromString(${JSON.stringify(html)},'text/html').body.children,
-                p=>p.tagName==='P'?p.textContent:null))`);
+                p=>[p.tagName,p.textContent]))`);
             const clean=await evaluate('!Module.editorUnsaved && !Module.editorPersistencePending && !Module.editorInputPending');
             return contents===encoded && clean && html;
-        },'durable paragraphs '+encoded);
+        },'durable manuscript structure '+encoded);
     }
-    const saved=await savedParagraphs([body,'海岸','尾声']);
+    const paragraphs=values=>values.map(value=>['P',value]);
+    const saved=await savedBlocks(paragraphs([body,'海岸','尾声']));
     const started=await evaluate('performance.timeOrigin');
     await reload();
     await until(async()=>await evaluate('performance.timeOrigin')!==started,'new document');await ready();
     await until(()=>evaluate('document.title.includes('+JSON.stringify(filename)+')'),'restored active article');
     assert.equal(await evaluate('FS.readFile('+JSON.stringify(path)+',{encoding:"utf8"})'),saved);
     await keys([end],[control]);await keys([left],[shift]);await keys('章');
-    await savedParagraphs([body,'海岸','尾章']);await rendered();
+    await savedBlocks(paragraphs([body,'海岸','尾章']));await rendered();
     const png=await capture();
     const ink=await evaluate(`(async()=>{
         const source=await fetch('data:image/png;base64,'+${JSON.stringify(png)});
@@ -63,5 +64,14 @@ export async function verifyManuscript({keys,click,evaluate,until,ready,rendered
         return count;
     })()`);
     assert.ok(ink>160,'The restored manuscript must contain rendered text');
+    // Exercise browser-reserved outline and find shortcuts on the live canvas.
+    await keys([primaryReturn]);await keys('# ');await keys('港口');await keys([primaryReturn]);
+    await keys('## ');await keys('潮位观测');await keys([primaryReturn]);await keys('三寸');
+    const blocks=[['P',body],['P','海岸'],['P','尾章'],['H1','港口'],['H2','潮位观测'],['P','三寸']];
+    await savedBlocks(blocks);
+    await keys('o',[control,shift]);await keys('f',[control]);await keys('潮 观');await keys([keypadEnter]);
+    await keys('校');
+    blocks[4][1]='校潮位观测';
+    await savedBlocks(blocks);
     return png;
 }

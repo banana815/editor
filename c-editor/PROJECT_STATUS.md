@@ -6,7 +6,7 @@
 
 点「大纲 → 查找」，或在大纲中按 Ctrl/Cmd+F，可以按标题片段或多个顺序词搜索当前草稿。结果包括折叠的子节，显示标题层级和父标题。回车或点选会展开目标的祖先，并跳到该标题开头。Esc 保留此前的折叠、选区与阅读位置。这一入口参考了 [Ulysses 的文内导航](https://help.ulysses.app/the-dashboard/dashboard)及 [Inspire Writer 的键盘导航](https://www.inspire-writer.com/kb/category/tutorial)。
 
-在 Chromium 中查找两个同名的「夜航灯塔」，选第二个后输入的文字确实落在其标题。取消查询后大纲截图逐像素相同，原稿选区和阅读标记保持原位。320 点宽的触屏也能通过「深 校」跳到折叠的六级标题「深潮校本」。Linux Debug 63/63、ASan/UBSan 专项 5/5、WebAssembly CTest 44/44 通过，Firefox 161 和 WebKitGTK 2.54.4 均通过写入和刷新检查。
+在 Chromium 中查找两个同名的「夜航灯塔」，选第二个后输入的文字确实落在其标题。取消查询后大纲截图逐像素相同，原稿选区和阅读标记保持原位。320 点宽的触屏也能通过「深 校」跳到折叠的六级标题「深潮校本」。Linux Debug 63/63、ASan/UBSan 专项 5/5、WebAssembly CTest 44/44 通过，Firefox 161 和 WebKitGTK 2.54.4 还用 Markdown 输入两级标题，按 Ctrl+F 搜索「潮 观」，跳转后键入「校」并从 IndexedDB 读回「校潮位观测」。Chromium 六组通过，包括写作 37 项、长文 24 项及 6 倍 CPU 降速文献库 8 项。
 
 ## 2026-12-03 繁忙页面上的大纲跳转
 

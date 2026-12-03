@@ -152,7 +152,9 @@ dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' \
 
 Both suites create a Unicode-named article with keypad Enter, write paragraphs
 with both Enter keys, wait for IndexedDB, reload, and replace a selection in
-the restored article. Each uses an isolated profile, checks the painted text
+the restored article. They then create H1 and H2 headings with Markdown input,
+search the outline with Ctrl+F, and insert text at the matched heading. Each
+uses an isolated profile, checks the painted text
 and saves a screenshot in the build directory as `firefox-writing-validation.png`
 or `webkit-writing-validation.png`.
 
