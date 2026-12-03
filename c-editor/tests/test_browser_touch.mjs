@@ -1,6 +1,7 @@
 // Actual Chromium touch events and rich clipboard using a disposable profile.
 // Clipboard transport is intercepted in this page; no host clipboard is read.
 import assert from 'node:assert/strict';
+import {timedTouchTap} from './browser_touch_timing.mjs';
 import {spawn} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {createServer} from 'node:http';
@@ -145,23 +146,7 @@ try {
     await screenshot('browser-touch-scrolled.png');
     // A tap activates input only after its release; the touched row now comes
     // from the scrolled body, which is checked through a reversible insertion.
-    // Chromium timestamps a short physical contact before a busy main thread
-    // can deliver its release to SDL. Keeping focus inside pointerup is also
-    // required by mobile keyboards; a focus request on the following frame fails.
-    await evaluate(`(()=>{const trace=window.shortTouch={};
-        window.addEventListener('pointerdown',e=>{trace.down=e.timeStamp;trace.hasFocus=document.hasFocus();},{capture:true,once:true});
-        window.addEventListener('pointerup',e=>{
-            trace.up=e.timeStamp;trace.visible=document.visibilityState;
-            const begin=performance.now();while(performance.now()-begin<650){}
-            trace.releaseDelay=performance.now()-begin;
-        },{capture:true,once:true});
-    })()`);
-    await touch('touchStart',x,area.y+45);
-    const release=await evaluate('(performance.timeOrigin+shortTouch.down+60)/1000');
-    await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[],timestamp:release});
-    const contact=await evaluate('shortTouch');
-    assert.ok(contact.up-contact.down>=50&&contact.up-contact.down<=70,'Chromium stamped a 60 ms tap '+JSON.stringify(contact));
-    assert.ok(contact.releaseDelay>=650 && contact.visible==='visible'&&contact.hasFocus);
+    const contact=await timedTouchTap(cdp,evaluate,x,area.y+45,650);
     assert.ok(await evaluate('touchFocuses>0'),'delayed delivery of a short tap still focuses the manuscript '+JSON.stringify(contact));
     assert.equal(await evaluate('touchStacks.at(-1)'),true,'unfocused editor tap must focus within pointerup stack');
     await cdp('Input.insertText',{text:'TOUCH_MARK'});

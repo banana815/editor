@@ -2,6 +2,10 @@
 
 更新于 2026-12-03。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-03 繁忙页面上的大纲跳转
+
+在 320 点宽的 Chromium 中，轻点折叠的「潮位」，即便松手延迟 650 毫秒送达，也只把光标移到标题开头。输入「校 · 」后，子节和正文完整，一次撤销可还原标题。真正长按时，抬手前就能选中整个章节。修复前，同样的 60 毫秒点按会误选四行。原生测试也覆盖了早期滑动恢复侧栏滚动、键盘已更改选区后松手等情况。Linux Debug 63/63、ASan/UBSan 专项 3/3、WebAssembly CTest 44/44 通过。
+
 ## 2026-12-03 WebKitGTK 写入和恢复检查
 
 Linux WebKitGTK 2.54.4 和 Firefox 161 共用同一组写作检查。在各自的临时配置中，用数字小键盘回车创建《纸舟》，用两种回车输入三段中英文，等待 IndexedDB 写入后刷新，选中「尾声」的最后一个字改为「章」。已检查新段落实际写回数据库，且截图能看到正文。GitHub 的 Web 工作流新增 WebKitGTK 检查；Safari 和 iOS 实机仍待验证。

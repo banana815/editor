@@ -8,7 +8,7 @@ static int outline_fold_compare(const void *left,const void *right) {
 }
 static void outline_cancel_pointer(App *a) {
     if(a->outline_view.pointer) SDL_CaptureMouse(false);
-    a->outline_view.pointer=false;
+    a->outline_view.pointer=false; a->outline_view.consume_release=false;
 }
 static void outline_clear(App *a) {
     outline_cancel_pointer(a);
@@ -345,27 +345,84 @@ static bool outline_pointer_valid(App *a,SDL_FRect list) {
         !a->focus_options_open && !a->recovery.busy && a->prompt_mode==PROMPT_NONE &&
         SDL_RectsEqualFloat(&list,&v->pressed_list);
 }
-static bool outline_select_held(App *a,Uint64 now) {
+static Uint64 outline_event_time(const SDL_Event *e) {
+    return e->common.timestamp?e->common.timestamp/1000000:SDL_GetTicks();
+}
+
+static void outline_remember_hold(App *a) {
+    EditBox *edit=a->edit;
+    a->outline_view.hold=(OutlineHoldPreview){
+        .cursor=edit->cursor,.anchor=edit->highlight1,.end=edit->highlight2,.unit=edit->selection_unit,
+        .trailing=edit->cursor_trailing,.scroll=a->scroll,.sidebar_scroll=a->sidebar_scroll,
+        .typing_mask=a->typing_mask,.manual_scroll=a->scroll_manual,.editor_focus=edit->has_focus,
+        .keyboard=a->outline_keyboard,.restore_input=a->outline_restore_input,.sidebar=a->sidebar,
+        .manual_sidebar=a->sidebar_manual,.outline=a->outline,.focus_mode=a->focus,.valid=true
+    };
+}
+
+static bool outline_preview_event(App *a,const SDL_Event *e) {
     OutlineView *v=&a->outline_view;
-    if(!v->pointer || !v->hold_title || v->moved || now<v->pressed_at || now-v->pressed_at<CE_TOUCH_LONG_PRESS_MS)
+    bool up=e->type==SDL_EVENT_MOUSE_BUTTON_UP && e->button.button==SDL_BUTTON_LEFT;
+    bool motion=e->type==SDL_EVENT_MOUSE_MOTION;
+    if(!up && !motion) {
+        if(e->type==SDL_EVENT_MOUSE_BUTTON_DOWN || e->type==SDL_EVENT_WINDOW_FOCUS_LOST)
+            v->consume_release=false;
+        if(e->type==SDL_EVENT_KEY_DOWN || e->type==SDL_EVENT_TEXT_INPUT ||
+           e->type==SDL_EVENT_TEXT_EDITING || e->type==SDL_EVENT_MOUSE_WHEEL) v->hold.valid=false;
+        return false;
+    }
+    SDL_MouseID which=up?e->button.which:e->motion.which;
+    if(which!=v->pressed_mouse) return false;
+    Uint64 capture=outline_event_time(e);
+    float x=up?e->button.x:e->motion.x,y=up?e->button.y:e->motion.y;
+    bool early=capture>=v->captured_at && capture-v->captured_at<CE_TOUCH_LONG_PRESS_MS;
+    bool decisive=up || SDL_fabsf(x-v->down_x)>=CE_TOUCH_SLOP || SDL_fabsf(y-v->down_y)>=CE_TOUCH_SLOP;
+    if(up) v->consume_release=false;
+    if(!early) v->hold.valid=false;
+    const OutlineHoldPreview *h=&v->hold;
+    if(!h->valid || !decisive) return true;
+    /* Another command can move the caret, replace the note or open a panel
+     * while this captured pointer is still down. Its state wins. */
+    if(v->model!=a->doc || !v->note || !a->active || strcmp(v->note,a->active) ||
+       v->drag_revision!=ce_document_content_revision(a->doc) || a->focus!=h->focus_mode ||
+       !a->edit->has_focus || a->edit->composition_snapshot || a->edit->cursor!=h->applied_cursor ||
+       a->edit->highlight1!=h->applied_anchor || a->edit->highlight2!=h->applied_end ||
+       a->tools || a->book.open || a->manager_open || a->library_open || a->search_open ||
+       a->focus_options_open || a->recovery.busy || a->prompt_mode!=PROMPT_NONE) return true;
+    v->consume_release=false;
+    a->outline=h->outline; a->sidebar=h->sidebar; a->sidebar_manual=h->manual_sidebar;
+    a->outline_keyboard=h->keyboard; a->outline_restore_input=h->restore_input; a->sidebar_scroll=h->sidebar_scroll;
+    a->edit->cursor=h->cursor; a->edit->cursor_trailing=h->trailing;
+    a->edit->highlight1=h->anchor; a->edit->highlight2=h->end; a->edit->selection_unit=h->unit;
+    a->typing_mask=h->typing_mask; EditBox_SetFocus(a->edit,h->editor_focus);
+    layout(a); scroll_editor_to(a,h->scroll); a->scroll_manual=h->manual_scroll;
+    v->pointer=true; SDL_CaptureMouse(true);
+    return false; /* Route the captured short tap or early scroll normally. */
+}
+
+static bool outline_select_held(App *a,Uint64 now,bool frame) {
+    OutlineView *v=&a->outline_view;
+    Uint64 down=frame?v->pressed_at:v->captured_at;
+    if(!v->pointer || !v->hold_title || v->moved || now<down || now-down<CE_TOUCH_LONG_PRESS_MS)
         return false;
     if(!outline_pointer_valid(a,outline_list_box(a))) { outline_cancel_pointer(a); return false; }
     size_t row=outline_hit_row(a,v->down_x,v->down_y);
     if(row==SIZE_MAX || v->visible[row]!=v->pressed) { outline_cancel_pointer(a); return false; }
-    outline_cancel_pointer(a);
-    outline_select_section(a,row);
+    /* Switching away from an active preview or system composition is only
+     * safe after a physical event has confirmed the hold. */
+    if(frame && (a->edit->composition_snapshot || a->preview.keyboard ||
+                 (preview_visible(a) && a->preview.area.w>=a->width))) return false;
+    if(frame) outline_remember_hold(a);
+    outline_cancel_pointer(a); outline_select_section(a,row);
+    if(frame) {
+        v->hold.applied_cursor=a->edit->cursor; v->hold.applied_anchor=a->edit->highlight1; v->hold.applied_end=a->edit->highlight2;
+        v->consume_release=true;
+    }
     return true;
 }
 static bool outline_event(App *a,SDL_Event *event) {
     OutlineView *v=&a->outline_view;
     if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST) { v->consume_release=false; outline_cancel_pointer(a); return false; }
-    if(v->consume_release) {
-        if(event->type==SDL_EVENT_MOUSE_BUTTON_UP && event->button.button==SDL_BUTTON_LEFT) {
-            v->consume_release=false; return true;
-        }
-        if(event->type==SDL_EVENT_MOUSE_MOTION) return true;
-        if(event->type==SDL_EVENT_MOUSE_BUTTON_DOWN) v->consume_release=false;
-    }
     if(v->pointer && !v->handle && event->type==SDL_EVENT_MOUSE_WHEEL) outline_cancel_pointer(a);
     SDL_FRect list=outline_list_box(a);
     if(v->pointer && (event->type==SDL_EVENT_MOUSE_MOTION || event->type==SDL_EVENT_MOUSE_BUTTON_UP)) {
@@ -395,7 +452,9 @@ static bool outline_event(App *a,SDL_Event *event) {
             if(select) outline_select_section(a,row);
             return true;
         }
-        if(outline_select_held(a,SDL_GetTicks()) || !v->pointer) return true;
+        Uint64 capture=outline_event_time(event);
+        if(capture<v->captured_at) { outline_cancel_pointer(a); return true; }
+        if(outline_select_held(a,capture,false) || !v->pointer) return true;
         size_t row=outline_hit_row(a,x,y),pressed=v->pressed;
         bool move=v->moved && v->handle,click=!v->moved,disclosure=v->disclosure;
         outline_cancel_pointer(a);
@@ -426,7 +485,7 @@ static bool outline_event(App *a,SDL_Event *event) {
     float row_y=list.y+row*OUTLINE_ROW_HEIGHT-a->sidebar_scroll;
     v->hold_title=!v->header_pressed && !v->handle && !v->disclosure &&
                   x>=outline_indent(a,index)+22 && y<row_y+26;
-    v->pressed_at=SDL_GetTicks();
+    v->pressed_at=SDL_GetTicks(); v->captured_at=outline_event_time(event); v->pressed_mouse=event->button.which;
     v->pressed=v->target=index; v->after=false;
     v->down_x=x; v->down_y=v->last_y=y;
     v->pressed_list=list; v->drag_revision=ce_document_content_revision(a->doc); SDL_CaptureMouse(true); return true;

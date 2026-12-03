@@ -2558,12 +2558,13 @@ static bool touch_route(App *a,SDL_Event *event) {
         }
     }
     SDL_zero(*event);
+    event->common.timestamp=finger.timestamp;
     if(down || up) {
         event->type=down?SDL_EVENT_MOUSE_BUTTON_DOWN:SDL_EVENT_MOUSE_BUTTON_UP;
-        event->button.windowID=finger.windowID; event->button.button=SDL_BUTTON_LEFT;
+        event->button.windowID=finger.windowID; event->button.which=SDL_TOUCH_MOUSEID; event->button.button=SDL_BUTTON_LEFT;
         event->button.down=down; event->button.x=finger.x; event->button.y=finger.y;
     } else {
-        event->type=SDL_EVENT_MOUSE_MOTION; event->motion.windowID=finger.windowID;
+        event->type=SDL_EVENT_MOUSE_MOTION; event->motion.windowID=finger.windowID; event->motion.which=SDL_TOUCH_MOUSEID;
         event->motion.state=SDL_BUTTON_LMASK; event->motion.x=finger.x; event->motion.y=finger.y;
     }
     return false;
@@ -3189,6 +3190,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
     layout(a);
     SDL_ConvertEventToRenderCoordinates(a->renderer,event);
     if(touch_route(a,event)) return SDL_APP_CONTINUE;
+    if(a->outline_view.consume_release && outline_preview_event(a,event)) return SDL_APP_CONTINUE;
     if (a->resizing_sidebar) {
         if (event->type == SDL_EVENT_MOUSE_MOTION) a->sidebar_width = SDL_clamp(event->motion.x, 150, SDL_min(600, a->width * 0.72f));
         if (event->type == SDL_EVENT_MOUSE_BUTTON_UP || event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
@@ -3440,7 +3442,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
     App *a=state;
     editing_tick(a);
     touch_tick(a);
-    if(outline_select_held(a,SDL_GetTicks())) a->outline_view.consume_release=true;
+    outline_select_held(a,SDL_GetTicks(),true);
     images_poll(a);
     recovery_poll(a);
     book_export_tick(a);

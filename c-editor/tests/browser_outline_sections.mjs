@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {timedTouchTap} from './browser_touch_timing.mjs';
 import {isDeepStrictEqual} from 'node:util';
 
 export async function checkOutlineSections({cdp,evaluate,rendered,reload,until,key,click,tap,durable,raw,screenshot,pass,proof}) {
@@ -74,7 +75,22 @@ export async function checkOutlineSections({cdp,evaluate,rendered,reload,until,k
     await metrics(320,640,true);await cdp('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
     await reload();await until(writer,'phone manuscript input');await key('Home','Home',36,2);
     await tap(122,24);await tap(190,120);assert.ok(await writer());await expectSelected([...opening,...tide,...docks]);
-    await tap(122,24);
+    const phoneSource=JSON.parse(await raw(path)).content,touchTaps=[];
+    for(const delay of [0,650]){
+        await keyboardOutline();await key('ArrowDown','ArrowDown',40);await key('ArrowLeft','ArrowLeft',37);
+        await key('Escape','Escape',27);await key('Home','Home',36,2);await tap(122,24);
+        assert.ok(await outlineActive(),'phone outline takes input');
+        const trace=await timedTouchTap(cdp,evaluate,103,208,delay);
+        await rendered();await until(writer,'tapping the H2 returns to the manuscript');
+        assert.equal(await clipboard(),'','a short contact puts a caret at the heading');
+        const expected=lines(phoneSource);expected[2]='校 · '+expected[2];
+        await cdp('Input.insertText',{text:'校 · '});await rendered();
+        await until(async()=>isDeepStrictEqual(lines(JSON.parse(await durable(path)).content),expected),
+            'typing after the tap inserts at H2 and leaves its descendants intact');
+        await key('z','KeyZ',90,2);await savedOrder(phoneSource,'one undo restores the heading');
+        touchTaps.push({contact:Math.round(trace.up-trace.down),deliveryDelay:Math.round(trace.releaseDelay)});
+    }
+    await key('Home','Home',36,2);await tap(122,24);
     assert.ok(await outlineActive(),'phone outline takes input before the press');
     await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:103,y:208,id:1,radiusX:2,radiusY:2,force:1}]});
     await until(writer,'held title selects the section before touch release',8000);
@@ -84,6 +100,6 @@ export async function checkOutlineSections({cdp,evaluate,rendered,reload,until,k
     await screenshot('browser-outline-section-touch.png');
     await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});await metrics(1100,760,false);await rendered();
     proof.outlineSections={selected:lines(tide),keyboardOrder:lines(swapped).filter((_,i)=>swapped[i].type==='heading'),
-        draggedAfterSave:true,phoneWidth:320};
+        draggedAfterSave:true,phoneWidth:320,touchTaps};
     pass('Folded outline sections select via keyboard, header and 320-point touch; sibling moves undo and redo, and a live section drag survives the pending IndexedDB write');
 }
