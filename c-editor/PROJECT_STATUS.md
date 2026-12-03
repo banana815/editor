@@ -2,6 +2,12 @@
 
 更新于 2026-12-03。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-03 繁忙页面上的正文触屏输入
+
+浏览器忙于绘制时，松手可能比手指实际离屏晚数百毫秒送达。Web 编辑器现在按触摸发生的时间区分轻点、滚动和长按。真实 Chromium 在 2 倍像素密度下，手指点按 60 毫秒、松手延迟 650 毫秒，仍在松手事件内获得输入焦点。旧版同样操作会误选正文的一个字。Linux 测试也覆盖了长按预览出现后才收到早先的滑动或松手。
+
+Linux Debug 63/63、ASan/UBSan 触屏与输入专项 5/5、WebAssembly CTest 44/44 通过。前一批 Word 导出与常用筛选已通过 [GitHub 托管的 Web 构建及浏览器检查](https://github.com/banana815/editor/actions/runs/47037957641/job/144018821006)。
+
 ## 2026-12-03 常用筛选
 
 在「文章管理」或「工具 → 文章」打开「常用筛选」，可给当前文件夹、标签、状态和文章类型的组合命名。应用后，文章库、列表统计和合订选稿共用这一范围。新稿和改分类的旧稿会自动进入或离开结果。更新或删除已保存的条件需要确认，整库备份会保留这些条件。设计参考了 [Ulysses 的命名筛选](https://help.ulysses.app/general/how-do-i-set-a-filter)。

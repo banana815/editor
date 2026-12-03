@@ -8,6 +8,21 @@
 #include <string.h>
 static int completed,successful,failed,finished,accepted,pasted;
 static char last_plain[128],last_html[128],last_typed[128];
+static SDL_EventFilter filter;
+static void *filter_data;
+void SDL_SetEventFilter(SDL_EventFilter next,void *data) { filter=next; filter_data=data; }
+bool SDL_GetEventFilter(SDL_EventFilter *out,void **data) {
+    if(out) *out=filter;
+    if(data) *data=filter_data;
+    return filter!=NULL;
+}
+Uint64 SDL_GetTicksNS(void) { return (Uint64)(emscripten_get_now()*1000000); }
+EMSCRIPTEN_KEEPALIVE double test_finger_time(Uint32 id) {
+    SDL_Event e={0}; e.type=SDL_EVENT_FINGER_UP; e.tfinger.touchID=1;
+    e.tfinger.fingerID=id+1; e.tfinger.timestamp=9000000;
+    assert(filter && filter(filter_data,&e));
+    return (double)e.tfinger.timestamp/1000000;
+}
 Uint32 SDL_RegisterEvents(int count) { (void)count;return SDL_EVENT_USER; }
 int SDL_PeepEvents(SDL_Event *events,int num,SDL_EventAction action,Uint32 min,Uint32 max) { (void)events;(void)num;(void)action;(void)min;(void)max;return 0; }
 bool SDL_PushEvent(SDL_Event *event) { (void)event;return true; }

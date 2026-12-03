@@ -20,6 +20,35 @@ static void *rich_state;
 static PlatformWebClipboardData rich_data;
 static bool rich_prepared;
 static bool focus_requested;
+static SDL_EventFilter previous_filter;
+static void *previous_filter_data;
+static double browser_origin_ms;
+
+/* The SDL Web backend assigns a timestamp when its listener runs. Preserve
+ * the browser's acquisition time before the event enters the SDL queue: a
+ * long frame can deliver the release of an ordinary tap hundreds of ms late. */
+EM_JS(double, touch_sample_js, (Uint32 id), {
+    var e=Module.editorTouchSample;
+    if (!e || e.pointerId!==id || !Number.isFinite(e.timeStamp)) return -1;
+    var stamp=e.timeStamp;
+    // Older engines reported Unix milliseconds instead of a performance time.
+    if (stamp>1e12) stamp-=performance.timeOrigin;
+    return Number.isFinite(stamp) && stamp>=0 && stamp<=performance.now()+1 ? stamp : -1;
+})
+static bool SDLCALL browser_touch_filter(void *unused,SDL_Event *event) {
+    (void)unused;
+    if ((event->type==SDL_EVENT_FINGER_DOWN || event->type==SDL_EVENT_FINGER_MOTION ||
+         event->type==SDL_EVENT_FINGER_UP || event->type==SDL_EVENT_FINGER_CANCELED) &&
+        event->tfinger.touchID==1 && event->tfinger.fingerID && event->tfinger.fingerID-1<=SDL_MAX_UINT32) {
+        /* SDL's Emscripten backend represents pointerId as fingerID - 1. */
+        double sample=touch_sample_js((Uint32)(event->tfinger.fingerID-1));
+        if (sample>=0) {
+            double milliseconds=SDL_max(0.0,sample-browser_origin_ms);
+            event->tfinger.timestamp=SDL_max((Uint64)1,(Uint64)(milliseconds*SDL_NS_PER_MS));
+        }
+    }
+    return !previous_filter || previous_filter(previous_filter_data,event);
+}
 typedef struct ClipboardRequest {
     unsigned id;
     PlatformWebClipboardCompletion completion;
@@ -362,6 +391,24 @@ EM_JS(void, init_js, (void), {
         input.value = "";
     });
     input.addEventListener('blur', function() { if (composing) send(1, ""); clear(); });
+    // SDL handles pointers in its bubbling canvas listener. Associate the
+    // capture with only this dispatch, including motion synthesized on release.
+    if (Module.editorTouchClockClose) Module.editorTouchClockClose();
+    var pointerNames=['pointerdown','pointermove','pointerup','pointercancel','pointerleave'];
+    function captureTime(e) { Module.editorTouchSample=e.pointerType==='touch'?e:null; }
+    function clearTime(e) { if (Module.editorTouchSample===e) Module.editorTouchSample=null; }
+    pointerNames.forEach(function(name) {
+        canvas.addEventListener(name,captureTime,true);
+        canvas.addEventListener(name,clearTime,false);
+    });
+    Module.editorTouchClockClose=function() {
+        pointerNames.forEach(function(name) {
+            canvas.removeEventListener(name,captureTime,true);
+            canvas.removeEventListener(name,clearTime,false);
+        });
+        Module.editorTouchSample=null;
+        Module.editorTouchClockClose=null;
+    };
     var focusedOnTouchRelease = false;
     canvas.addEventListener('pointerdown', function(e) {
         focusedOnTouchRelease = false;
@@ -444,7 +491,21 @@ bool platform_web_clipboard_write(const char *plain,const char *html,const char 
 bool platform_web_clipboard_read(PlatformWebClipboardCompletion completion,void *userdata) {
     return clipboard_start(false,NULL,NULL,NULL,completion,userdata);
 }
-void platform_web_input_init(void) { clipboard_closing=false; focus_requested=false; input_event = SDL_RegisterEvents(1); init_js(); }
+EM_JS(void, close_touch_clock_js, (void), {
+    if (Module.editorTouchClockClose) Module.editorTouchClockClose();
+})
+void platform_web_input_init(void) {
+    clipboard_closing=false; focus_requested=false; input_event=SDL_RegisterEvents(1);
+    browser_origin_ms=emscripten_get_now()-(double)SDL_GetTicksNS()/SDL_NS_PER_MS;
+    SDL_EventFilter current=NULL;
+    void *data=NULL;
+    SDL_GetEventFilter(&current,&data);
+    if (current!=browser_touch_filter) {
+        previous_filter=current; previous_filter_data=data;
+        SDL_SetEventFilter(browser_touch_filter,NULL);
+    }
+    init_js();
+}
 void platform_web_input_clipboard(PlatformWebClipboardRead read, PlatformWebClipboardCut cut,
     PlatformWebClipboardError error, SDL_AppResult (*handler)(void *, SDL_Event *), void *state) {
     clipboard_read = read; clipboard_cut = cut; clipboard_error = error;
@@ -496,6 +557,10 @@ bool platform_web_input_handle_event(SDL_Event *event,
     return true;
 }
 void platform_web_input_destroy(void) {
+    SDL_EventFilter active=NULL;
+    SDL_GetEventFilter(&active,NULL);
+    if (active==browser_touch_filter) SDL_SetEventFilter(previous_filter,previous_filter_data);
+    previous_filter=NULL; previous_filter_data=NULL; close_touch_clock_js();
     clipboard_closing=true; clipboard_cancel_js();
     platform_web_clipboard_finish(0);
     rich_prepare=NULL;rich_finish=NULL;rich_paste=NULL;rich_state=NULL;

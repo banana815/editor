@@ -408,7 +408,8 @@ Formatting at an empty caret sets the marks for subsequent typing without
 creating a document edit. Consecutive ordinary input may merge into the bounded
 typing undo group described above; IME commits remain separate. On touch screens, dragging scrolls without moving the
 caret; tapping focuses input, and a long press selects text for the floating
-copy/cut/paste/select-all menu. Mouse and pen input retain their normal behavior.
+copy/cut/paste/select-all menu. The Web editor uses the time of the physical
+touch, so a tap still places the caret when a busy frame delays its release.
 
 List items support one-level indent/outdent through toolbar actions and
 Tab/Shift+Tab. Selections retain their text offsets and each operation is one

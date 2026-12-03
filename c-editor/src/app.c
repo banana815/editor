@@ -194,6 +194,9 @@ typedef struct {
     CeTouchGesture touch;
     uint64_t touch_revision, touch_last_tick;
     int touch_select_anchor, touch_menu_pressed;
+    int touch_prior_cursor,touch_prior_start,touch_prior_end;
+    bool touch_prior_trailing,touch_prior_manual_scroll;
+    float touch_prior_scroll;
     bool touch_ui_active, touch_menu_visible;
     bool touch_articles, touch_articles_moved;
     float touch_articles_scroll;
@@ -2438,6 +2441,11 @@ static void touch_apply(App *a,CeTouchResult r) {
         a->edit->highlighting=false; a->prompt->highlighting=false;
         return;
     }
+    if(r.actions&CE_TOUCH_RESTORE_PREVIEW) {
+        a->edit->cursor=a->touch_prior_cursor; a->edit->cursor_trailing=a->touch_prior_trailing;
+        a->edit->highlight1=a->touch_prior_start; a->edit->highlight2=a->touch_prior_end;
+        scroll_editor_to(a,a->touch_prior_scroll); a->scroll_manual=a->touch_prior_manual_scroll;
+    }
     if(r.actions&CE_TOUCH_SCROLL) { a->touch_menu_visible=false; manual_editor_scroll(a,r.scroll_dy); }
     if(r.actions&CE_TOUCH_TAP) {
         if(a->article_nav.keyboard) article_list_leave(a);
@@ -2461,6 +2469,9 @@ static void touch_apply(App *a,CeTouchResult r) {
         if(!EditBox_CancelComposition(a->edit)) { touch_cancel(a); return; }
         a->before_ime_valid=false;
         SDL_ClearComposition(a->window); a->rich_dirty=true;
+        a->touch_prior_scroll=a->scroll; a->touch_prior_cursor=a->edit->cursor;
+        a->touch_prior_trailing=a->edit->cursor_trailing; a->touch_prior_manual_scroll=a->scroll_manual;
+        a->touch_prior_start=a->edit->highlight1; a->touch_prior_end=a->edit->highlight2;
         int start=touch_hit(a,r.anchor_x,r.anchor_y);
         if(rich_prepare(a,a->edit) && (size_t)start>=ce_document_length(a->doc)) start=rich_step(a,start,-1);
         a->touch_select_anchor=start;
@@ -2499,7 +2510,7 @@ static bool touch_route(App *a,SDL_Event *event) {
         event->type==SDL_EVENT_FINGER_CANCELED?CE_TOUCH_CANCELED:CE_TOUCH_MOVE,
         finger.touchID,finger.fingerID,finger.timestamp?finger.timestamp/1000000:SDL_GetTicks(),
         finger.x,finger.y,eligible};
-    CeTouchResult result=ce_touch_event(&a->touch,&input); touch_apply(a,result);
+    CeTouchResult result=ce_touch_event_at(&a->touch,&input,SDL_GetTicks()); touch_apply(a,result);
     if(result.handled) {
         if(a->book.open) a->book.pressed=false;
         return true;
@@ -2565,7 +2576,11 @@ static void touch_tick(App *a) {
          ((a->touch_menu_visible || a->touch.phase==CE_TOUCH_PENDING ||
            a->touch.phase==CE_TOUCH_SCROLLING || a->touch.phase==CE_TOUCH_SELECTING) &&
           (a->prompt_mode!=PROMPT_NONE || a->library_open || a->manager_open || a->search_open)))) touch_cancel(a);
-    touch_apply(a,ce_touch_tick(&a->touch,now));
+    /* Releasing another input owner or dismissing a system IME candidate
+     * cannot be undone. Wait for a captured MOVE/UP to establish that hold. */
+    bool defer_preview=a->touch.phase==CE_TOUCH_PENDING && (a->edit->composition_snapshot ||
+        a->edit->composition_length || a->article_nav.keyboard || a->preview.keyboard);
+    if(!defer_preview) touch_apply(a,ce_touch_tick(&a->touch,now));
     if(a->touch.phase==CE_TOUCH_SELECTING) {
         float y=a->touch.last_y,delta=0;
         if(y<a->editor_area.y+24) delta=-1;

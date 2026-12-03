@@ -13,7 +13,7 @@ typedef enum CeTouchPhase { CE_TOUCH_IDLE, CE_TOUCH_PENDING, CE_TOUCH_SCROLLING,
 typedef enum CeTouchAction {
     CE_TOUCH_NONE=0, CE_TOUCH_TAP=1u, CE_TOUCH_SCROLL=2u,
     CE_TOUCH_SELECT_BEGIN=4u, CE_TOUCH_SELECT_UPDATE=8u,
-    CE_TOUCH_SELECT_END=16u, CE_TOUCH_CANCEL=32u
+    CE_TOUCH_SELECT_END=16u, CE_TOUCH_CANCEL=32u, CE_TOUCH_RESTORE_PREVIEW=64u
 } CeTouchAction;
 typedef struct CeTouchEvent {
     CeTouchEventKind kind;
@@ -32,9 +32,9 @@ typedef struct CeTouchGesture {
     CeTouchPhase phase;
     CeTouchContact contacts[CE_TOUCH_MAX_CONTACTS];
     size_t contact_count;
-    uint64_t device, finger, down_ms, last_ms;
+    uint64_t device, finger, down_ms, last_event_ms, received_down_ms, last_tick_ms;
     float down_x, down_y, last_x, last_y;
-    bool clock_started, overflow;
+    bool event_clock_started, timed_selection, overflow;
 } CeTouchGesture;
 
 /* Zero initialization is valid. No allocation, SDL, text mutation or timers.
@@ -42,12 +42,18 @@ typedef struct CeTouchGesture {
  * contact owns its route until release. A second contact cancels the gesture
  * and blocks all contacts until all are lifted. At >32 contacts, remain blocked
  * until explicit cancel rather than risk treating an untracked finger as a tap.
- * Time is caller-supplied monotonic milliseconds. Nonfinite coordinates and
- * backwards time cancel the gesture. Pending never requests focus/selection.
+ * Event capture times stay ordered independently of frame ticks. Use event_at
+ * with monotonic time of receipt when event delivery can be delayed. event()
+ * is the synchronous convenience form. Nonfinite coordinates and reversed
+ * event timestamps or reversed frame ticks cancel the active gesture. Pending never requests focus/selection.
  * Actions may combine BEGIN|UPDATE or BEGIN|END; apply in that order. Selection
- * and scrolling never request keyboard focus; only TAP may do so. */
+ * and scrolling never request keyboard focus; only TAP may do so. Restore
+ * the pre-selection view before a TAP/SCROLL that includes RESTORE_PREVIEW:
+ * a delayed event showed the timer preview preceded a physical quick release
+ * or an early drag. No document text changes during a gesture. */
 void ce_touch_init(CeTouchGesture *gesture);
 CeTouchResult ce_touch_event(CeTouchGesture *gesture, const CeTouchEvent *event);
+CeTouchResult ce_touch_event_at(CeTouchGesture *gesture,const CeTouchEvent *event,uint64_t received_ms);
 CeTouchResult ce_touch_tick(CeTouchGesture *gesture, uint64_t time_ms);
 CeTouchResult ce_touch_cancel(CeTouchGesture *gesture);
 #endif

@@ -145,7 +145,25 @@ try {
     await screenshot('browser-touch-scrolled.png');
     // A tap activates input only after its release; the touched row now comes
     // from the scrolled body, which is checked through a reversible insertion.
-    await tap(x,area.y+45);assert.ok(await evaluate('touchFocuses>0'));assert.equal(await evaluate('touchStacks.at(-1)'),true,'unfocused editor tap must focus within pointerup stack');
+    // Chromium timestamps a short physical contact before a busy main thread
+    // can deliver its release to SDL. Keeping focus inside pointerup is also
+    // required by mobile keyboards; a focus request on the following frame fails.
+    await evaluate(`(()=>{const trace=window.shortTouch={};
+        window.addEventListener('pointerdown',e=>{trace.down=e.timeStamp;trace.hasFocus=document.hasFocus();},{capture:true,once:true});
+        window.addEventListener('pointerup',e=>{
+            trace.up=e.timeStamp;trace.visible=document.visibilityState;
+            const begin=performance.now();while(performance.now()-begin<650){}
+            trace.releaseDelay=performance.now()-begin;
+        },{capture:true,once:true});
+    })()`);
+    await touch('touchStart',x,area.y+45);
+    const release=await evaluate('(performance.timeOrigin+shortTouch.down+60)/1000');
+    await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[],timestamp:release});
+    const contact=await evaluate('shortTouch');
+    assert.ok(contact.up-contact.down>=50&&contact.up-contact.down<=70,'Chromium stamped a 60 ms tap '+JSON.stringify(contact));
+    assert.ok(contact.releaseDelay>=650 && contact.visible==='visible'&&contact.hasFocus);
+    assert.ok(await evaluate('touchFocuses>0'),'delayed delivery of a short tap still focuses the manuscript '+JSON.stringify(contact));
+    assert.equal(await evaluate('touchStacks.at(-1)'),true,'unfocused editor tap must focus within pointerup stack');
     await cdp('Input.insertText',{text:'TOUCH_MARK'});
     await until(async()=>walk(await read()).some(n=>n.text?.includes('TOUCH_MARK')) && await idle(),'tap edit saved');
     const edited=walk(await read()).filter(n=>n.type==='paragraph').map(n=>walk(n).filter(x=>x.type==='text').map(x=>x.text).join('')).find(text=>text.includes('TOUCH_MARK'));assert.match(edited.replace('TOUCH_MARK',''),/Line 0[2-9]/,'swipe moved the document before hit testing');
@@ -181,9 +199,9 @@ try {
     await navigate('Page.reload');await until(async()=>JSON.stringify(await read())===JSON.stringify(baseline)&&await idle(),'IndexedDB reload after rich clipboard undo');
     assert.deepEqual(exceptions,[]);
     await Promise.all([rm(join(build,'browser-touch-failure.json'),{force:true}),rm(join(build,'browser-touch-failure.png'),{force:true})]);
-    console.log('PASS: actual DPR2 Chrome touch swipe/tap/long-press, trusted clipboard activation, typed/HTML citation ID repair, one-step undo and durable reload');
+    console.log(`PASS: DPR2 Chrome focused a ${Math.round(contact.up-contact.down)} ms touch during pointerup despite ${Math.round(contact.releaseDelay)} ms delivery delay; swipe, long-press, trusted clipboard, citation ID repair, undo and durable reload passed`);
 } catch(error) {
-    if(evaluate)try{await writeFile(join(build,'browser-touch-failure.json'),JSON.stringify(await evaluate('({title:document.title,focus:document.activeElement.id,focuses:window.touchFocuses,unsaved:Module.editorUnsaved,pending:Module.editorPersistencePending,area:Module.editorInputArea,viewport:{innerWidth,innerHeight,dpr:devicePixelRatio},writes:window.touchWrites?.length})'),null,2));await writeFile(join(build,'browser-touch-failure.png'),Buffer.from((await cdp('Page.captureScreenshot')).data,'base64'));}catch{}
+    if(evaluate)try{await writeFile(join(build,'browser-touch-failure.json'),JSON.stringify(await evaluate('({title:document.title,focus:document.activeElement.id,focuses:window.touchFocuses,shortTouch:window.shortTouch,unsaved:Module.editorUnsaved,pending:Module.editorPersistencePending,area:Module.editorInputArea,viewport:{innerWidth,innerHeight,dpr:devicePixelRatio},writes:window.touchWrites?.length})'),null,2));await writeFile(join(build,'browser-touch-failure.png'),Buffer.from((await cdp('Page.captureScreenshot')).data,'base64'));}catch{}
     console.error(stderr);throw error;
 } finally {
     // Browser.close gives Chrome a chance to stop its workers and finish profile

@@ -14,15 +14,74 @@ static void app_test_web_input_update(int target,SDL_Window *window,const SDL_FR
 #undef main
 #include <assert.h>
 
-static void finger(App *a,SDL_EventType type,SDL_FingerID id,float x,float y,Uint64 elapsed) {
-    test_time+=elapsed;
+static void captured_finger(App *a,SDL_EventType type,SDL_FingerID id,float x,float y,Uint64 captured) {
     int width,height; float wx,wy; SDL_GetWindowSize(a->window,&width,&height);
     assert(SDL_RenderCoordinatesToWindow(a->renderer,x,y,&wx,&wy));
-    SDL_Event e; SDL_zero(e); e.type=type;e.tfinger.timestamp=test_time*1000000;
+    SDL_Event e; SDL_zero(e); e.type=type;e.tfinger.timestamp=captured*1000000;
     e.tfinger.windowID=SDL_GetWindowID(a->window);e.tfinger.touchID=1;e.tfinger.fingerID=id;
     e.tfinger.x=wx/width;e.tfinger.y=wy/height;
     assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
 }
+static void finger(App *a,SDL_EventType type,SDL_FingerID id,float x,float y,Uint64 elapsed) {
+    test_time+=elapsed;
+    captured_finger(a,type,id,x,y,test_time);
+}
+
+static void test_late_fingers(App *a,float x,float y) {
+    /* Use the SDL clock override for delivery/frames and real finger event
+     * timestamp fields for capture. No sleeping or platform timing assumptions. */
+    uint64_t now=test_time+=1000;
+    touch_tick(a); EditBox_SetFocus(a->edit,false);
+    captured_finger(a,SDL_EVENT_FINGER_DOWN,1,x,y,now-20);
+    captured_finger(a,SDL_EVENT_FINGER_UP,1,x,y,now-5);
+    assert(a->edit->has_focus && a->touch_menu_visible && published_input_target==1);
+    a->touch_menu_visible=false; EditBox_SetFocus(a->edit,false);
+    now=test_time+=1000;
+    captured_finger(a,SDL_EVENT_FINGER_DOWN,1,x,y,now);
+    test_time+=70; touch_tick(a);
+    captured_finger(a,SDL_EVENT_FINGER_UP,1,x,y,now+45);
+    assert(a->edit->has_focus && a->touch_menu_visible && a->touch.phase==CE_TOUCH_IDLE);
+
+    a->touch_menu_visible=false; EditBox_SetFocus(a->edit,false);
+    now=test_time+=1000;
+    captured_finger(a,SDL_EVENT_FINGER_DOWN,1,x,y,now-690);
+    touch_tick(a); assert(a->touch.phase==CE_TOUCH_PENDING);
+    captured_finger(a,SDL_EVENT_FINGER_UP,1,x,y,now-631);
+    assert(a->edit->has_focus && a->touch_menu_visible);
+
+    /* When an early swipe reaches SDL only after a timer preview, put the
+     * user's cursor and reading position back before applying the displacement. */
+    a->touch_menu_visible=false; EditBox_SetFocus(a->edit,false);
+    a->edit->cursor=5; a->edit->highlight1=1; a->edit->highlight2=5;
+    scroll_editor_to(a,100); float original=a->scroll;
+    now=test_time+=1000;
+    float edge=a->editor_area.y+10;
+    captured_finger(a,SDL_EVENT_FINGER_DOWN,1,x,edge,now);
+    test_time+=510; touch_tick(a); assert(a->touch.phase==CE_TOUCH_SELECTING);
+    captured_finger(a,SDL_EVENT_FINGER_MOTION,1,x,edge-12,now+40);
+    captured_finger(a,SDL_EVENT_FINGER_UP,1,x,edge-12,now+50);
+    assert(a->touch.phase==CE_TOUCH_IDLE && !a->touch_menu_visible && !a->edit->has_focus);
+    assert(a->edit->cursor==5 && a->edit->highlight1==1 && a->edit->highlight2==5);
+    assert(SDL_fabsf(a->scroll-original-12)<.01f);
+    a->scroll_manual=false; original=a->scroll; now=test_time+=1000;
+    captured_finger(a,SDL_EVENT_FINGER_DOWN,1,x,edge,now);
+    test_time+=510; touch_tick(a); assert(a->scroll_manual);
+    captured_finger(a,SDL_EVENT_FINGER_UP,1,x+13,edge,now+35);
+    assert(!a->scroll_manual && SDL_fabsf(a->scroll-original)<.01f);
+
+
+    EditBox_SetFocus(a->edit,true);
+    SDL_Event ime={0}; ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.windowID=SDL_GetWindowID(a->window);
+    ime.edit.text="拼写"; assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && a->edit->composition_snapshot);
+    now=test_time+=1000;
+    captured_finger(a,SDL_EVENT_FINGER_DOWN,1,x,y,now);
+    test_time+=510; touch_tick(a); assert(a->touch.phase==CE_TOUCH_PENDING && a->edit->composition_snapshot);
+    captured_finger(a,SDL_EVENT_FINGER_MOTION,1,x,y-15,now+30);
+    captured_finger(a,SDL_EVENT_FINGER_UP,1,x,y-15,now+40);
+    assert(a->edit->composition_snapshot && a->touch.phase==CE_TOUCH_IDLE);
+    ime.edit.text=""; assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && !a->edit->composition_snapshot);
+}
+
 static void mouse(App *a,SDL_EventType type,SDL_MouseID which,float x,float y) {
     float wx,wy;assert(SDL_RenderCoordinatesToWindow(a->renderer,x,y,&wx,&wy));
     SDL_Event e; SDL_zero(e); e.type=type;
@@ -38,8 +97,9 @@ static void test_tools_gestures(App *a) {
     layout(a); manual_editor_scroll(a,100); layout(a);
     float scroll=a->scroll;
     SDL_FRect manuscript=a->editor_area,button=a->tools_button;
-    finger(a,SDL_EVENT_FINGER_DOWN,1,button.x+5,button.y+5,20);
-    finger(a,SDL_EVENT_FINGER_UP,1,button.x+5,button.y+5,20);
+    test_time+=1000; touch_tick(a);
+    captured_finger(a,SDL_EVENT_FINGER_DOWN,1,button.x+5,button.y+5,test_time-25);
+    captured_finger(a,SDL_EVENT_FINGER_UP,1,button.x+5,button.y+5,test_time-5);
     assert(a->tools && published_input_target==PLATFORM_WEB_INPUT_MENU && !a->edit->has_focus);
     assert(a->editor_area.y==manuscript.y && a->editor_area.h==manuscript.h && a->scroll==scroll);
 
@@ -156,6 +216,7 @@ int main(int argc,char **argv) {
     a->touch_menu_visible=true;a->touch_revision=a->citation_revision;
     a->prompt_mode=PROMPT_NEW;touch_tick(a);assert(!a->touch_menu_visible);a->prompt_mode=PROMPT_NONE;
     char *after=ce_document_export_json(a->doc);assert(after && !strcmp(before,after));free(before);free(after);
+    test_late_fingers(a,x,y);
     test_tools_gestures(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS);
     puts("app touch: scroll without selection/focus, tap, long press, cancel/multiple fingers, synthetic mouse suppression and pen passed");
