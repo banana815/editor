@@ -142,10 +142,19 @@ the same input and persistence checks locally with Node 22+:
 node c-editor/tests/test_browser_firefox.mjs c-editor/build-web "$(command -v firefox)"
 ```
 
-The Firefox suite creates a Unicode-named article with keypad Enter, writes
-paragraphs with both Enter keys, waits for IndexedDB, reloads, and replaces a
-selection in the restored article. It checks the painted manuscript and saves
-`firefox-writing-validation.png` in the build directory.
+On Ubuntu 24.04, install `webkit2gtk-driver`, `xvfb` and `xauth` to run
+the same manuscript checks in WebKitGTK's MiniBrowser:
+
+```sh
+dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' \
+  node c-editor/tests/test_browser_webkit.mjs c-editor/build-web "$(command -v WebKitWebDriver)"
+```
+
+Both suites create a Unicode-named article with keypad Enter, write paragraphs
+with both Enter keys, wait for IndexedDB, reload, and replace a selection in
+the restored article. Each uses an isolated profile, checks the painted text
+and saves a screenshot in the build directory as `firefox-writing-validation.png`
+or `webkit-writing-validation.png`.
 
 Safari, Android/iOS keyboard UI,
 accessibility, browser quota eviction and device behavior still need platform

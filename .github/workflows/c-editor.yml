@@ -302,6 +302,12 @@ jobs:
           node c-editor/tests/test_browser_longform.mjs c-editor/build-web "$(command -v google-chrome)"
       - name: Firefox writing and persistence
         run: node c-editor/tests/test_browser_firefox.mjs c-editor/build-web "$(command -v firefox)"
+      - name: WebKitGTK writing and persistence
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends webkit2gtk-driver xvfb xauth
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' \
+            node c-editor/tests/test_browser_webkit.mjs c-editor/build-web "$(command -v WebKitWebDriver)"
       - name: Run C core fixtures in WebAssembly
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
