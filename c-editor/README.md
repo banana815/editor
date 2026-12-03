@@ -121,6 +121,11 @@ drawn by the editor.
   a section with its body and subheadings in one undoable edit.
   Choose **选本节** or hold a heading title to select the heading and everything
   under it, including folded subsections. The selection opens at the heading.
+- Choose **大纲 → 查找**, or press Ctrl/Cmd+F while the outline has keyboard
+  focus, to search every heading in the current draft, including folded ones.
+  Type part of the title or several terms in order. Results show the heading
+  level and its parent title. Enter or a tap jumps to the selected heading
+  and expands its ancestors. Escape returns to the original outline position.
 - Ctrl/Cmd+Shift+O opens the outline at the current section. Up and Down select
   visible headings. Home and End select the first and last. Right expands a
   heading or selects its first child. Left folds it or selects its parent.

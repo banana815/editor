@@ -170,6 +170,11 @@ static SDL_FRect outline_section_button(const App *a) {
     float width=SDL_min(68.0f,side.w*.46f);
     return (SDL_FRect){side.x+side.w-width-6,side.y,width,SIDEBAR_LIST_TOP};
 }
+static SDL_FRect outline_find_button(const App *a) {
+    SDL_FRect section=outline_section_button(a);
+    float w=SDL_clamp(a->sidebar_area.w*.21f,44.0f,52.0f);
+    return (SDL_FRect){section.x-w-2,section.y,w,section.h};
+}
 static size_t outline_section_row(App *a) {
     if(!outline_refresh(a) || !a->outline_view.count) return SIZE_MAX;
     return a->outline_keyboard?a->outline_view.selected:outline_context_row(a);
@@ -184,11 +189,8 @@ static void outline_toggle_fold(App *a,size_t row) {
 static void outline_title(App *a,const CeOutlineEntry *e,SDL_FRect box,SDL_Color color) {
     if(box.w<=0) return;
     char title[256];
-    size_t bytes=e->end-e->start,n=SDL_min(bytes,sizeof title-1);
-    const char *source=ce_document_text(a->doc)+e->start;
-    while(n && ((unsigned char)source[n]&0xc0)==0x80) n--;
-    memcpy(title,source,n); title[n]=0;
-    const char *name=n?title:"无标题";
+    size_t bytes=e->end-e->start,n=heading_label(a,e,title);
+    const char *name=title;
     bool temporary; int w=0,h=0;
     TTF_Text *text=ui_text(a,a->ui_font,name,&temporary);
     bool truncated=text && TTF_GetTextSize(text,&w,&h) && ((float)w>box.w || n<bytes);
@@ -445,6 +447,13 @@ static bool outline_event(App *a,SDL_Event *event) {
             v->last_y=y; return true;
         }
         if(v->header_pressed) {
+            SDL_FRect find=outline_find_button(a);
+            if(contains(find,v->down_x,v->down_y)) {
+                bool open=!v->moved && contains(find,x,y);
+                outline_cancel_pointer(a);
+                if(open) heading_picker_begin(a);
+                return true;
+            }
             size_t row=outline_section_row(a);
             bool select=!v->moved && contains(outline_section_button(a),x,y) &&
                         row<v->count && v->visible[row]==v->pressed;
@@ -475,14 +484,16 @@ static bool outline_event(App *a,SDL_Event *event) {
     float x=event->button.x,y=event->button.y;
     if(!a->focus && a->width>=700 && x>=a->sidebar_area.x+a->sidebar_area.w-4) return false;
     if(!outline_refresh(a)) return true;
-    v->header_pressed=contains(outline_section_button(a),x,y);
+    bool find=contains(outline_find_button(a),x,y);
+    v->header_pressed=find || contains(outline_section_button(a),x,y);
     size_t row=v->header_pressed?outline_section_row(a):outline_hit_row(a,x,y);
-    if(row>=v->count) return true;
-    size_t index=v->visible[row];
-    v->selected=row; v->pointer=true; v->moved=false;
+    if(!find && row>=v->count) return true;
+    size_t index=row<v->count?v->visible[row]:SIZE_MAX;
+    if(!find) v->selected=row;
+    v->pointer=true; v->moved=false;
     v->handle=!v->header_pressed && x>=list.x+list.w-32;
     v->disclosure=!v->header_pressed && outline_disclosure_at(a,index,x);
-    float row_y=list.y+row*OUTLINE_ROW_HEIGHT-a->sidebar_scroll;
+    float row_y=list.y+(row<v->count?row:0)*OUTLINE_ROW_HEIGHT-a->sidebar_scroll;
     v->hold_title=!v->header_pressed && !v->handle && !v->disclosure &&
                   x>=outline_indent(a,index)+22 && y<row_y+26;
     v->pressed_at=SDL_GetTicks(); v->captured_at=outline_event_time(event); v->pressed_mouse=event->button.which;

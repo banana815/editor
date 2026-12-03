@@ -1,5 +1,5 @@
-/* Result indices address the full file list, including notes outside the
- * sidebar's current filter. All geometry is local to the safe-area viewport. */
+/* Results index the full article list or heading outline. All geometry is local
+ * to the safe-area viewport. */
 #include "app_picker_viewport.inc"
 enum { PICKER_ROW_HEIGHT=44, PICKER_VISIBLE_ROWS=8 };
 
@@ -64,7 +64,9 @@ static void picker_layout(App *a) {
     }
     float frame=2*edge+header+gap+field+summary;
     float list_max=SDL_max(1,available-frame);
-    size_t possible=SDL_max((size_t)1,SDL_min(a->files.count,(size_t)PICKER_VISIBLE_ROWS));
+    bool headings=a->prompt_mode==PROMPT_HEADING_PICKER;
+    size_t total=headings?a->outline_view.index.count:a->files.count;
+    size_t possible=SDL_max((size_t)1,SDL_min(total,(size_t)PICKER_VISIBLE_ROWS));
     float max_sheet=frame+SDL_min(list_max,(float)possible*PICKER_ROW_HEIGHT);
     float height=SDL_min(max_sheet-frame,(float)SDL_max((size_t)1,a->picker_count)*PICKER_ROW_HEIGHT);
     /* Keep the field and the first row anchored as the result count changes. */
@@ -78,7 +80,7 @@ static void picker_layout(App *a) {
     float history_w=SDL_min(56,(inner-close_w-94)/2);
     for(int i=0;i<2;i++) {
         float extra=SDL_min(2,gap*.4f);
-        a->picker_history_buttons[i]=history_w>=44?
+        a->picker_history_buttons[i]=!headings && history_w>=44?
             (SDL_FRect){a->prompt_cancel.x-(2-i)*(history_w+3),y-extra,history_w,header+2*extra}:(SDL_FRect){0};
     }
     float field_y=y+header+gap;
@@ -89,7 +91,9 @@ static void picker_layout(App *a) {
     float previous_height=a->picker_list.h;
     a->picker_list=(SDL_FRect){x,field_y+field+summary,inner,height};
     picker_scroll_to(a,a->picker_scroll);
-    if(previous_height!=height) picker_reveal(a);
+    if(previous_height!=height || a->picker_reveal_selection) {
+        picker_reveal(a); a->picker_reveal_selection=false;
+    }
 
     SDL_FRect input=a->prompt_input_area,caret;
     TTF_SetTextWrapWidth(a->prompt->text,0);
@@ -109,6 +113,7 @@ static size_t picker_row_at(const App *a,float x,float y) {
 }
 
 static int picker_history_hit(const App *a,float x,float y) {
+    if(a->prompt_mode!=PROMPT_PICKER) return 0;
     for(int i=0;i<2;i++)
         if(a->picker_history_buttons[i].w>0 && contains(a->picker_history_buttons[i],x,y)) return i?1:-1;
     return 0;
@@ -205,7 +210,19 @@ static void picker_clip(App *a,SDL_FRect box,const SDL_Rect *outer) {
     SDL_SetRenderClipRect(a->renderer,&r);
 }
 
+/* Copy whole UTF-8 code points from the document slice for short UI labels. */
+static size_t heading_label(const App *a,const CeOutlineEntry *e,char title[256]) {
+    const char *source=ce_document_text(a->doc)+e->start;
+    size_t n=SDL_min(e->end-e->start,(size_t)255);
+    while(n && ((unsigned char)source[n]&0xc0)==0x80) n--;
+    memcpy(title,source,n); title[n]=0;
+    if(!n) SDL_strlcpy(title,"无标题",256);
+    return n;
+}
+static void outline_title(App *a,const CeOutlineEntry *e,SDL_FRect box,SDL_Color color);
+
 static void picker_draw(App *a) {
+    bool headings=a->prompt_mode==PROMPT_HEADING_PICKER;
     SDL_FRect sheet=a->prompt_area,list=a->picker_list,input=a->prompt_input_area,summary=a->prompt_detail_area;
     SDL_Color fg=ink(a),muted=secondary_ink(a);
     SDL_Color rule=a->dark?(SDL_Color){65,76,76,255}:(SDL_Color){211,220,214,255};
@@ -224,7 +241,7 @@ static void picker_draw(App *a) {
     SDL_FRect close=a->prompt_cancel;
     SDL_Color unavailable=a->dark?(SDL_Color){118,129,124,255}:(SDL_Color){135,145,139,255};
     float title_end=a->picker_history_buttons[0].w?a->picker_history_buttons[0].x:close.x;
-    clipped_font_label(a,a->font,"快速打开",(SDL_FRect){list.x,close.y+SDL_max(0,(close.h-31)/2),title_end-list.x-4,close.h},fg);
+    clipped_font_label(a,a->font,headings?"查找标题":"快速打开",(SDL_FRect){list.x,close.y+SDL_max(0,(close.h-31)/2),title_end-list.x-4,close.h},fg);
     for(int i=0;i<2;i++) {
         SDL_FRect r=a->picker_history_buttons[i]; if(!r.w) continue;
         int step=i?1:-1;
@@ -237,6 +254,8 @@ static void picker_draw(App *a) {
     clipped_label(a,"关闭",(SDL_FRect){close.x+SDL_max(0,(close.w-32)/2),close.y+SDL_max(0,(close.h-23)/2),close.w,close.h},muted);
 
     size_t n=a->picker_count;
+    if(headings && (!a->outline_view.valid || a->outline_view.model!=a->doc ||
+       a->outline_view.revision!=ce_document_content_revision(a->doc))) n=0;
     if(*a->prompt_error && a->prompt_detail) {
         SDL_Color status=a->picker_pending?muted:
             a->dark?(SDL_Color){238,170,156,255}:(SDL_Color){150,57,46,255};
@@ -250,14 +269,16 @@ static void picker_draw(App *a) {
         SDL_SetRenderClipRect(a->renderer,outer);
     } else if(n) {
         char count[96];
-        SDL_snprintf(count,sizeof count,"%zu 篇文章",n);
+        SDL_snprintf(count,sizeof count,headings?"%zu 个标题":"%zu 篇文章",n);
         float y=summary.y+SDL_max(0,(summary.h-20)/2);
         small_label(a,count,(SDL_FRect){summary.x+2,y,summary.w-4,summary.h},muted);
         if(summary.w>=410)
-            small_label(a,"↑ ↓ 选择 · Enter 打开",(SDL_FRect){summary.x+summary.w-144,y,144,summary.h},muted);
+            small_label(a,headings?"↑ ↓ 选择 · Enter 跳转":"↑ ↓ 选择 · Enter 打开",(SDL_FRect){summary.x+summary.w-144,y,144,summary.h},muted);
     }
     picker_clip(a,list,outer);
-    if(!n && !*a->prompt_error) clipped_label(a,a->files.count?"没有匹配的文章":"暂无文章",
+    const char *empty=headings?(a->outline_view.index.count?"没有匹配的标题":"本文暂无标题"):
+                               (a->files.count?"没有匹配的文章":"暂无文章");
+    if(!n && !*a->prompt_error) clipped_label(a,empty,
         (SDL_FRect){list.x+10,list.y+8,list.w-20,list.h},muted);
     size_t hover=SIZE_MAX;
     if(!a->picker_pressed && SDL_GetMouseFocus()==a->window) {
@@ -269,6 +290,21 @@ static void picker_draw(App *a) {
         float y=list.y+(float)i*PICKER_ROW_HEIGHT-a->picker_scroll;
         if(y>=list.y+list.h) break;
         size_t index=a->picker_files[i];
+        if(i==a->picker_selected) {
+            fill(a,(SDL_FRect){list.x,y+1,list.w,PICKER_ROW_HEIGHT-2},selected);
+            fill(a,(SDL_FRect){list.x,y+11,3,PICKER_ROW_HEIGHT-22},accent);
+        } else if(i==hover) fill(a,(SDL_FRect){list.x,y+1,list.w,PICKER_ROW_HEIGHT-2},control);
+        if(headings) {
+            const CeOutline *outline=&a->outline_view.index;
+            if(index>=outline->count) continue;
+            const CeOutlineEntry *e=&outline->entries[index];
+            char meta[288],parent[256]="";
+            if(e->parent<outline->count) heading_label(a,&outline->entries[e->parent],parent);
+            SDL_snprintf(meta,sizeof meta,"H%u%s%s",e->level,*parent?" · ":"",parent);
+            outline_title(a,e,(SDL_FRect){list.x+12,y+1,list.w-24,24},fg);
+            small_label(a,meta,(SDL_FRect){list.x+12,y+23,list.w-24,20},muted);
+            continue;
+        }
         if(index>=a->files.count) continue;
         const char *name=a->files.names[index],*dot=strrchr(name,'.');
         char title[256],detail[80];
@@ -280,10 +316,6 @@ static void picker_draw(App *a) {
         TTF_Text *meta=ui_text(a,a->caption_font,detail,&temporary);
         int w=0; if(meta) TTF_GetTextSize(meta,&w,NULL);
         float trail=SDL_min((float)w,list.w*.38f);
-        if(i==a->picker_selected) {
-            fill(a,(SDL_FRect){list.x,y+1,list.w,PICKER_ROW_HEIGHT-2},selected);
-            fill(a,(SDL_FRect){list.x,y+11,3,PICKER_ROW_HEIGHT-22},accent);
-        } else if(i==hover) fill(a,(SDL_FRect){list.x,y+1,list.w,PICKER_ROW_HEIGHT-2},control);
         clipped_label(a,title,(SDL_FRect){list.x+12,y+10,list.w-trail-34,27},fg);
         small_label(a,detail,(SDL_FRect){list.x+list.w-trail-12,y+13,trail,21},muted);
         if(temporary) TTF_DestroyText(meta);
@@ -303,7 +335,7 @@ static void picker_draw(App *a) {
     toolbar_icon(a,ACT_SEARCH_ALL,field.x+9,SDL_floorf(field.y+(field.h-15)/2),muted);
     TTF_SetTextColor(a->prompt->text,fg.r,fg.g,fg.b,255);
     if(!a->prompt->text->text || !*a->prompt->text->text)
-        clipped_label(a,"按文章标题查找",(SDL_FRect){input.x+3,input.y,input.w-3,input.h},muted);
+        clipped_label(a,headings?"按本篇标题查找":"按文章标题查找",(SDL_FRect){input.x+3,input.y,input.w-3,input.h},muted);
     picker_clip(a,input,outer);
     EditBox_Draw(a->prompt);
     SDL_SetRenderClipRect(a->renderer,outer);

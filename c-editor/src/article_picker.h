@@ -13,20 +13,20 @@ static inline size_t article_picker_title_length(const char *filename) {
     return strlen(filename);
 }
 
-static inline unsigned char article_picker_fold(unsigned char c) {
+static inline unsigned char title_match_fold(unsigned char c) {
     return c>='A' && c<='Z'?(unsigned char)(c+('a'-'A')):c;
 }
 
-/* NoteStore filenames are limited to 255 UTF-8 bytes. Compile the ASCII fold
- * and prefix table once so even repeated-prefix queries scan titles linearly. */
+/* Queries fit the 255-byte picker input. The manuscript titles they search
+ * may be longer. Fold and compile the prefix tables once per query. */
 typedef struct {
     unsigned char bytes[255],prefix[255],word_prefix[255];
     size_t length;
     struct { unsigned char start,length; } words[128]; /* At most 128 space-separated terms in 255 bytes. */
     size_t word_count;
-} ArticlePickerQuery;
+} TitleMatchQuery;
 
-static inline void article_picker_prefix(const unsigned char *bytes,size_t n,unsigned char *table) {
+static inline void title_match_prefix(const unsigned char *bytes,size_t n,unsigned char *table) {
     size_t matched=0;
     table[0]=0;
     for(size_t i=1;i<n;i++) {
@@ -37,11 +37,11 @@ static inline void article_picker_prefix(const unsigned char *bytes,size_t n,uns
 }
 
 /* Return the byte after the first match, or SIZE_MAX. */
-static inline size_t article_picker_find(const char *name,size_t start,size_t end,
+static inline size_t title_match_find(const char *name,size_t start,size_t end,
     const unsigned char *bytes,const unsigned char *prefix,size_t n) {
     size_t matched=0;
     for(size_t i=start;i<end;i++) {
-        unsigned char c=article_picker_fold((unsigned char)name[i]);
+        unsigned char c=title_match_fold((unsigned char)name[i]);
         while(matched && bytes[matched]!=c) matched=prefix[matched-1];
         if(bytes[matched]==c && ++matched==n) return i+1;
     }
@@ -50,10 +50,37 @@ static inline size_t article_picker_find(const char *name,size_t start,size_t en
 
 enum { PICKER_EXACT,PICKER_PREFIX,PICKER_SUBSTRING,PICKER_WORDS,PICKER_NO_MATCH };
 
-static inline unsigned article_picker_rank(const char *name,const ArticlePickerQuery *query) {
-    size_t length=article_picker_title_length(name);
+/* A missing query is empty. Oversized input preserves the previous table. */
+static inline bool title_match_prepare(TitleMatchQuery *out,const char *text) {
+    if(!out) return false;
+    size_t length=0;
+    if(text) while(text[length]) {
+        if(length==sizeof out->bytes) return false;
+        ++length;
+    }
+    out->length=length; out->word_count=0;
+    if(!length) return true;
+    for(size_t i=0;i<length;i++) out->bytes[i]=title_match_fold((unsigned char)text[i]);
+    title_match_prefix(out->bytes,length,out->prefix);
+    for(size_t start=0;start<length;) {
+        if(out->bytes[start]==' ') { ++start; continue; }
+        size_t end=start+1;
+        while(end<length && out->bytes[end]!=' ') ++end;
+        if(start || end<length) title_match_prefix(out->bytes+start,end-start,out->word_prefix+start);
+        out->words[out->word_count].start=(unsigned char)start;
+        out->words[out->word_count].length=(unsigned char)(end-start);
+        ++out->word_count;
+        start=end;
+    }
+    return true;
+}
+
+/* Rank a UTF-8 byte span, including punctuation, without reading past length.
+ * Empty queries have no rank; each picker supplies its own default ordering. */
+static inline unsigned title_match_rank(const char *name,size_t length,const TitleMatchQuery *query) {
+    if(!name || !query || !query->length) return PICKER_NO_MATCH;
     if(query->length<=length) {
-        size_t end=article_picker_find(name,0,length,query->bytes,query->prefix,query->length);
+        size_t end=title_match_find(name,0,length,query->bytes,query->prefix,query->length);
         if(end!=SIZE_MAX) {
             if(length==query->length) return PICKER_EXACT;
             return end==query->length?PICKER_PREFIX:PICKER_SUBSTRING;
@@ -63,10 +90,14 @@ static inline unsigned article_picker_rank(const char *name,const ArticlePickerQ
     size_t pos=0;
     for(size_t i=0;i<query->word_count;i++) {
         size_t start=query->words[i].start;
-        pos=article_picker_find(name,pos,length,query->bytes+start,query->word_prefix+start,query->words[i].length);
+        pos=title_match_find(name,pos,length,query->bytes+start,query->word_prefix+start,query->words[i].length);
         if(pos==SIZE_MAX) return PICKER_NO_MATCH;
     }
     return PICKER_WORDS;
+}
+
+static inline unsigned article_picker_rank(const char *filename,const TitleMatchQuery *query) {
+    return title_match_rank(filename,article_picker_title_length(filename),query);
 }
 
 /* Return the total independent of output capacity. All indices refer to
@@ -93,23 +124,8 @@ static inline size_t article_picker_match(const NoteList *files,const char *quer
         return files->count;
     }
 
-    ArticlePickerQuery term;
-    for(term.length=0;query[term.length];term.length++) {
-        if(term.length==sizeof term.bytes) return 0;
-        term.bytes[term.length]=article_picker_fold((unsigned char)query[term.length]);
-    }
-    article_picker_prefix(term.bytes,term.length,term.prefix);
-    term.word_count=0;
-    for(size_t start=0;start<term.length;) {
-        if(term.bytes[start]==' ') { ++start;continue; }
-        size_t end=start+1;
-        while(end<term.length && term.bytes[end]!=' ') ++end;
-        if(start || end<term.length) article_picker_prefix(term.bytes+start,end-start,term.word_prefix+start);
-        term.words[term.word_count].start=(unsigned char)start;
-        term.words[term.word_count].length=(unsigned char)(end-start);
-        ++term.word_count;
-        start=end;
-    }
+    TitleMatchQuery term;
+    if(!title_match_prepare(&term,query)) return 0;
 
     size_t counts[PICKER_NO_MATCH]={0},first=files->count;
     for(size_t i=0;i<files->count;i++) {

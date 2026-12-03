@@ -181,6 +181,7 @@ static void check_history_recovery(App *a) {
     assert(!strcmp(a->active,names[0]));
 }
 #include "history_controls_checks.inc"
+#include "heading_picker_checks.inc"
 int main(int argc,char **argv) {
 #ifdef _MSC_VER
     _CrtSetReportMode(_CRT_ASSERT,_CRTDBG_MODE_FILE);
@@ -290,5 +291,6 @@ int main(int argc,char **argv) {
     check_long_picker(a);
     check_history_controls(a);
     check_history_recovery(a);
+    check_heading_picker(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); return 0;
 }

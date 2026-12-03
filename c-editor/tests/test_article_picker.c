@@ -15,7 +15,33 @@ static void expect(const NoteList *files,const char *query,const char *active,co
         assert(article_picker_match(files,query,active,previous,NULL,cap)==total);
     }
 }
+static void manuscript_title_spans(void) {
+    TitleMatchQuery query;
+    const char title[]="前言\n海岸 Hidden.ASSET.TXT\n附录";
+    const char *heading=strstr(title,"海岸");
+    size_t length=(size_t)(strchr(heading,'\n')-heading);
+    assert(title_match_prepare(&query,"海岸 hidden.asset.txt") && title_match_rank(heading,length,&query)==PICKER_EXACT);
+    assert(title_match_prepare(&query,"海岸 Hi") && title_match_rank(heading,length,&query)==PICKER_PREFIX);
+    assert(title_match_prepare(&query,".tXt") && title_match_rank(heading,length,&query)==PICKER_SUBSTRING);
+    assert(title_match_prepare(&query,"岸 .asset TX") && title_match_rank(heading,length,&query)==PICKER_WORDS);
+    assert(title_match_prepare(&query,"txt 岸") && title_match_rank(heading,length,&query)==PICKER_NO_MATCH);
+    assert(title_match_prepare(&query,"附录") && title_match_rank(heading,length,&query)==PICKER_NO_MATCH);
+    const char bounded[]={'X','Y','Z'}; /* No terminator belongs to the span. */
+    assert(title_match_prepare(&query,"xyz") && title_match_rank(bounded,sizeof bounded,&query)==PICKER_EXACT);
+    assert(title_match_rank(bounded,sizeof bounded-1,&query)==PICKER_NO_MATCH);
+    char book[16384]; memset(book,'a',sizeof book); book[sizeof book-1]='b';
+    assert(title_match_prepare(&query,"aaaab") && title_match_rank(book,sizeof book,&query)==PICKER_SUBSTRING);
+    assert(title_match_rank(book,sizeof book-1,&query)==PICKER_NO_MATCH);
+    char terms[257];
+    for(size_t i=0;i<255;i++) terms[i]=i%2?' ':'a';
+    terms[255]=0;
+    assert(title_match_prepare(&query,terms) && query.word_count==128 && title_match_rank(book,sizeof book,&query)==PICKER_WORDS);
+    terms[255]='x'; terms[256]=0;
+    assert(!title_match_prepare(&query,terms) && query.word_count==128 && title_match_rank(book,sizeof book,&query)==PICKER_WORDS);
+    assert(title_match_prepare(&query,NULL) && title_match_rank(book,sizeof book,&query)==PICKER_NO_MATCH);
+}
 int main(void) {
+    manuscript_title_spans();
     char *names[]={"in River.txt","river bend.json","RIVER.md","riveRS.TXT","River.JSON","up river.md",
         "河岸.River.md","河岸手记.md",".md","  .txt","Résumé.md","Résumé.TXT","aaaab.md"};
     NoteList files={names,sizeof names/sizeof names[0]};

@@ -2,6 +2,12 @@
 
 更新于 2026-12-03。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-03 在长稿中查找标题
+
+点「大纲 → 查找」，或在大纲中按 Ctrl/Cmd+F，可以按标题片段或多个顺序词搜索当前草稿。结果包括折叠的子节，显示标题层级和父标题。回车或点选会展开目标的祖先，并跳到该标题开头。Esc 保留此前的折叠、选区与阅读位置。这一入口参考了 [Ulysses 的文内导航](https://help.ulysses.app/the-dashboard/dashboard)及 [Inspire Writer 的键盘导航](https://www.inspire-writer.com/kb/category/tutorial)。
+
+在 Chromium 中查找两个同名的「夜航灯塔」，选第二个后输入的文字确实落在其标题。取消查询后大纲截图逐像素相同，原稿选区和阅读标记保持原位。320 点宽的触屏也能通过「深 校」跳到折叠的六级标题「深潮校本」。Linux Debug 63/63、ASan/UBSan 专项 5/5、WebAssembly CTest 44/44 通过，Firefox 161 和 WebKitGTK 2.54.4 均通过写入和刷新检查。
+
 ## 2026-12-03 繁忙页面上的大纲跳转
 
 在 320 点宽的 Chromium 中，轻点折叠的「潮位」，即便松手延迟 650 毫秒送达，也只把光标移到标题开头。输入「校 · 」后，子节和正文完整，一次撤销可还原标题。真正长按时，抬手前就能选中整个章节。修复前，同样的 60 毫秒点按会误选四行。原生测试也覆盖了早期滑动恢复侧栏滚动、键盘已更改选区后松手等情况。Linux Debug 63/63、ASan/UBSan 专项 3/3、WebAssembly CTest 44/44 通过。

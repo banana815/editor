@@ -58,8 +58,9 @@
 typedef enum { PROMPT_NONE, PROMPT_NEW, PROMPT_FIND, PROMPT_LINK, PROMPT_DELETE,
     PROMPT_REPLACE_QUERY, PROMPT_REPLACE_VALUE, PROMPT_SEARCH_ALL,
     PROMPT_FOLDER, PROMPT_TAGS, PROMPT_GOAL, PROMPT_GROUP_GOAL, PROMPT_NEW_FOLDER, PROMPT_TAG_FILTER, PROMPT_RESTORE_NAME,
-    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_SYNOPSIS, PROMPT_BOOK_TITLE, PROMPT_SAVE_EXCERPT, PROMPT_SAVED_FILTER_NAME,
+    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_HEADING_PICKER, PROMPT_SYNOPSIS, PROMPT_BOOK_TITLE, PROMPT_SAVE_EXCERPT, PROMPT_SAVED_FILTER_NAME,
     PROMPT_LIBRARY_SEARCH, PROMPT_CITATION_PAGE, PROMPT_CITATION_NOTE, PROMPT_LIBRARY_SOURCE } Prompt;
+static bool list_picker_prompt(Prompt mode) { return mode==PROMPT_PICKER || mode==PROMPT_HEADING_PICKER; }
 static bool goal_prompt(Prompt mode) { return mode==PROMPT_GOAL || mode==PROMPT_GROUP_GOAL; }
 typedef enum { LIB_CLOSE, LIB_IMPORT, LIB_ITEMS, LIB_CURRENT, LIB_SEARCH,
     LIB_COLLECTIONS, LIB_ALL, LIB_DESCENDANTS, LIB_PAGE, LIB_NOTE, LIB_INSERT,
@@ -175,7 +176,9 @@ typedef struct {
     SDL_FRect goal_unit_buttons[2];
     uint64_t prompt_generation;
     size_t *picker_files,picker_capacity,picker_count,picker_selected,picker_pressed;
-    Uint64 picker_revision;
+    Uint64 picker_revision,picker_content_revision;
+    const CeDocument *picker_model;
+    bool picker_restore_editor,picker_reveal_selection;
     SDL_FRect picker_list,picker_title_button,picker_history_buttons[2];
     int picker_history_pressed;
     float picker_scroll,picker_press_x,picker_press_y,picker_press_scroll;
@@ -787,24 +790,32 @@ static void picker_cancel_pending(App *a) {
     a->picker_pending=false;
 }
 static void picker_normalize_query(EditBox *edit);
-static void picker_update(App *a) {
-    if(a->picker_revision==a->prompt->text_revision) return;
+static void heading_picker_update(App *a);
+static void heading_picker_accept(App *a);
+static void picker_reset_query(App *a) {
     picker_normalize_query(a->prompt);
     picker_cancel_pending(a);
     a->picker_revision=a->prompt->text_revision;
     a->picker_scroll=0;
+    a->picker_reveal_selection=false;
     a->picker_selected=a->picker_pressed=0; a->picker_history_pressed=0;
-    if(a->files.count>a->picker_capacity) {
-        size_t *indices=a->files.count<=SIZE_MAX/sizeof *indices?
-            realloc(a->picker_files,a->files.count*sizeof *indices):NULL;
-        if(!indices) {
-            a->picker_count=0;
-            SDL_strlcpy(a->prompt_error,"内存不足，无法列出文章",sizeof a->prompt_error);
-            return;
-        }
-        a->picker_files=indices;
-        a->picker_capacity=a->files.count;
+}
+static bool picker_reserve(App *a,size_t count) {
+    if(count<=a->picker_capacity) return true;
+    size_t *indices=count<=SIZE_MAX/sizeof *indices?realloc(a->picker_files,count*sizeof *indices):NULL;
+    if(!indices) {
+        a->picker_count=0;
+        SDL_strlcpy(a->prompt_error,"内存不足，无法列出结果",sizeof a->prompt_error);
+        return false;
     }
+    a->picker_files=indices; a->picker_capacity=count;
+    return true;
+}
+static void picker_update(App *a) {
+    if(a->prompt_mode==PROMPT_HEADING_PICKER) { heading_picker_update(a); return; }
+    if(a->picker_revision==a->prompt->text_revision) return;
+    picker_reset_query(a);
+    if(!picker_reserve(a,a->files.count)) return;
     a->picker_count=article_picker_match(&a->files,a->prompt->text->text,a->active,a->previous_article,
         a->picker_files,a->picker_capacity);
 }
@@ -837,6 +848,7 @@ static void show_prompt(App *a, Prompt kind) {
     EditBox_SetFocus(a->prompt, kind != PROMPT_DELETE);
 }
 static void close_prompt(App *a) {
+    bool heading=a->prompt_mode==PROMPT_HEADING_PICKER;
     bool return_to_panel=a->manager_open &&
         ((a->prompt_mode==PROMPT_GROUP_GOAL && a->manager_mode==MANAGER_LIST_STATS) ||
          (a->prompt_mode==PROMPT_SAVED_FILTER_NAME && a->manager_mode==MANAGER_SAVED_FILTERS));
@@ -846,21 +858,29 @@ static void close_prompt(App *a) {
     EditBox_SetFocus(a->prompt, false);
     SDL_ClearComposition(a->window);
     a->prompt_mode = PROMPT_NONE;
-    EditBox_SetFocus(a->edit, a->active != NULL && !a->library_open && !a->manager_open && !a->search_open && !a->book.open);
-    if(a->book.open || return_to_panel) { layout(a); platform_web_input_request_focus(); }
+    bool writer=a->active && !a->library_open && !a->manager_open && !a->search_open && !a->book.open;
+    EditBox_SetFocus(a->edit,writer && (!heading || a->picker_restore_editor));
+    if(a->book.open || return_to_panel || heading) { layout(a); platform_web_input_request_focus(); }
 }
 static void mark_changed(App *a) { a->rich_dirty = true; a->edited_at = SDL_GetTicks(); update_title(a); }
 #include "app_images.inc"
 #include "app_publish.inc"
 #include "app_search.inc"
 #include "app_save_excerpt.inc"
-static void picker_begin(App *a) {
-    show_prompt(a,PROMPT_PICKER);
-    if(a->prompt_mode!=PROMPT_PICKER) return;
+static void begin_list_picker(App *a,Prompt mode) {
+    bool editor_focus=a->edit->has_focus;
+    show_prompt(a,mode);
+    if(a->prompt_mode!=mode) return;
+    a->picker_model=NULL;
+    a->picker_restore_editor=editor_focus;
     a->touch_menu_visible=false;
     a->picker_revision=~a->prompt->text_revision;
     layout(a);
     platform_web_input_request_focus();
+}
+static void picker_begin(App *a) { begin_list_picker(a,PROMPT_PICKER); }
+static void heading_picker_begin(App *a) {
+    if(a->active) begin_list_picker(a,PROMPT_HEADING_PICKER);
 }
 static void picker_accept(App *a) {
     picker_update(a);
@@ -882,6 +902,7 @@ static void picker_accept(App *a) {
 }
 static void commit_prompt_value(App *a) {
     if (a->prompt->composition_length || a->prompt->composition_snapshot) { message(a, "请先完成输入法选词"); return; }
+    if(a->prompt_mode==PROMPT_HEADING_PICKER) { heading_picker_accept(a); return; }
     if(a->prompt_mode==PROMPT_PICKER) { picker_accept(a); return; }
     const char *value = a->prompt->text->text ? a->prompt->text->text : "";
     if(a->prompt_mode==PROMPT_BOOK_TITLE) { book_picker_submit(a,value); return; }
@@ -2278,7 +2299,7 @@ static void layout(App *a) {
         else reveal_cursor(a);
     }
     if(a->book.open) book_picker_layout(a);
-    if(a->prompt_mode==PROMPT_PICKER) picker_layout(a);
+    if(list_picker_prompt(a->prompt_mode)) picker_layout(a);
     else prompt_layout(a);
     int input_target = a->prompt_mode != PROMPT_NONE ? (a->prompt->has_focus ? 2 : 0) :
         ((a->manager_open && (a->manager_mode==MANAGER_LIST_STATS || a->manager_mode==MANAGER_SAVED_FILTERS)) || a->book.open || a->tools || a->outline_keyboard || a->article_nav.keyboard || a->focus_options_open ||
@@ -2590,6 +2611,7 @@ static void touch_tick(App *a) {
     }
 }
 #include "app_outline.inc"
+#include "app_heading_picker.inc"
 #include "app_article_list.inc"
 static void draw_sidebar(App *a,SDL_Color surface,SDL_Color text) {
     SDL_FRect area=a->sidebar_area;
@@ -2606,13 +2628,17 @@ static void draw_sidebar(App *a,SDL_Color surface,SDL_Color text) {
             a->material_filter==1?"正文稿":a->material_filter==2?"素材稿":"文章库";
         label(a,"导入",a->note_import_button.x+11,area.y+9,accent);
     }
-    SDL_FRect section=outline_section_button(a);
-    float header_end=showing_outline?section.x:a->note_import_button.x;
-    float heading_x=showing_outline && area.w<168?8:16;
+    SDL_FRect section=outline_section_button(a),find=outline_find_button(a);
+    float header_end=showing_outline?find.x:a->note_import_button.x;
+    bool compact=showing_outline && area.w<192;
+    float heading_x=compact?2:16;
     SDL_FRect heading_box={heading_x,area.y+9,header_end-heading_x-(showing_outline?0:21),28};
-    if(showing_outline) clipped_label(a,heading,heading_box,text);
+    if(compact) clipped_font_label(a,a->caption_font,"大纲",heading_box,text);
+    else if(showing_outline) clipped_label(a,heading,heading_box,text);
     else article_list_label(a,a->ui_font,heading,heading_box,text,false);
     if(showing_outline) {
+        float find_inset=SDL_max(0,(find.w-ui_label_width(a,a->ui_font,"查找"))*.5f);
+        clipped_label(a,"查找",(SDL_FRect){find.x+find_inset,find.y+9,find.w-find_inset,28},accent);
         float inset=SDL_max(0,(section.w-ui_label_width(a,a->ui_font,"选本节"))*.5f);
         SDL_Color color=outline_section_row(a)!=SIZE_MAX?accent:muted;
         clipped_label(a,"选本节",(SDL_FRect){section.x+inset,section.y+9,section.w-inset,28},color);
@@ -3000,7 +3026,7 @@ static void draw(App *a) {
     if(a->tools) tools_draw(a);
     manager_draw(a); search_draw(a);
     if(a->book.open) book_picker_draw(a);
-    if(a->prompt_mode==PROMPT_PICKER) picker_draw(a);
+    if(list_picker_prompt(a->prompt_mode)) picker_draw(a);
     else prompt_draw(a);
     if(a->screenshot && a->frames==2) {
         SDL_Rect viewport;
@@ -3199,7 +3225,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         if (event->type == SDL_EVENT_MOUSE_MOTION || event->type == SDL_EVENT_MOUSE_BUTTON_UP) return SDL_APP_CONTINUE;
     }
     if(a->prompt_mode!=PROMPT_NONE) {
-        if(a->prompt_mode==PROMPT_PICKER) {
+        if(list_picker_prompt(a->prompt_mode)) {
             if(picker_event(a,event)) return SDL_APP_CONTINUE;
         }
         if(prompt_scroll_event(a,event)) return SDL_APP_CONTINUE;
@@ -3247,6 +3273,10 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         SDL_Keycode key=event->key.key;
         bool command=event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI),alt=event->key.mod&SDL_KMOD_ALT;
         bool shift=event->key.mod&SDL_KMOD_SHIFT;
+        if(command && !shift && !alt && key==SDLK_F) {
+            if(!event->key.repeat) heading_picker_begin(a);
+            return SDL_APP_CONTINUE;
+        }
         /* Clipboard events belong to a text input. Browsing the outline keeps
          * its source selection intact, including while the writer is hidden. */
         if(command && !alt && (key==SDLK_A || key==SDLK_C || key==SDLK_X || key==SDLK_V))
