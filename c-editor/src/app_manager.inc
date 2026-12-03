@@ -247,7 +247,11 @@ static void manager_action(App *a,int action) {
         return;
     }
     if(action==MAN_CLEAR_FILTER) { *a->folder_filter=*a->tag_filter=0; a->status_filter=a->material_filter=0; manager_filter_files(a); return; }
-    if(action==MAN_PARAGRAPH) { a->paragraph_focus=!a->paragraph_focus; appearance_save(a); return; }
+    if(action==MAN_PARAGRAPH) {
+        a->paragraph_focus=!a->paragraph_focus;
+        if(a->paragraph_focus) a->sentence_focus=false;
+        appearance_save(a); a->redraw=true; return;
+    }
     if(action==MAN_RESTORE) {
         if(a->manager_selected<0) { message(a,"请选择左侧版本进行预览"); return; }
         if(a->manager_mode==2) manager_prompt(a,PROMPT_RESTORE_NAME,a->manager_archive_name);

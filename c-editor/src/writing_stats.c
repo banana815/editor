@@ -122,3 +122,111 @@ CeWritingStats ce_writing_stats(const char *text, size_t length) {
     stats.reading_minutes = stats.words / 200 + (stats.words % 200 != 0);
     return stats;
 }
+
+static bool sentence_stop(uint32_t c) {
+    return c == '.' || c == '!' || c == '?' || c == 0x2026 || c == 0x3002 ||
+           c == 0xff01 || c == 0xff0e || c == 0xff1f || c == 0xff61;
+}
+
+static bool sentence_close(uint32_t c) {
+    switch (c) {
+        case '"': case '\'': case ')': case ']': case '}':
+        case 0xbb: case 0x2019: case 0x201d: case 0x203a:
+        case 0x3009: case 0x300b: case 0x300d: case 0x300f: case 0x3011:
+        case 0x3015: case 0x3017: case 0x3019: case 0x301b:
+        case 0xff09: case 0xff3d: case 0xff5d: case 0xff63:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool ascii_letter(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static bool ascii_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+
+static bool sentence_word_is(const unsigned char *word, size_t n, const char *lower) {
+    size_t i = 0;
+    for (; i < n && lower[i]; i++) {
+        unsigned char c = word[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + ('a' - 'A'));
+        if (c != (unsigned char)lower[i]) return false;
+    }
+    return i == n && !lower[i];
+}
+
+static bool internal_period(const unsigned char *s, size_t start, size_t dot, size_t end) {
+    unsigned char before = dot == start ? 0 : s[dot - 1];
+    unsigned char after = dot + 1 < end ? s[dot + 1] : 0;
+    if (ascii_digit(after) || ((ascii_letter(before) || ascii_digit(before)) && ascii_letter(after))) return true;
+
+    size_t word = dot;
+    while (word > start && ascii_letter(s[word - 1])) --word;
+    size_t n = dot - word;
+    if (n == 1) {
+        /* Dotted initials, e.g. i.e. or U.S., and a name such as J. Rivera. */
+        if (word - start >= 2 && s[word - 1] == '.') {
+            unsigned char initial = s[word - 2];
+            if ((initial >= 'A' && initial <= 'Z' && before >= 'A' && before <= 'Z') ||
+                (initial == 'e' && before == 'g') || (initial == 'i' && before == 'e') ||
+                ((initial == 'a' || initial == 'p') && before == 'm')) return true;
+        }
+        size_t next = dot + 1;
+        while (next < end && (s[next] == ' ' || s[next] == '\t')) ++next;
+        return before >= 'A' && before <= 'Z' && next < end && s[next] >= 'A' && s[next] <= 'Z';
+    }
+    static const char *const abbreviations[] = {"mr","mrs","ms","dr","prof","st","sr","jr","vs"};
+    for (size_t i = 0; i < sizeof abbreviations / sizeof *abbreviations; ++i)
+        if (sentence_word_is(s + word,n,abbreviations[i])) return true;
+    if (sentence_word_is(s + word,n,"etc") || sentence_word_is(s + word,n,"fig") ||
+        sentence_word_is(s + word,n,"no")) {
+        size_t next = dot + 1;
+        while (next < end && (s[next] == ' ' || s[next] == '\t')) ++next;
+        return next < end && (ascii_digit(s[next]) || (s[next] >= 'a' && s[next] <= 'z') ||
+                              s[next] == ',' || s[next] == ';');
+    }
+    return false;
+}
+
+bool ce_sentence_range(const char *text, size_t start, size_t end, size_t caret,
+                       size_t *first, size_t *last) {
+    if (!text || !first || !last || first == last || start > caret || caret > end) return false;
+    const unsigned char *s = (const unsigned char *)text;
+    if (caret < end && (s[caret] & 0xc0) == 0x80) return false;
+    size_t beginning = start, finish = end;
+    bool url = false;
+    for (size_t at = start; at < end;) {
+        size_t pos = at;
+        uint32_t c = next_scalar(s,end,&at);
+        if (c == UINT32_MAX) return false;
+        if (whitespace(c) || sentence_close(c)) url = false;
+        if (c == ':' && end - at >= 2 && s[at] == '/' && s[at+1] == '/') url = true;
+        if (c == '.' && pos - start >= 3 && sentence_word_is(s + pos - 3,3,"www")) url = true;
+        if (!sentence_stop(c)) continue;
+        if (c == '.' && internal_period(s,start,pos,end)) continue;
+        if (url && (c == '?' || c == '!') && at < end &&
+            (ascii_letter(s[at]) || ascii_digit(s[at]) || s[at] == '%' || s[at] == '/')) continue;
+
+        /* A closing quote can itself be followed by punctuation, as in ！”。 */
+        size_t boundary = at;
+        while (at < end) {
+            size_t next = at;
+            uint32_t tail = next_scalar(s,end,&next);
+            if (!sentence_stop(tail) && !sentence_close(tail)) break;
+            at = boundary = next;
+        }
+        while (at < end) {
+            size_t next = at;
+            if (!whitespace(next_scalar(s,end,&next))) break;
+            at = next;
+        }
+        if (at == end) break;
+        if (caret < boundary) { finish = boundary; break; }
+        beginning = boundary;
+        url = false;
+    }
+    *first = beginning; *last = finish;
+    return true;
+}

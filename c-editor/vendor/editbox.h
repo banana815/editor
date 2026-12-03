@@ -33,6 +33,8 @@ typedef struct EditBoxLayout {
     void (*selection)(void *, int, int, EditBoxRectCallback, void *);
     bool (*draw)(void *, float, float, int, int);
     float (*adjacent_line_y)(void *, float current_y, int direction); /* Optional for spaced rows. */
+    /* Optional manuscript decoration, before IME, candidate and caret overlays. */
+    void (*after_text)(void *,bool rich,int selection_start,int selection_end);
 } EditBoxLayout;
 
 typedef struct EditBox {

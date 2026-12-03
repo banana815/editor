@@ -10,11 +10,11 @@ static void reset_writing(App *a,const char *source,CeFormat format) {
     sync_view(a); a->edit->cursor=0; EditBox_SetFocus(a->edit,true); layout(a);
 }
 static void writing_input(App *a,const char *text) {
-    SDL_Event event={0}; event.type=SDL_EVENT_TEXT_INPUT; event.text.text=text;
+    SDL_Event event; SDL_zero(event); event.type=SDL_EVENT_TEXT_INPUT; event.text.text=text;
     assert(SDL_AppEvent(a,&event)==SDL_APP_CONTINUE);
 }
 static void writing_key(App *a,SDL_Keycode code,SDL_Keymod mod) {
-    SDL_Event event={0}; event.type=SDL_EVENT_KEY_DOWN; event.key.key=code; event.key.mod=mod;
+    SDL_Event event; SDL_zero(event); event.type=SDL_EVENT_KEY_DOWN; event.key.key=code; event.key.mod=mod;
     assert(SDL_AppEvent(a,&event)==SDL_APP_CONTINUE);
 }
 static void expect_block(App *a,size_t offset,CeBlockKind kind,unsigned level) {
@@ -78,7 +78,7 @@ static void test_markdown_headings(App *a) {
     writing_input(a," "); expect_block(a,0,CE_BLOCK_PARAGRAPH,0);
     assert(!strcmp(ce_document_text(a->doc)," "));
     reset_writing(a,"##",CE_FORMAT_TEXT); a->edit->cursor=2;
-    SDL_Event ime={0}; ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text="拼音"; ime.edit.length=2;
+    SDL_Event ime; SDL_zero(ime); ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text="拼音"; ime.edit.length=2;
     assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE);
     writing_key(a,SDLK_1,SDL_KMOD_CTRL|SDL_KMOD_ALT);
     expect_block(a,0,CE_BLOCK_PARAGRAPH,0);
@@ -150,6 +150,7 @@ static void test_longform_input(App *a) {
     reset_writing(a,"",CE_FORMAT_TEXT); writing_input(a,"- pasted"); expect_block(a,0,CE_BLOCK_PARAGRAPH,0);
 }
 #include "line_marker_checks.inc"
+#include "sentence_focus_checks.inc"
 #include "writing_layout_controls_checks.inc"
 int main(int argc,char **argv) {
     assert(argc>=3); void *state=NULL;
@@ -162,6 +163,7 @@ int main(int argc,char **argv) {
     test_heading_keys(a); test_markdown_headings(a); test_list_toggle(a);
     test_failed_heading_preserves_document(a); test_longform_input(a);
     test_line_marker(a);
+    test_sentence_focus(a);
     test_writing_layout_controls(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); puts("application writing commands passed"); return 0;
 }

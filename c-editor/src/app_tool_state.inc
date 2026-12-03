@@ -82,6 +82,7 @@ static ToolState tool_state(App *a,Action which) {
         case ACT_OUTLINE: return a->outline && a->sidebar?TOOL_ON:TOOL_OFF;
         case ACT_TOOLS: return a->tools?TOOL_ON:TOOL_OFF;
         case ACT_THEME: return a->dark?TOOL_ON:TOOL_OFF;
+        case ACT_SENTENCE_FOCUS: return a->sentence_focus?TOOL_ON:TOOL_OFF;
         case ACT_LINE_MARKER: return a->line_marker?TOOL_ON:TOOL_OFF;
         case ACT_TYPEWRITER: return a->typewriter?TOOL_ON:TOOL_OFF;
         case ACT_LINE_UPPER: case ACT_LINE_MIDDLE: case ACT_LINE_LOWER:

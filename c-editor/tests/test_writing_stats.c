@@ -14,7 +14,62 @@ static void check(const char *text, size_t length, size_t characters, size_t wor
     assert(result.reading_minutes == minutes);
 }
 
+/* Check every caret position, including joins and the paragraph end. Prefix
+ * and suffix belong to other paragraphs and must never enter the result. */
+static void sentences(const char *const *parts, size_t count) {
+    char text[1000] = "上一段。\n";
+    size_t bounds[12], start = strlen(text), end = start;
+    assert(count && count < sizeof bounds / sizeof *bounds);
+    for (size_t i = 0; i < count; ++i) {
+        bounds[i] = end;
+        size_t n = strlen(parts[i]);
+        assert(n < sizeof text - end - 16);
+        memcpy(text + end,parts[i],n);
+        end += n;
+    }
+    bounds[count] = end;
+    memcpy(text + end,"\n下段。",sizeof "\n下段。");
+    for (size_t caret = start, which = 0; caret <= end; ++caret) {
+        if (which + 1 < count && caret == bounds[which + 1]) ++which;
+        size_t first = 123, last = 456;
+        if (caret < end && ((unsigned char)text[caret] & 0xc0) == 0x80) {
+            assert(!ce_sentence_range(text,start,end,caret,&first,&last));
+            assert(first == 123 && last == 456);
+        } else {
+            assert(ce_sentence_range(text,start,end,caret,&first,&last));
+            if (first != bounds[which] || last != bounds[which+1])
+                fprintf(stderr,"Sentence [%s], caret %zu: got [%zu,%zu), expected [%zu,%zu)\n",
+                        parts[which],caret,first,last,bounds[which],bounds[which+1]);
+            assert(first == bounds[which] && last == bounds[which + 1]);
+        }
+    }
+}
+
+static void check_sentences(void) {
+    const char *chinese[] = {"  「海上🌊？！』」", "下雨。", "　等一等……", "👩‍💻出发！"};
+    const char *closing[] = {"“真的！”。", "〔回来了？〕", "  她点头。  "};
+    const char *english[] = {"Dr. Li met J. K. Reed in the U.S. office.",
+                             "  She paid $.75 and 3.14, e.g. for coffee.",
+                             " Call https://maps.example.org/a.b?q=x.y.",
+                             " Final note..."};
+    const char *mixed[] = {"《回声》第一章。", " Prof. Harris read v2.0 aloud!", "\t「👋你好？」", "再见"};
+    const char *abbrev[] = {"See Fig. 2 and No. 3 for pens, paper, etc. from home.",
+                            " Pack forks, etc.", " Next page."};
+    const char *whitespace[] = {" \t　 "}, *empty[] = {""}, *fragment[] = {"unfinished 🌊"};
+    sentences(chinese,4); sentences(closing,3); sentences(english,4); sentences(mixed,4); sentences(abbrev,3);
+    sentences(whitespace,1); sentences(empty,1); sentences(fragment,1);
+    const char bounded[] = {'a','!','b'};
+    size_t first = 0, last = 77;
+    assert(ce_sentence_range(bounded,0,3,3,&first,&last) && first == 2 && last == 3);
+    assert(!ce_sentence_range(bounded,2,3,1,&first,&last) && first == 2 && last == 3);
+    assert(!ce_sentence_range(bounded,1,0,1,&first,&last) && first == 2 && last == 3);
+    assert(!ce_sentence_range(NULL,0,0,0,&first,&last));
+    assert(!ce_sentence_range(bounded,0,3,0,NULL,&last));
+    assert(!ce_sentence_range(bounded,0,3,0,&first,&first));
+}
+
 int main(void) {
+    check_sentences();
     for (utf8proc_int32_t cp = 0; cp <= 0x10ffff; ++cp) {
         if (cp >= 0xd800 && cp <= 0xdfff) continue;
         utf8proc_uint8_t bytes[4];

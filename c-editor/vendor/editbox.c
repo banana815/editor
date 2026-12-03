@@ -652,6 +652,8 @@ void EditBox_Draw(EditBox *edit)
     }
 
     if (!rich) DrawText(edit, edit->text, x, y);
+    if (edit->layout && edit->layout->after_text)
+        edit->layout->after_text(edit->layout_userdata,rich,marker,marker+length);
 
     if (edit->has_focus) {
         /* Draw the cursor */

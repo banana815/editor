@@ -60,7 +60,7 @@ static void probe_selection(void *p,int start,int end,EditBoxRectCallback callba
 static bool probe_draw(void *p,float x,float y,int start,int end) {
     (void)x; (void)y; (void)start; (void)end; ((HookProbe*)p)->draws++; return true;
 }
-static const EditBoxLayout probe_hooks={probe_prepare,probe_caret,probe_hit,probe_step,probe_selection,probe_draw,NULL};
+static const EditBoxLayout probe_hooks={probe_prepare,probe_caret,probe_hit,probe_step,probe_selection,probe_draw,NULL,NULL};
 static void test_layout_hooks(EditBox *edit) {
     assert(EditBox_SetText(edit,"abcd"));
     HookProbe probe={true,0,0,0}; EditBox_SetLayout(edit,&probe_hooks,&probe);

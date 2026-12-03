@@ -74,7 +74,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK, ACT_EXPORT_DOCX,
-    ACT_LIST_STATS, ACT_SAVED_FILTERS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_SAVE_EXCERPT, ACT_PICKER } Action;
+    ACT_LIST_STATS, ACT_SAVED_FILTERS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_SAVE_EXCERPT, ACT_PICKER, ACT_SENTENCE_FOCUS, ACT_COUNT } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned,material; } ArticleRow;
 typedef struct {
@@ -111,6 +111,11 @@ typedef struct {
     CeDocument *doc;
     CeRichLayout *rich;
     Uint64 rich_text_revision;
+    const CeDocument *sentence_model;
+    uint64_t sentence_revision,sentence_text_revision;
+    size_t sentence_caret,sentence_first,sentence_last;
+    bool sentence_plain_valid;
+    TTF_SubString sentence_plain_from,sentence_plain_to;
     float rich_width;
     bool rich_valid, rich_dirty, rich_dark;
     size_t preedit_block_start, preedit_block_end;
@@ -235,7 +240,7 @@ typedef struct {
     SavedFiltersPanel saved_filters;
     CeWritingStore writing_store;
     CeArticleInfo article_info;
-    bool manager_open, paragraph_focus, manager_diff;
+    bool manager_open, paragraph_focus, sentence_focus, manager_diff;
     int manager_mode, manager_selected, status_filter, material_filter;
     SDL_FRect manager_area, manager_buttons[19], manager_rows, manager_preview, manager_close;
     float manager_scroll, manager_preview_scroll, manager_preview_height;
@@ -1095,6 +1100,11 @@ static void action(App *a, Action which) {
     if (which == ACT_SEARCH_ALL) { search_begin_all(a); return; }
     if (which == ACT_REFRESH) { if (refresh_files(a)) message(a, "笔记列表已刷新"); return; }
     if (which == ACT_THEME) { a->dark = !a->dark; appearance_save(a); return; }
+    if(which==ACT_SENTENCE_FOCUS) {
+        a->sentence_focus=!a->sentence_focus;
+        if(a->sentence_focus) a->paragraph_focus=false;
+        appearance_save(a); a->redraw=true; return;
+    }
     if(which==ACT_LINE_MARKER) {
         a->line_marker=!a->line_marker;
         appearance_save(a); a->redraw=true; return;
@@ -1322,8 +1332,10 @@ static bool rich_prepare(void *userdata, EditBox *edit) {
     float width = edit->rect.w;
     if (!a->rich_dirty && a->rich_text_revision==edit->text_revision &&
         a->rich_width == width && a->rich_dark == a->dark) return a->rich_valid;
+    a->sentence_plain_valid=false; /* A reflow also invalidates the SDL_ttf fallback clusters. */
     a->rich_text_revision=edit->text_revision;
     a->rich_width = width; a->rich_dark = a->dark; a->rich_dirty = false;
+    if(edit->composition_snapshot) a->preedit_block_start=SIZE_MAX;
     const char *committed = ce_document_text(a->doc);
     CeDocument *preview = NULL;
     const CeDocument *model = a->doc;
@@ -1360,10 +1372,9 @@ static bool rich_prepare(void *userdata, EditBox *edit) {
     theme.line_spacing=a->line_spacing;
     CeRichCitationSource citations={a->citation_revision,a,citation_resolve};
     a->rich_valid = ce_rich_layout_update_citations(a->rich,model,width,&theme,&citations);
-    if(a->rich_valid && edit->composition_snapshot) {
+    if(edit->composition_snapshot) {
         CeBlockInfo block;
         size_t pos=(size_t)edit->composition_start+(size_t)edit->composition_cursor;
-        a->preedit_block_start=SIZE_MAX;
         if(ce_document_block_at(model,pos,&block)) {
             a->preedit_block_start=block.start;
             a->preedit_block_end=block.end;
@@ -1409,7 +1420,8 @@ static bool rich_draw(void *userdata,float x,float y,int start,int end) {
 static float rich_adjacent_y(void *userdata,float y,int direction) {
     return ce_rich_layout_adjacent_line_y(((App *)userdata)->rich,y,direction);
 }
-static const EditBoxLayout rich_hooks = {rich_prepare,rich_caret,rich_hit,rich_step,rich_selection,rich_draw,rich_adjacent_y};
+#include "app_sentence_focus.inc"
+static const EditBoxLayout rich_hooks = {rich_prepare,rich_caret,rich_hit,rich_step,rich_selection,rich_draw,rich_adjacent_y,sentence_focus_draw};
 static const char *json_string(const cJSON *object, const char *key) {
     const cJSON *value=cJSON_GetObjectItemCaseSensitive(object,key);
     return cJSON_IsString(value)?value->valuestring:"";
@@ -2840,7 +2852,7 @@ static bool prompt_scroll_event(App *a,const SDL_Event *e) {
 }
 
 enum { FOCUS_TYPEWRITER,FOCUS_PARAGRAPH,FOCUS_OUTLINE,
-    FOCUS_LINE_UPPER,FOCUS_LINE_MIDDLE,FOCUS_LINE_LOWER,FOCUS_LINE_MARKER,FOCUS_COLUMN_WIDTH,FOCUS_LINE_SPACING,FOCUS_OPTION_COUNT };
+    FOCUS_LINE_UPPER,FOCUS_LINE_MIDDLE,FOCUS_LINE_LOWER,FOCUS_LINE_MARKER,FOCUS_COLUMN_WIDTH,FOCUS_LINE_SPACING,FOCUS_SENTENCE,FOCUS_OPTION_COUNT };
 static void focus_options_set_open(App *a,bool open);
 static int focus_option_rows(const App *a) {
     float available=a->height-a->focus_options_button.y-a->focus_options_button.h-5;
@@ -2859,6 +2871,7 @@ static SDL_FRect focus_option_box(const App *a,int row) {
 
 static void focus_option_toggle(App *a,int row) {
     if(row==FOCUS_TYPEWRITER) action(a,ACT_TYPEWRITER);
+    else if(row==FOCUS_SENTENCE) action(a,ACT_SENTENCE_FOCUS);
     else if(row==FOCUS_LINE_MARKER) action(a,ACT_LINE_MARKER);
     else if(row==FOCUS_COLUMN_WIDTH) action(a,ACT_COLUMN_WIDTH);
     else if(row==FOCUS_LINE_SPACING) action(a,ACT_LINE_SPACING);
@@ -2871,7 +2884,7 @@ static void focus_option_toggle(App *a,int row) {
 static void focus_options_draw(App *a) {
     if(!a->focus_options_open) return;
     const char *names[]={"打字机滚动","段落聚焦","文章大纲","打字行靠上","打字行居中","打字行靠下","当前行标记",
-                         writing_layout_label(a,ACT_COLUMN_WIDTH),writing_layout_label(a,ACT_LINE_SPACING)};
+                         writing_layout_label(a,ACT_COLUMN_WIDTH),writing_layout_label(a,ACT_LINE_SPACING),"句子聚焦"};
     const char *shortcuts[]={"F8","Shift+F8"};
     SDL_Color rule=a->dark?(SDL_Color){70,82,79,255}:(SDL_Color){202,213,205,255};
     SDL_Color active=a->dark?(SDL_Color){49,66,60,255}:(SDL_Color){232,239,231,255};
@@ -2885,7 +2898,7 @@ static void focus_options_draw(App *a) {
         fill(a,box,a->focus_options_row==i?active:paper(a));
         float mid=SDL_floorf(box.y+box.h*.5f);
         bool active_band=i>=FOCUS_LINE_UPPER && i<=FOCUS_LINE_LOWER && a->typewriter && i-FOCUS_LINE_MIDDLE==a->typewriter_band;
-        if(active_band || (i==FOCUS_LINE_MARKER && a->line_marker) || (i==FOCUS_TYPEWRITER && a->typewriter) || (i==FOCUS_PARAGRAPH && a->paragraph_focus)) {
+        if(active_band || (i==FOCUS_SENTENCE && a->sentence_focus) || (i==FOCUS_LINE_MARKER && a->line_marker) || (i==FOCUS_TYPEWRITER && a->typewriter) || (i==FOCUS_PARAGRAPH && a->paragraph_focus)) {
             SDL_Color c=ink(a); SDL_SetRenderDrawColor(a->renderer,c.r,c.g,c.b,255);
             SDL_RenderLine(a->renderer,box.x+8,mid,box.x+12,mid+4);
             SDL_RenderLine(a->renderer,box.x+12,mid+4,box.x+20,mid-5);

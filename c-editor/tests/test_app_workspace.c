@@ -94,7 +94,7 @@ static void check_toolbar(App *a,int width,int height) {
     SDL_FRect primary[SDL_arraysize(a->buttons)];
     for(size_t i=0;i<SDL_arraysize(a->buttons);i++) primary[i]=a->buttons[i].box;
     action(a,ACT_TOOLS);
-    bool seen[ACT_PICKER+1]={false};
+    bool seen[ACT_COUNT]={false};
     assert(a->tools && SDL_RectsEqualFloat(&editor,&a->editor_area) && SDL_RectsEqualFloat(&sidebar,&a->sidebar_area));
     for(size_t i=0;i<SDL_arraysize(a->buttons);i++) assert(SDL_RectsEqualFloat(&primary[i],&a->buttons[i].box));
     for(int g=0;g<TOOLS_GROUP_COUNT;g++) {
@@ -107,7 +107,7 @@ static void check_toolbar(App *a,int width,int height) {
         assert(tools_hit_item(a,list.x+3,list.y-1)==-1);
         for(int i=0;i<tools_count(g);i++) {
             Action command=tools_action(g,i);
-            assert(command>=0 && command<=ACT_PICKER && !seen[command]);
+            assert(command>=0 && command<ACT_COUNT && !seen[command]);
             seen[command]=true;
             a->tools_selected=i; tools_reveal(a);
             SDL_FRect cell=tools_item_box(a,i);
@@ -125,7 +125,7 @@ static void check_toolbar(App *a,int width,int height) {
         if(a->tools_scroll>0) assert(tools_hit_item(a,list.x+3,list.y+list.h)==-1);
         tools_scroll_to(a,-10000); assert(a->tools_scroll==0);
     }
-    for(int i=0;i<=ACT_PICKER;i++)
+    for(int i=0;i<ACT_COUNT;i++)
         assert(seen[i]==(i!=ACT_FOCUS && i!=ACT_OUTLINE && i!=ACT_TOOLS));
     action(a,ACT_TOOLS); assert(!a->tools && a->tools_panel.w==0);
 }

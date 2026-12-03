@@ -1,5 +1,6 @@
 #ifndef CE_WRITING_STATS_H
 #define CE_WRITING_STATS_H
+#include <stdbool.h>
 #include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
@@ -31,6 +32,17 @@ typedef struct CeWritingStats {
 CeWritingStats ce_writing_stats(const char *text, size_t length);
 /* Same character count for callers that do not need word/paragraph metrics. */
 size_t ce_writing_characters(const char *text, size_t length);
+
+/* Find the sentence at a UTF-8 caret in a single known-valid paragraph span.
+ * All offsets are absolute byte offsets into text. The half-open result
+ * includes terminal punctuation and adjoining closing quotes/brackets.
+ * Spaces between sentences belong to the next sentence. Trailing spaces and
+ * a caret at end belong to the last sentence. An empty paragraph is [end,end).
+ * ASCII dots within identifiers, decimals, initials and common abbreviations
+ * are treated as internal punctuation. No allocation or NUL terminator needed.
+ * Invalid arguments leave the two distinct output offsets unchanged. */
+bool ce_sentence_range(const char *text, size_t start, size_t end, size_t caret,
+                       size_t *first, size_t *last);
 
 #ifdef __cplusplus
 }

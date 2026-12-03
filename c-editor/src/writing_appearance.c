@@ -10,13 +10,14 @@ static const char filename[]="appearance.json";
 static const CeWritingAppearance defaults={.font_points=CE_WRITING_FONT_DEFAULT};
 
 static bool valid(const CeWritingAppearance *v) {
-    return v && v->font_points>=CE_WRITING_FONT_MIN && v->font_points<=CE_WRITING_FONT_MAX &&
+    return v && !(v->sentence_focus && v->paragraph_focus) && v->font_points>=CE_WRITING_FONT_MIN && v->font_points<=CE_WRITING_FONT_MAX &&
            v->typewriter_band>=-1 && v->typewriter_band<=1 &&
            v->column_width>=-1 && v->column_width<=1 && v->line_spacing>=-1 && v->line_spacing<=1;
 }
 bool ce_appearance_equal(const CeWritingAppearance *a,const CeWritingAppearance *b) {
     return a && b && a->font_points==b->font_points && a->typewriter_band==b->typewriter_band &&
-           a->typewriter==b->typewriter && a->paragraph_focus==b->paragraph_focus && a->dark==b->dark &&
+           a->typewriter==b->typewriter && a->paragraph_focus==b->paragraph_focus &&
+           a->sentence_focus==b->sentence_focus && a->dark==b->dark &&
            a->line_marker==b->line_marker && a->column_width==b->column_width && a->line_spacing==b->line_spacing;
 }
 static bool integer(const cJSON *obj,const char *key,int lo,int hi,int *out) {
@@ -84,15 +85,20 @@ static bool read_file(CeAppearanceStore *s,AppearanceFile *f) {
     if(r!=NOTE_OK || !ce_csl_json_parse_strict_with_limit(f->bytes,f->size,APPEARANCE_LIMIT,
         &f->object,s->sidecar.error,sizeof s->sidecar.error)) return false;
     const cJSON *version=cJSON_GetObjectItemCaseSensitive(f->object,"version");
-    return cJSON_IsObject(f->object) && cJSON_IsNumber(version) && version->valuedouble==1 &&
+    bool ok=cJSON_IsObject(f->object) && cJSON_IsNumber(version) && version->valuedouble==1 &&
         integer(f->object,"fontPoints",CE_WRITING_FONT_MIN,CE_WRITING_FONT_MAX,&f->value.font_points) &&
         integer(f->object,"typewriterBand",-1,1,&f->value.typewriter_band) &&
         integer(f->object,"columnWidth",-1,1,&f->value.column_width) &&
         integer(f->object,"lineSpacing",-1,1,&f->value.line_spacing) &&
         boolean(f->object,"typewriter",&f->value.typewriter) &&
         boolean(f->object,"paragraphFocus",&f->value.paragraph_focus) &&
+        boolean(f->object,"sentenceFocus",&f->value.sentence_focus) &&
         boolean(f->object,"dark",&f->value.dark) &&
         boolean(f->object,"lineMarker",&f->value.line_marker) && exact_integers(f);
+    /* An older editor can turn paragraph focus back on while preserving the
+     * sentenceFocus extension. Honour its explicit choice on reopening. */
+    if(f->value.paragraph_focus) f->value.sentence_focus=false;
+    return ok;
 }
 
 void ce_appearance_close(CeAppearanceStore *s) {
@@ -119,7 +125,7 @@ bool ce_appearance_open(CeAppearanceStore *s,const char *root) {
 }
 
 static bool known(const char *name) {
-    static const char *const keys[]={"version","fontPoints","typewriterBand","typewriter","paragraphFocus","dark","lineMarker","columnWidth","lineSpacing"};
+    static const char *const keys[]={"version","fontPoints","typewriterBand","typewriter","paragraphFocus","sentenceFocus","dark","lineMarker","columnWidth","lineSpacing"};
     for(size_t i=0;i<sizeof keys/sizeof *keys;i++) if(!strcmp(name,keys[i])) return true;
     return false;
 }
@@ -128,8 +134,9 @@ static char *encode(const AppearanceFile *f,const CeWritingAppearance *v,size_t 
     char *result=malloc(APPEARANCE_LIMIT+1);
     if(!result) return NULL;
     int n=snprintf(result,APPEARANCE_LIMIT+1,
-        "{\"version\":1,\"fontPoints\":%d,\"typewriterBand\":%d,\"typewriter\":%s,\"paragraphFocus\":%s,\"dark\":%s,\"lineMarker\":%s,\"columnWidth\":%d,\"lineSpacing\":%d",
-        v->font_points,v->typewriter_band,v->typewriter?"true":"false",v->paragraph_focus?"true":"false",v->dark?"true":"false",
+        "{\"version\":1,\"fontPoints\":%d,\"typewriterBand\":%d,\"typewriter\":%s,\"paragraphFocus\":%s,\"sentenceFocus\":%s,\"dark\":%s,\"lineMarker\":%s,\"columnWidth\":%d,\"lineSpacing\":%d",
+        v->font_points,v->typewriter_band,v->typewriter?"true":"false",v->paragraph_focus?"true":"false",
+        v->sentence_focus?"true":"false",v->dark?"true":"false",
         v->line_marker?"true":"false",v->column_width,v->line_spacing);
     size_t used=(size_t)n;
     if(f->object) {
@@ -162,7 +169,10 @@ bool ce_appearance_save(CeAppearanceStore *s,const CeWritingAppearance *v) {
         if(v->font_points!=s->value.font_points) merged.font_points=v->font_points;
         if(v->typewriter_band!=s->value.typewriter_band) merged.typewriter_band=v->typewriter_band;
         if(v->typewriter!=s->value.typewriter) merged.typewriter=v->typewriter;
-        if(v->paragraph_focus!=s->value.paragraph_focus) merged.paragraph_focus=v->paragraph_focus;
+        if(v->paragraph_focus!=s->value.paragraph_focus || v->sentence_focus!=s->value.sentence_focus) {
+            merged.paragraph_focus=v->paragraph_focus;
+            merged.sentence_focus=v->sentence_focus;
+        }
         if(v->dark!=s->value.dark) merged.dark=v->dark;
         if(v->line_marker!=s->value.line_marker) merged.line_marker=v->line_marker;
         if(v->column_width!=s->value.column_width) merged.column_width=v->column_width;

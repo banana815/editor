@@ -8,7 +8,7 @@
 
 static const char filename[]="appearance.json";
 static void expect_defaults(CeWritingAppearance v) {
-    assert(v.font_points==20 && !v.typewriter_band && !v.typewriter && !v.paragraph_focus && !v.dark && !v.line_marker &&
+    assert(v.font_points==20 && !v.typewriter_band && !v.typewriter && !v.paragraph_focus && !v.sentence_focus && !v.dark && !v.line_marker &&
            !v.column_width && !v.line_spacing);
 }
 static void remove_file(NoteStore *s) {
@@ -84,6 +84,19 @@ int main(int argc,char **argv) {
     assert(b.value.font_points==14 && b.value.typewriter_band==1 && !b.value.dark);
     assert(ce_appearance_open(&a,argv[1]) && a.value.font_points==36 && a.value.dark);
 
+    /* Two windows can independently change theme and focus. The latest explicit
+     * choice of focus unit survives an unrelated setting from the older view. */
+    assert(ce_appearance_open(&b,argv[1]));
+    next=a.value; next.paragraph_focus=false; next.sentence_focus=true;
+    assert(ce_appearance_save(&a,&next));
+    next=b.value; next.line_spacing=0;
+    assert(ce_appearance_save(&b,&next) && ce_appearance_open(&a,argv[1]));
+    assert(a.value.sentence_focus && !a.value.paragraph_focus && !a.value.line_spacing);
+    next=a.value; next.paragraph_focus=true;
+    assert(!ce_appearance_save(&a,&next));
+    next.sentence_focus=false;
+    assert(ce_appearance_save(&a,&next) && ce_appearance_open(&a,argv[1]));
+    assert(a.value.paragraph_focus && !a.value.sentence_focus);
     test_recovery(argv[1],&a);
 
     /* Preserve extension keys and raw JSON values, including escapes, nested
@@ -111,7 +124,7 @@ int main(int argc,char **argv) {
     next=a.value; next.dark=false;
     assert(!ce_appearance_save(&a,&next) && a.value.dark);
     expect_bytes(&control,future,sizeof future-1);
-    const char *bad[]={future,"{\"version\":1.0000000000000001}","{\"version\":1,\"typewriterBand\":1e-9999}","[]","{","{}","{\"version\":1,\"fontPoints\":13}",
+    const char *bad[]={future,"{\"version\":1,\"sentenceFocus\":0}","{\"version\":1.0000000000000001}","{\"version\":1,\"typewriterBand\":1e-9999}","[]","{","{}","{\"version\":1,\"fontPoints\":13}",
         "{\"version\":1,\"columnWidth\":2}","{\"version\":1,\"lineSpacing\":1.0000000000000001}",
         "{\"version\":1,\"typewriterBand\":0.5}","{\"version\":1,\"paragraphFocus\":null}",
         "{\"version\":1,\"dark\":true,\"dark\":false}","{\"version\":1,\"typewriter\":1}","{\"version\":1,\"lineMarker\":[]}"};

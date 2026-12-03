@@ -2,6 +2,12 @@
 
 更新于 2026-12-03。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-03 句子聚焦
+
+「工具 → 文章」与专注模式的「写作选项」新增「句子聚焦」。当前句保持原色，前后句变淡，即使三句排在同一行也可区分。中文引号、句末连续标点、常见英文缩写与小数均有边界测试。选中文字时恢复正常对比度；句子和段落聚焦可互相切换，并随工作区重新打开。设计参考了 [Ulysses 的句子高亮](https://help.ulysses.app/dive-into-editing/editor-customization-guide)。
+
+实际 Chromium 截图中，光标依次移到三句时，所在句墨迹保持原对比度，其他句约为原来的 53%。中文输入法临时增加句号后，聚焦范围随即改变；取消预编辑时恢复。原生测试覆盖明暗主题、自动折行、阿拉伯文混排回退、手动滚动及预览。Linux Debug 63/63、ASan/UBSan 专项 8/8、WebAssembly CTest 44/44 已通过，Firefox 与 WebKitGTK 均通过写作和标题跳转检查。
+
 ## 2026-12-03 在长稿中查找标题
 
 点「大纲 → 查找」，或在大纲中按 Ctrl/Cmd+F，可以按标题片段或多个顺序词搜索当前草稿。结果包括折叠的子节，显示标题层级和父标题。回车或点选会展开目标的祖先，并跳到该标题开头。Esc 保留此前的折叠、选区与阅读位置。这一入口参考了 [Ulysses 的文内导航](https://help.ulysses.app/the-dashboard/dashboard)及 [Inspire Writer 的键盘导航](https://www.inspire-writer.com/kb/category/tutorial)。

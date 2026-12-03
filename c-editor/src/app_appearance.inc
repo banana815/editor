@@ -33,6 +33,7 @@ static void appearance_open(App *a) {
     a->typewriter=v->typewriter;
     a->typewriter_band=v->typewriter_band;
     a->paragraph_focus=v->paragraph_focus;
+    a->sentence_focus=v->sentence_focus;
     a->dark=v->dark;
     a->line_marker=v->line_marker;
     a->rich_dirty=true;
@@ -42,7 +43,8 @@ static void appearance_save(App *a) {
     CeWritingAppearance v={
         .font_points=(int)TTF_GetFontSize(a->writing_font),.typewriter_band=a->typewriter_band,
         .column_width=a->column_width,.line_spacing=a->line_spacing,
-        .typewriter=a->typewriter,.paragraph_focus=a->paragraph_focus,.dark=a->dark,.line_marker=a->line_marker
+        .typewriter=a->typewriter,.paragraph_focus=a->paragraph_focus,.sentence_focus=a->sentence_focus,
+        .dark=a->dark,.line_marker=a->line_marker
     };
     if(ce_appearance_equal(&v,&a->appearance.value)) return;
     if(ce_appearance_save(&a->appearance,&v)) platform_persist_preferences(true);

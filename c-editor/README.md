@@ -250,7 +250,11 @@ The six writing workflows introduced in 0.4.0 remain available:
    the scan and returns to the manuscript. Unreadable files are counted
    in the result message; there is no regex or linguistic Unicode case folding.
 5. **Focus and goals.** **段落聚焦** dims the paragraphs around the caret during
-   writing and IME composition. **打字机** keeps the current line at a fixed
+   writing and IME composition. For finer control, choose **工具 → 文章 → 句子聚焦**
+   or **专注 → 写作选项 → 句子聚焦**. It keeps the sentence at the caret at full
+   contrast, including when two sentences share a line. Sentence and paragraph
+   focus are alternatives. Selecting text restores its usual contrast. The
+   workspace remembers the chosen focus mode. **打字机** keeps the current line at a fixed
    height, including the first and last lines. It starts in the middle.
    In **工具 → 文章**, or **写作选项** in focus mode, choose **打字行靠上**,
    **打字行居中** or **打字行靠下** to enable typewriter scrolling at the upper
