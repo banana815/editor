@@ -5,6 +5,7 @@ import {browserTools} from './browser_tools.mjs';
 import {checkBookCollection} from './browser_book_collection.mjs';
 import {crc32,unzip} from './browser_zip.mjs';
 import {checkRichWord} from './browser_word.mjs';
+import {checkSavedFilters} from './browser_saved_filters.mjs';
 import {checkOutlineSections} from './browser_outline_sections.mjs';
 import {checkEpubDownload} from './browser_epub.mjs';
 import {createHash} from 'node:crypto';
@@ -635,6 +636,8 @@ try {
         asset:restoredRoot+'/.notelab-writing/assets/'+src.slice(14)});
     await checkBookCollection({cdp,evaluate,reload,click,key,chooseTool,submit,promptReady,until,downloadDir,build,unzip,image,screenshot,durable,pass,proof});
     await checkOutlineSections({cdp,evaluate,rendered,reload,until,key,click,tap,durable,raw,screenshot,pass,proof});
+    await checkSavedFilters({cdp,evaluate,rendered,reload,click,tap,key,chooseTool,submit,promptReady,until,durable,
+        downloadDir,unzip,screenshot,build,pass,proof});
     // Load the exact exported HTML and ZIP assets in Chromium, not a synthetic
     // equivalent. No remote requests: only local images and an unclicked link.
     const exportRoot=join(build,'longform-export');await mkdir(join(exportRoot,'assets'),{recursive:true});

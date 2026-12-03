@@ -12,7 +12,7 @@ typedef struct {
     const char *goal_error;
 } CeListStatsView;
 
-enum { MANAGER_LIST_STATS=4 };
+enum { MANAGER_LIST_STATS=4, MANAGER_SAVED_FILTERS=5 };
 typedef enum { STATS_TEXT,STATS_ALL,STATS_REFRESH,STATS_GOAL,STATS_CLOSE,STATS_BUTTONS } StatsControl;
 typedef struct {
     bool include_material,restore_input,goal_editable;

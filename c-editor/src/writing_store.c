@@ -159,6 +159,8 @@ static bool set_field(cJSON *item,const char *key,cJSON *value) {
     bool ok=cJSON_GetObjectItemCaseSensitive(item,key)?cJSON_ReplaceItemInObjectCaseSensitive(item,key,value):cJSON_AddItemToObject(item,key,value);
     if(!ok) cJSON_Delete(value); return ok;
 }
+#include "writing_store_filters.inc"
+
 static const cJSON *stored_synopsis(const CeWritingStore *s,const char *name) {
     if(!s || !s->ready || !name) return NULL;
     const cJSON *articles=cJSON_GetObjectItemCaseSensitive(s->catalog,"articles");

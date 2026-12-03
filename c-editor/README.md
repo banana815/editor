@@ -82,6 +82,13 @@ drawn by the editor.
   progress as a partial count. Tags, status and material-only filters show
   statistics for that smaller selection. Each folder and the whole library
   keep their own target. Setting it to 0 clears the selected target.
+- Choose **常用筛选** in **文章管理** or **工具 → 文章** to name the current
+  combination of folder, tag, status and manuscript type. Choose a saved name
+  and **应用** to return to its matching articles. New and reclassified articles
+  appear automatically. The same results are available to list statistics and
+  the EPUB collection picker. **更新** replaces the selected name's criteria
+  with the current ones. Deleting a saved filter affects only its definition.
+  Workspace backups retain these names and criteria.
 - **快速打开** opens from the title arrow on the compact desktop toolbar. Choose
   **切换** on a narrow screen, or **工具 → 文章 → 切换文章** at any width.
   Type part of a title to search across folders. Exact titles come first, followed

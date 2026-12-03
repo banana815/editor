@@ -8,21 +8,6 @@ static void list_panel_clear(ListStatsPanel *p) {
     *p=(ListStatsPanel){0};
 }
 
-static void stats_scope_part(char *scope,size_t size,const char *label,const char *value) {
-    if(!value || !*value) return;
-    if(*scope) SDL_strlcat(scope," · ",size);
-    SDL_strlcat(scope,label,size); SDL_strlcat(scope,value,size);
-}
-static void list_panel_scope(const App *a,char scope[1024]) {
-    static const char *const states[]={"","草稿","待修改","已发布"};
-    scope[0]=0;
-    stats_scope_part(scope,1024,"文件夹：",a->folder_filter);
-    stats_scope_part(scope,1024,"标签：",a->tag_filter);
-    stats_scope_part(scope,1024,"状态：",states[a->status_filter]);
-    stats_scope_part(scope,1024,"类型：",a->material_filter==1?"正文":a->material_filter==2?"素材":"");
-    if(!*scope) SDL_strlcpy(scope,"全部文章",1024);
-}
-
 /* Wrap once per text/width change. Long folder names and failed filenames
  * remain readable by scrolling the body on small screens. */
 static int list_panel_wrap(App *a,TTF_Text **owned,const char *value,float width) {
@@ -68,7 +53,8 @@ static void list_panel_layout(App *a) {
     p->buttons[STATS_REFRESH]=(SDL_FRect){x+inner-refresh,bottom,refresh,button};
     p->body=(SDL_FRect){x,y+button+gap,inner,SDL_max(1,bottom-y-button-2*gap)};
     char scope[1024],detail[1024]="";
-    list_panel_scope(a,scope);
+    CeWritingFilter current=saved_filters_current(a);
+    saved_filters_summary(&current,scope,sizeof scope);
     CeListStatsView v=list_stats_view(a,p->include_material);
     bool failed=v.error && *v.error;
     bool measured=!list_stats_running(a) && !failed;

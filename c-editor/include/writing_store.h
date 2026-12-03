@@ -48,6 +48,21 @@ typedef struct { size_t target; bool words; } CeWritingGroupGoal;
 bool ce_writing_group_goal_get(CeWritingStore *store,const char *folder,CeWritingGroupGoal *out);
 /* A zero target clears this goal. Keep unknown catalog, scope and goal data. */
 bool ce_writing_group_goal_set(CeWritingStore *store,const char *folder,const CeWritingGroupGoal *goal);
+typedef struct {
+    char folder[256],tag[512];
+    unsigned status,material; /* 0 all; status 1–3, material 1 manuscript or 2 material. */
+} CeWritingFilter;
+typedef struct { char *name; CeWritingFilter filter; } CeSavedFilter;
+typedef struct { CeSavedFilter *entries; size_t count,skipped; } CeWritingFilterList;
+enum { CE_SAVED_FILTER_NAME_BYTES=96 };
+/* Sorted, owned names and live filter criteria. Malformed or future entries
+ * are omitted and counted. Initialize out to zero. Failure preserves out. */
+bool ce_writing_filters_list(CeWritingStore *store,CeWritingFilterList *out);
+void ce_writing_filters_free(CeWritingFilterList *list);
+/* replace=false creates exclusively. replace=true updates only a recognized
+ * existing definition. All other catalog fields survive either operation. */
+bool ce_writing_filter_save(CeWritingStore *store,const char *name,const CeWritingFilter *filter,bool replace);
+bool ce_writing_filter_remove(CeWritingStore *store,const char *name);
 /* Store a prepared JSON excerpt as a new article, inheriting only the source
  * article's folder, tags and material flag. An existing filename remains intact. */
 bool ce_writing_create_excerpt(CeWritingStore *store,NoteStore *notes,const char *source,

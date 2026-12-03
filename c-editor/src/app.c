@@ -24,6 +24,7 @@
 #include "app_preview_state.h"
 #include "app_tool_state.h"
 #include "app_list_stats_view.h"
+#include "app_saved_filters_panel.h"
 #include "app_book_picker.h"
 #include <time.h>
 #include "rich_layout.h"
@@ -57,7 +58,7 @@
 typedef enum { PROMPT_NONE, PROMPT_NEW, PROMPT_FIND, PROMPT_LINK, PROMPT_DELETE,
     PROMPT_REPLACE_QUERY, PROMPT_REPLACE_VALUE, PROMPT_SEARCH_ALL,
     PROMPT_FOLDER, PROMPT_TAGS, PROMPT_GOAL, PROMPT_GROUP_GOAL, PROMPT_NEW_FOLDER, PROMPT_TAG_FILTER, PROMPT_RESTORE_NAME,
-    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_SYNOPSIS, PROMPT_BOOK_TITLE, PROMPT_SAVE_EXCERPT,
+    PROMPT_IMAGE_ALT, PROMPT_IMAGE_CAPTION, PROMPT_IMAGE_WIDTH, PROMPT_PICKER, PROMPT_SYNOPSIS, PROMPT_BOOK_TITLE, PROMPT_SAVE_EXCERPT, PROMPT_SAVED_FILTER_NAME,
     PROMPT_LIBRARY_SEARCH, PROMPT_CITATION_PAGE, PROMPT_CITATION_NOTE, PROMPT_LIBRARY_SOURCE } Prompt;
 static bool goal_prompt(Prompt mode) { return mode==PROMPT_GOAL || mode==PROMPT_GROUP_GOAL; }
 typedef enum { LIB_CLOSE, LIB_IMPORT, LIB_ITEMS, LIB_CURRENT, LIB_SEARCH,
@@ -72,7 +73,7 @@ typedef enum { ACT_SIDEBAR, ACT_NEW, ACT_SAVE, ACT_UNDO, ACT_REDO, ACT_BOLD,
     ACT_RIGHT, ACT_JUSTIFY, ACT_FIND_PREVIOUS, ACT_FIND_NEXT, ACT_MOVE_UP,
     ACT_MOVE_DOWN, ACT_INDENT, ACT_OUTDENT, ACT_FOCUS, ACT_OUTLINE, ACT_TOOLS,
     ACT_MANAGE, ACT_REPLACE, ACT_REPLACE_ALL, ACT_SEARCH_ALL, ACT_COPY_MD, ACT_COPY_HTML, ACT_EXPORT_MD, ACT_EXPORT_HTML, ACT_EXPORT_EPUB, ACT_EXPORT_BOOK, ACT_EXPORT_DOCX,
-    ACT_LIST_STATS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_SAVE_EXCERPT, ACT_PICKER } Action;
+    ACT_LIST_STATS, ACT_SAVED_FILTERS, ACT_MATERIAL, ACT_HISTORY_BACK, ACT_HISTORY_FORWARD, ACT_LINE_MARKER, ACT_IMAGE, ACT_IMAGE_ALT, ACT_IMAGE_CAPTION, ACT_IMAGE_WIDTH, ACT_PREVIEW, ACT_SYNOPSIS, ACT_SAVE_EXCERPT, ACT_PICKER } Action;
 typedef struct { const char *label; Action action; SDL_FRect box; } Button;
 typedef struct { size_t file; char *folder; unsigned char status; bool pinned,material; } ArticleRow;
 typedef struct {
@@ -225,11 +226,12 @@ typedef struct {
     size_t stats_start, stats_end;
     bool stats_valid;
     ListStatsPanel list_panel;
+    SavedFiltersPanel saved_filters;
     CeWritingStore writing_store;
     CeArticleInfo article_info;
     bool manager_open, paragraph_focus, manager_diff;
     int manager_mode, manager_selected, status_filter, material_filter;
-    SDL_FRect manager_area, manager_buttons[18], manager_rows, manager_preview, manager_close;
+    SDL_FRect manager_area, manager_buttons[19], manager_rows, manager_preview, manager_close;
     float manager_scroll, manager_preview_scroll, manager_preview_height;
     CeArchiveList manager_archives;
     char *manager_preview_text, *manager_archive_data, *manager_archive_name;
@@ -330,6 +332,8 @@ static void manager_load_article(App *a);
 static bool manager_save_info(App *a);
 static bool manager_checkpoint(App *a,bool force);
 static void manager_show(App *a,int mode);
+static void manager_close(App *a);
+static void saved_filters_submit(App *a,const char *value);
 static void list_stats_start(App *a);
 static void list_stats_cancel(App *a);
 static bool list_stats_running(const App *a);
@@ -830,7 +834,9 @@ static void show_prompt(App *a, Prompt kind) {
     EditBox_SetFocus(a->prompt, kind != PROMPT_DELETE);
 }
 static void close_prompt(App *a) {
-    bool return_to_stats=a->prompt_mode==PROMPT_GROUP_GOAL && a->manager_open && a->manager_mode==MANAGER_LIST_STATS;
+    bool return_to_panel=a->manager_open &&
+        ((a->prompt_mode==PROMPT_GROUP_GOAL && a->manager_mode==MANAGER_LIST_STATS) ||
+         (a->prompt_mode==PROMPT_SAVED_FILTER_NAME && a->manager_mode==MANAGER_SAVED_FILTERS));
     a->picker_pending=false; a->picker_history_pressed=0;
     if(!a->prompt_submitting) clear_prompt_error(a);
     ++a->prompt_generation;
@@ -838,7 +844,7 @@ static void close_prompt(App *a) {
     SDL_ClearComposition(a->window);
     a->prompt_mode = PROMPT_NONE;
     EditBox_SetFocus(a->edit, a->active != NULL && !a->library_open && !a->manager_open && !a->search_open && !a->book.open);
-    if(a->book.open || return_to_stats) { layout(a); platform_web_input_request_focus(); }
+    if(a->book.open || return_to_panel) { layout(a); platform_web_input_request_focus(); }
 }
 static void mark_changed(App *a) { a->rich_dirty = true; a->edited_at = SDL_GetTicks(); update_title(a); }
 #include "app_images.inc"
@@ -876,6 +882,7 @@ static void commit_prompt_value(App *a) {
     if(a->prompt_mode==PROMPT_PICKER) { picker_accept(a); return; }
     const char *value = a->prompt->text->text ? a->prompt->text->text : "";
     if(a->prompt_mode==PROMPT_BOOK_TITLE) { book_picker_submit(a,value); return; }
+    if(a->prompt_mode==PROMPT_SAVED_FILTER_NAME) { saved_filters_submit(a,value); return; }
     if(a->prompt_mode==PROMPT_SAVE_EXCERPT) { save_excerpt_submit(a,value); return; }
     if(a->prompt_mode==PROMPT_SYNOPSIS) {
         if(!a->active || !manager_ready(a)) return;
@@ -1058,6 +1065,7 @@ static void action(App *a, Action which) {
         if(tool_state(a,which)==TOOL_DISABLED) { message(a,"请先在正文中选择要另存的文字"); return; }
         save_excerpt_begin(a); return;
     }
+    if(which==ACT_SAVED_FILTERS) { manager_show(a,MANAGER_SAVED_FILTERS); return; }
     if(which==ACT_LIST_STATS) { manager_show(a,MANAGER_LIST_STATS); return; }
     if (which == ACT_MANAGE) { manager_show(a,0); return; }
     if (which == ACT_SEARCH_ALL) { search_begin_all(a); return; }
@@ -2049,6 +2057,7 @@ static PromptCopy prompt_copy(const App *a) {
         [PROMPT_GOAL]={"写作目标","↑ 选择字符，↓ 选择词数。输入 0 关闭目标。","保存"},
         [PROMPT_GROUP_GOAL]={"全库正文目标","↑ 选择字符，↓ 选择词数。输入 0 关闭目标。","保存"},
         [PROMPT_NEW_FOLDER]={"新建文件夹","输入文件夹名称","创建"},
+        [PROMPT_SAVED_FILTER_NAME]={"保存当前筛选","输入一个便于辨认的名称","保存"},
         [PROMPT_TAG_FILTER]={"按标签筛选","留空可清除筛选","筛选"},
         [PROMPT_RESTORE_NAME]={"恢复文章","输入文件名，同名文章会保留","恢复"},
         [PROMPT_IMAGE_ALT]={"图片替代文本","描述图片中的内容","保存"},
@@ -2269,7 +2278,7 @@ static void layout(App *a) {
     if(a->prompt_mode==PROMPT_PICKER) picker_layout(a);
     else prompt_layout(a);
     int input_target = a->prompt_mode != PROMPT_NONE ? (a->prompt->has_focus ? 2 : 0) :
-        ((a->manager_open && a->manager_mode==MANAGER_LIST_STATS) || a->book.open || a->tools || a->outline_keyboard || a->article_nav.keyboard || a->focus_options_open ||
+        ((a->manager_open && (a->manager_mode==MANAGER_LIST_STATS || a->manager_mode==MANAGER_SAVED_FILTERS)) || a->book.open || a->tools || a->outline_keyboard || a->article_nav.keyboard || a->focus_options_open ||
          (preview_visible(a) && a->preview.keyboard && !a->manager_open && !a->library_open && !a->search_open)) ?
         PLATFORM_WEB_INPUT_MENU : (a->edit->has_focus ? 1 : 0);
     SDL_FRect input_area=input_target==2?a->prompt_input_area:a->editor_area;
@@ -3474,6 +3483,7 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
     images_destroy(a); recovery_shutdown(a);
     clipboard_request_free(a->clipboard_event); a->clipboard_event=NULL;
     TTF_DestroyText(a->focus_feedback);
+    saved_filters_dispose(a);
     list_panel_clear(&a->list_panel);
     clear_prompt_error(a); TTF_DestroyText(a->prompt_detail);
     EditBox_Destroy(a->prompt); EditBox_Destroy(a->edit);

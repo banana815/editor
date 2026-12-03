@@ -2,7 +2,7 @@
  * source bytes; previewing never touches the active model or its savepoint. */
 enum { MAN_FOLDER, MAN_TAGS, MAN_PIN, MAN_STATUS, MAN_GOAL, MAN_PARAGRAPH,
        MAN_HISTORY, MAN_TRASH, MAN_NEW_FOLDER, MAN_FOLDERS, MAN_TAG_FILTER,
-       MAN_STATUS_FILTER, MAN_CLEAR_FILTER, MAN_RESTORE, MAN_DIFF, MAN_BACKUP, MAN_RECOVER, MAN_MATERIAL_FILTER };
+       MAN_STATUS_FILTER, MAN_CLEAR_FILTER, MAN_RESTORE, MAN_DIFF, MAN_BACKUP, MAN_RECOVER, MAN_MATERIAL_FILTER, MAN_SAVED_FILTERS };
 static bool manager_ready(App *a) {
     if(a->writing_store.ready) return true;
     if(ce_writing_store_open(&a->writing_store,a->notes_root)) return true;
@@ -102,8 +102,16 @@ static void manager_preview_clear(App *a) {
     a->manager_preview_text=a->manager_archive_data=a->manager_archive_name=NULL;
     a->manager_selected=-1; a->manager_preview_scroll=0;
 }
+#include "app_saved_filters.inc"
 #include "app_list_stats_panel.inc"
+#include "app_saved_filters_panel.inc"
+static void saved_filters_dispose(App *a) {
+    saved_filters_panel_clear(a);
+    ce_writing_filters_free(&a->saved_filters.list);
+    a->saved_filters=(SavedFiltersPanel){0};
+}
 static void manager_close(App *a) {
+    if(a->manager_mode==MANAGER_SAVED_FILTERS) saved_filters_dispose(a);
     if(a->manager_mode==MANAGER_LIST_STATS && a->manager_open) {
         bool restore=a->list_panel.restore_input;
         list_stats_cancel(a); list_panel_clear(&a->list_panel);
@@ -116,13 +124,15 @@ static void manager_close(App *a) {
     EditBox_SetFocus(a->edit,a->active && !a->library_open && !a->search_open);
 }
 static void manager_show(App *a,int mode) {
+    if(mode==MANAGER_SAVED_FILTERS && a->manager_open && a->manager_mode==mode) return;
     if(a->article_nav.keyboard) article_list_leave(a);
     if(mode!=MANAGER_LIST_STATS && !manager_ready(a)) return;
     if(mode==1 && !a->active) { message(a,"请先打开文章查看历史版本"); return; }
-    if(a->edit->composition_length) { message(a,"请先完成输入法选词"); return; }
+    if(a->edit->composition_length || a->edit->composition_snapshot) { message(a,"请先完成输入法选词"); return; }
+    if(mode==MANAGER_SAVED_FILTERS && !saved_filters_prepare(a)) return;
     if(a->library_open) library_close(a);
     if(a->search_open) search_close(a);
-    if(a->manager_open && a->manager_mode==MANAGER_LIST_STATS) manager_close(a);
+    if(a->manager_open && (a->manager_mode==MANAGER_LIST_STATS || a->manager_mode==MANAGER_SAVED_FILTERS)) manager_close(a);
     if(mode==MANAGER_LIST_STATS) a->list_panel.restore_input=a->edit->has_focus;
     editing_break(a); a->manager_pointer=false; a->manager_mode=mode; a->manager_scroll=0; manager_preview_clear(a);
     if((mode==1 || mode==2) && !ce_writing_archive_list(&a->writing_store,mode==2,mode==1?a->active:NULL,&a->manager_archives)) {
@@ -131,7 +141,7 @@ static void manager_show(App *a,int mode) {
     a->manager_open=true; a->touch_menu_visible=false; EditBox_SetFocus(a->edit,false);
     if(mode==MANAGER_LIST_STATS) {
         list_stats_start(a); layout(a); platform_web_input_request_focus(); a->redraw=true;
-    }
+    } else if(mode==MANAGER_SAVED_FILTERS) { layout(a); platform_web_input_request_focus(); a->redraw=true; }
 }
 static bool manager_save_info(App *a) {
     if(!a->active || !manager_ready(a)) return false;
@@ -225,6 +235,7 @@ static void manager_action(App *a,int action) {
     }
     if(action==MAN_HISTORY) { manager_show(a,1); return; }
     if(action==MAN_TRASH) { manager_show(a,2); return; }
+    if(action==MAN_SAVED_FILTERS) { manager_show(a,MANAGER_SAVED_FILTERS); return; }
     if(action==MAN_FOLDERS) { manager_show(a,3); return; }
     if(action==MAN_NEW_FOLDER) { manager_prompt(a,PROMPT_NEW_FOLDER,""); return; }
     if(action==MAN_TAG_FILTER) { manager_prompt(a,PROMPT_TAG_FILTER,a->tag_filter); return; }
@@ -251,6 +262,7 @@ static void manager_action(App *a,int action) {
     else if(action==MAN_STATUS) { a->article_info.status=(a->article_info.status+1)%3; manager_save_info(a); }
 }
 static void manager_layout(App *a) {
+    if(a->manager_mode==MANAGER_SAVED_FILTERS) return;
     if(a->manager_mode==MANAGER_LIST_STATS) { list_panel_layout(a); return; }
     float width=SDL_min(900.0f,a->width-16.0f),height=SDL_max(80.0f,a->height-64.0f);
     a->manager_area=(SDL_FRect){(a->width-width)/2,8,width,height};
@@ -259,10 +271,11 @@ static void manager_layout(App *a) {
     for(size_t i=0;i<SDL_arraysize(a->manager_buttons);i++) a->manager_buttons[i]=(SDL_FRect){0};
     if(!a->manager_mode) {
         float cell=(width-36)/2;
-        a->manager_scroll=SDL_clamp(a->manager_scroll,0,SDL_max(0,8*60-height+86));
+        a->manager_scroll=SDL_clamp(a->manager_scroll,0,SDL_max(0,9*60-height+86));
         for(size_t i=0;i<13;i++) a->manager_buttons[i]=(SDL_FRect){x+12+(i%2)*(cell+12),84+(i/2)*60-a->manager_scroll,cell,52};
         a->manager_buttons[MAN_BACKUP]=(SDL_FRect){x+12+cell+12,84+6*60-a->manager_scroll,cell,52};
         a->manager_buttons[MAN_RECOVER]=(SDL_FRect){x+12,84+7*60-a->manager_scroll,cell,52};
+        a->manager_buttons[MAN_SAVED_FILTERS]=(SDL_FRect){x+12,84+8*60-a->manager_scroll,cell,52};
         a->manager_buttons[MAN_MATERIAL_FILTER]=(SDL_FRect){x+12+cell+12,84+7*60-a->manager_scroll,cell,52};
     } else {
         float restore_width=width<360?100:116;
@@ -279,6 +292,7 @@ static void manager_layout(App *a) {
 }
 static void manager_draw(App *a) {
     if(!a->manager_open) return;
+    if(a->manager_mode==MANAGER_SAVED_FILTERS) { saved_filters_draw(a); return; }
     if(a->manager_mode==MANAGER_LIST_STATS) { list_panel_draw(a); return; }
     manager_layout(a);
     SDL_Color text=ink(a),surface=a->dark?(SDL_Color){44,51,58,255}:(SDL_Color){237,242,238,255};
@@ -306,8 +320,8 @@ static void manager_draw(App *a) {
         SDL_Rect clip={(int)a->manager_area.x+8,76,(int)a->manager_area.w-16,(int)a->manager_area.h-72}; SDL_SetRenderClipRect(a->renderer,&clip);
         for(size_t i=0;i<13;i++) { SDL_FRect box=a->manager_buttons[i]; fill(a,box,surface); clipped_label(a,names[i],(SDL_FRect){box.x+8,box.y+12,box.w-16,30},text); }
         const char *types[]={"类型筛选：全部","类型筛选：正文","类型筛选：素材"};
-        const char *extra[]={"备份整个资料库","恢复资料库副本",types[a->material_filter]};
-        for(int i=MAN_BACKUP;i<=MAN_MATERIAL_FILTER;i++) {
+        const char *extra[]={"备份整个资料库","恢复资料库副本",types[a->material_filter],"常用筛选"};
+        for(int i=MAN_BACKUP;i<=MAN_SAVED_FILTERS;i++) {
             SDL_FRect box=a->manager_buttons[i];
             fill(a,box,surface);
             clipped_label(a,extra[i-MAN_BACKUP],(SDL_FRect){box.x+8,box.y+12,box.w-16,30},text);
@@ -349,6 +363,7 @@ static void manager_draw(App *a) {
 }
 static bool manager_event(App *a,SDL_Event *event) {
     if(!a->manager_open) return false;
+    if(a->manager_mode==MANAGER_SAVED_FILTERS) { saved_filters_event(a,event); return true; }
     if(a->manager_mode==MANAGER_LIST_STATS) { list_panel_event(a,event); return true; }
     manager_layout(a);
     if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST) a->manager_pointer=false;

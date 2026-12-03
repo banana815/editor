@@ -89,7 +89,7 @@ static ToolState tool_state(App *a,Action which) {
         case ACT_HISTORY_BACK: case ACT_HISTORY_FORWARD:
             return history_available(a,which==ACT_HISTORY_BACK?-1:1)?TOOL_OFF:TOOL_DISABLED;
         case ACT_EXPORT_BOOK: return a->files.count && !a->export_job && !a->book_export?TOOL_OFF:TOOL_DISABLED;
-        case ACT_LIST_STATS: case ACT_NEW: case ACT_PICKER: case ACT_MANAGE: case ACT_SEARCH_ALL:
+        case ACT_LIST_STATS: case ACT_SAVED_FILTERS: case ACT_NEW: case ACT_PICKER: case ACT_MANAGE: case ACT_SEARCH_ALL:
         case ACT_REFRESH: return TOOL_OFF;
         default: break;
     }

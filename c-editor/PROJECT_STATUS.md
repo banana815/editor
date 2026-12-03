@@ -2,6 +2,12 @@
 
 更新于 2026-12-03。0.5.0 围绕长文写作、图片与博客发布，以及版本对比和整库恢复。本机验证记录如下；跨平台构建及公开状态以 [0.5.0 标签工作流](https://github.com/banana815/editor/actions/workflows/c-editor.yml?query=branch%3Av0.5.0) 和 [Release 页面](https://github.com/banana815/editor/releases/tag/v0.5.0) 为准。下方 0.4.0 检查结果均为历史证据。
 
+## 2026-12-03 常用筛选
+
+在「文章管理」或「工具 → 文章」打开「常用筛选」，可给当前文件夹、标签、状态和文章类型的组合命名。应用后，文章库、列表统计和合订选稿共用这一范围。新稿和改分类的旧稿会自动进入或离开结果。更新或删除已保存的条件需要确认，整库备份会保留这些条件。设计参考了 [Ulysses 的命名筛选](https://help.ulysses.app/general/how-do-i-set-a-filter)。
+
+在 Chromium 中保存《港湾待校》后刷新，创建的新摘录自动进入筛选结果。列表统计显示 2 篇、8 字符、8 词，实际合订 EPUB 包含相同两篇。320 点触屏、重名重试、更新和删除的取消与确认、未知格式保留均已验证。Linux Debug 63/63、ASan/UBSan 专项 6/6、WebAssembly CTest 44/44、Firefox 写入及刷新检查，以及六组 Chromium 回归均通过。前一批大纲修复的[八项平台检查](https://github.com/banana815/editor/actions/runs/47035783491)也已全部通过。
+
 ## 2026-12-03 单篇 Word 文档导出
 
 「工具 → 发布 → 导出 Word」把当前草稿保存为可编辑的 DOCX。标题会进入 Word 导航窗格，嵌套列表保留编号与起始值，图片内嵌并保留说明和替代文本。引文与书目从来源重新生成，APA 使用悬挂缩进，IEEE 与 GB/T 的编号和条目分别放在表格两列。图片缺失或活动格式无法准确表示时，编辑器会给出原因。该工作流参考了 [Ulysses 的 DOCX 导出](https://help.ulysses.app/export) 和 [Inspire Writer 的 Word 标题样式](https://www.inspire-writer.com/blog/inspire-2-21)。
