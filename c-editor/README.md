@@ -58,8 +58,10 @@ drawn by the editor.
   filter cycles through all articles, writing and material. It works together
   with the current folder, tag and status filters. Press M there to cycle it.
   In **文章管理**, tap **排序** or press S to switch between title order and
-  most recently modified. Pinned drafts stay first in both modes. Equal file
-  timestamps use filename order. Saving a manuscript updates its position,
+  most recently modified. In the latter view, the date at the right of each
+  row shows when that file was last changed, in your local time zone.
+  Pinned drafts stay first in both modes. Equal file timestamps use filename
+  order. Saving a manuscript updates its position,
   and **刷新** picks up changes made outside Note Lab. The workspace remembers
   this setting. Bulk selection from the current list follows the displayed
   order in the EPUB picker. Scroll with the wheel or by swiping, tap an

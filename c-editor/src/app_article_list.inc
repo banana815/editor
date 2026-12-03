@@ -45,6 +45,16 @@ static void article_row_detail(const App *a,const ArticleRow *item,char detail[3
     }
 }
 
+static bool article_modified_date(int64_t milliseconds,char date[11]) {
+    /* Convert at whole-second precision. Just before midnight, -1 ms still
+     * belongs to the preceding second. Guard SDL_Time's nanosecond range. */
+    int64_t seconds=milliseconds/1000-(milliseconds%1000<0);
+    SDL_DateTime local;
+    if(seconds<SDL_MIN_TIME/SDL_NS_PER_SECOND || seconds>SDL_MAX_TIME/SDL_NS_PER_SECOND ||
+       !SDL_TimeToDateTime(seconds*SDL_NS_PER_SECOND,&local,true)) return false;
+    return SDL_snprintf(date,11,"%04d-%02d-%02d",local.year,local.month,local.day)==10;
+}
+
 static void article_list_draw(App *a,SDL_Rect clip,SDL_Color text,SDL_Color muted,
                               SDL_Color selected,SDL_Color accent) {
     float width=a->sidebar_area.w;
@@ -70,11 +80,12 @@ static void article_list_draw(App *a,SDL_Rect clip,SDL_Color text,SDL_Color mute
             SDL_SetRenderDrawColor(a->renderer,ring.r,ring.g,ring.b,ring.a);
             SDL_RenderRect(a->renderer,&box);
         }
-        char detail[384],title[256];
+        char detail[384],title[256],date[11];
         article_row_detail(a,item,detail);
         article_title(filename,title);
         const char *excerpt=article_excerpt(a,row);
-        int lines=1+(*excerpt!=0)+(*detail!=0);
+        bool dated=a->sort_modified && a->files.modified_ms && article_modified_date(a->files.modified_ms[item->file],date);
+        int lines=dated?3:1+(*excerpt!=0)+(*detail!=0);
         float title_y=y+(lines==3?3:lines==2?12:24);
         SDL_FRect title_box={18,title_y,width-34,26};
         const char *extension=strrchr(filename,'.');
@@ -88,8 +99,14 @@ static void article_list_draw(App *a,SDL_Rect clip,SDL_Color text,SDL_Color mute
         article_list_label(a,a->ui_font,title,title_box,text,true);
         if(*excerpt)
             article_list_label(a,a->caption_font,excerpt,(SDL_FRect){18,y+(lines==3?27:38),width-34,22},muted,false);
-        if(*detail)
-            article_list_label(a,a->caption_font,detail,(SDL_FRect){18,y+(lines==3?48:38),width-34,22},accent,false);
+        SDL_FRect detail_box={18,y+(lines==3?48:38),width-34,22};
+        if(dated) {
+            int date_width=ui_label_width(a,a->caption_font,date);
+            float date_x=SDL_max(0,width-16-date_width);
+            small_label(a,date,(SDL_FRect){date_x,y+48,(float)date_width,22},muted);
+            detail_box.w=date_x-8-detail_box.x;
+        }
+        if(*detail) article_list_label(a,a->caption_font,detail,detail_box,accent,false);
     }
     float content=(float)a->visible_count*ARTICLE_ROW_HEIGHT,track=clip.h-4.0f;
     if(content>clip.h && track>0) {

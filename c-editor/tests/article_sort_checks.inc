@@ -13,6 +13,49 @@ static void sort_expect_rows(const App *a,const char *letters) {
     }
 }
 
+static void article_date_pixels(App *a) {
+    char date[11],reference[11];
+    SDL_DateTime local;
+    const int64_t milliseconds[]={0,-1,-1001};
+    const int seconds[]={0,-1,-2};
+    for(size_t i=0;i<SDL_arraysize(seconds);i++) {
+        assert(SDL_TimeToDateTime(seconds[i]*SDL_NS_PER_SECOND,&local,true));
+        assert(SDL_snprintf(reference,sizeof reference,"%04d-%02d-%02d",local.year,local.month,local.day)==10);
+        assert(article_modified_date(milliseconds[i],date) && !strcmp(date,reference));
+    }
+    assert(!article_modified_date(INT64_MIN,date) && !article_modified_date(INT64_MAX,date));
+
+    /* The first row is pinned, with a long status. At the minimum sidebar
+     * width, the complete date must still paint exactly like the reference. */
+    float width=a->sidebar_width;
+    a->sidebar=a->sidebar_manual=true; a->sidebar_width=150; layout(a);
+    assert(a->sort_modified && !strcmp(sort_row_name(a,0),"sort-E.txt"));
+    time_t stamp=1700000030; struct tm *expected=localtime(&stamp);
+    assert(expected && strftime(reference,sizeof reference,"%Y-%m-%d",expected)==10);
+    int w=ui_label_width(a,a->caption_font,reference);
+    SDL_FRect box={a->sidebar_area.w-16-w,a->sidebar_area.y+SIDEBAR_LIST_TOP+48,(float)w,22};
+    SDL_Rect crop={(int)box.x,(int)box.y,w,22}; assert(crop.x>26);
+    draw_sidebar(a,paper(a),ink(a));
+    SDL_Surface *actual=SDL_RenderReadPixels(a->renderer,&crop); assert(actual);
+    fill(a,box,paper(a)); small_label(a,reference,box,secondary_ink(a));
+    SDL_Surface *label=SDL_RenderReadPixels(a->renderer,&crop); assert(label && label->pitch==actual->pitch);
+    assert(!memcmp(label->pixels,actual->pixels,(size_t)label->pitch*label->h));
+    SDL_DestroySurface(label);
+
+    a->sort_modified=false;
+    draw_sidebar(a,paper(a),ink(a));
+    SDL_Surface *ordinary=SDL_RenderReadPixels(a->renderer,&crop); assert(ordinary && ordinary->pitch==actual->pitch);
+    assert(memcmp(ordinary->pixels,actual->pixels,(size_t)actual->pitch*actual->h));
+    a->sort_modified=true;
+    int64_t *times=a->files.modified_ms; a->files.modified_ms=NULL;
+    draw_sidebar(a,paper(a),ink(a));
+    SDL_Surface *absent=SDL_RenderReadPixels(a->renderer,&crop); assert(absent && absent->pitch==ordinary->pitch);
+    assert(!memcmp(absent->pixels,ordinary->pixels,(size_t)ordinary->pitch*ordinary->h));
+    a->files.modified_ms=times;
+    SDL_DestroySurface(absent); SDL_DestroySurface(ordinary); SDL_DestroySurface(actual);
+    a->sidebar_width=width; layout(a);
+}
+
 static void article_sort_checks(App *a) {
     const char *names[]={"sort-A.txt","sort-B.txt","sort-C.txt","sort-D.txt","sort-E.txt","sort-X.txt"};
     const int64_t clock_ms=1700000000000;
@@ -45,6 +88,8 @@ static void article_sort_checks(App *a) {
     assert(SDL_AppEvent(a,&repeat)==SDL_APP_CONTINUE && a->sort_modified);
     focus_key(a,SDLK_S,0); assert(!a->sort_modified); sort_expect_rows(a,"DEABC");
     focus_key(a,SDLK_S,0); assert(a->sort_modified); focus_key(a,SDLK_ESCAPE,0);
+
+    article_date_pixels(a);
 
     /* A real save moves A up only within its pin group. The current keyboard
      * target is B, whose row changes in the process. */
