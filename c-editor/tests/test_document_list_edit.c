@@ -164,7 +164,7 @@ static void test_selected_html(void) {
     assert(cJSON_AddStringToObject(attrs,"style","apa") && cJSON_AddStringToObject(attrs,"entriesJson","[]") && cJSON_AddStringToObject(attrs,"bibliographyMode","selected") && cJSON_AddStringToObject(attrs,"selectedItemsJson",sources));
     char *json=cJSON_PrintUnformatted(root);assert(json);CeDocument *d=load_edit(json,CE_FORMAT_JSON);char *html=ce_document_export_html(d);assert(html && strstr(html,"data-bibliography-mode=\"selected\"") && strstr(html,"data-selected-items-json=") && strstr(html,"&lt;&amp;"));
     CeDocument *round=load_edit(html,CE_FORMAT_HTML);json_is(round,json);fault_free(html);ce_document_free(round);
-    assert(le_set(attrs,"bibliographyMode",cJSON_CreateString("future-mode")));char *bad=cJSON_PrintUnformatted(root);assert(bad);assert(ce_document_import(d,bad,CE_FORMAT_JSON,NULL,0));assert(!ce_document_export_html(d));json_is(d,bad);
+    assert(set_owned(attrs,"bibliographyMode",cJSON_CreateString("future-mode")));char *bad=cJSON_PrintUnformatted(root);assert(bad);assert(ce_document_import(d,bad,CE_FORMAT_JSON,NULL,0));assert(!ce_document_export_html(d));json_is(d,bad);
     assert(!ce_document_import(d,"<p data-selected-items-json=\"[]\">A</p>",CE_FORMAT_HTML,NULL,0));json_is(d,bad);
     cJSON_free(bad);cJSON_free(json);cJSON_Delete(root);ce_document_free(d);
 }

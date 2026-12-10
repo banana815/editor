@@ -100,11 +100,45 @@ export async function checkArticleSort({cdp,evaluate,reload,rendered,click,tap,k
     await order([b,a,f,e,d,c]);
     await manager();await click(700,350);await click(200,166);
     const filtered=[b,a,f,e,c];await order(filtered);
+    await key('f','KeyF',70,10);
+    const focusColumn=await evaluate('Module.editorInputArea');
+    const neighbor=(down,modifiers=3)=>key(down?'ArrowDown':'ArrowUp',down?'ArrowDown':'ArrowUp',down?40:38,modifiers);
+    await evaluate(`window.neighborKeys=[];window.addEventListener('keydown',e=>{
+        if(e.altKey && (e.ctrlKey || e.metaKey) && ['ArrowUp','ArrowDown'].includes(e.key))neighborKeys.push(e.defaultPrevented);
+    },true)`);
+    await key('End','End',35,2);await key('ArrowLeft','ArrowLeft',37,8);await key('ArrowLeft','ArrowLeft',37,8);
+    await neighbor(true);await active(c);
+    await neighbor(false,5);await active(e);await neighbor(false);await active(f);await neighbor(false);await active(a);
+    await key('[','BracketLeft',219,2);await active(f);await neighbor(true);await active(e);await neighbor(true);await active(c);
+    assert.deepEqual(await evaluate('Module.editorInputArea'),focusColumn,'neighbors keep the writing column in focus mode');
+    const selected=await evaluate(`(()=>{const transfer=new DataTransfer();
+        document.activeElement.dispatchEvent(new ClipboardEvent('copy',{clipboardData:transfer,bubbles:true,cancelable:true}));
+        return transfer.getData('text/plain');})()`);
+    assert.equal(selected,bodies[2].slice(-2),'the return trip restores the selected text');
+    assert.deepEqual(await evaluate('neighborKeys'),Array(6).fill(true),'the manuscript owns both Ctrl and Cmd neighbor shortcuts');
+    await cdp('Input.imeSetComposition',{text:'hai',selectionStart:3,selectionEnd:3});await rendered();
+    await neighbor(false);await active(c);assert.equal(await evaluate('neighborKeys.at(-1)'),false,'the IME keeps its navigation keys');
+    await cdp('Input.imeSetComposition',{text:'',selectionStart:0,selectionEnd:0});await rendered();
+
+    await key('End','End',35,2);
+    const prior=await durable(path(c)),addition=' 已复核。';
+    await evaluate(`window.neighborSync=FS.syncfs;window.finishNeighborSave=null;
+        FS.syncfs=function(populate,done){if(populate)return neighborSync.call(FS,true,done);
+            window.finishNeighborSave=()=>neighborSync.call(FS,false,done);};true`);
+    await cdp('Input.insertText',{text:addition});await rendered();await neighbor(false);
+    await until(()=>evaluate('!!window.finishNeighborSave && Module.editorPersistencePending'),'neighbor waits for the dirty draft');
+    assert.ok((await evaluate('document.title')).includes(c+'.json'));
+    assert.equal(await durable(path(c)),prior);
+    await evaluate('FS.syncfs=neighborSync;finishNeighborSave();true');
+    await active(e);await saved(path(c),bodies[2]+addition);
+    assert.deepEqual(await evaluate('Module.editorInputArea'),focusColumn);await esc();
+    pass('Adjacent shortcuts follow filtered, pinned rows in focus mode, restore the selection and history, respect IME input and complete the chosen trip after a save reorders the list');
+
     const book='港湾最近修订';await chooseTool('collection');await tab();await tab();await key(' ','Space',32);
     await enter();await enter();await submit(book);
     const bytes=await until(()=>readFile(join(downloadDir,book+'.epub')),'download sorted filtered anthology');
     const bookTitles=await epubChapterTitles(unzip(bytes),evaluate);
-    assert.deepEqual(bookTitles,filtered,'downloaded EPUB follows the filtered visible list order');
+    assert.deepEqual(bookTitles,[b,a,c,f,e],'downloaded EPUB follows the filtered visible list after editing C');
     await metrics(320,640,true);await cdp('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
     await key('l','KeyL',76,10);await key('Home','Home',36);
     const phoneDates=await dateRows(320,true,[dates[1],dates[0]]);await screenshot('browser-longform-article-dates-phone.png');await esc();

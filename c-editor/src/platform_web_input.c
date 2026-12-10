@@ -253,6 +253,8 @@ EM_JS(void, init_js, (void), {
         var editorKey = !e.altKey && ['k','f','g','h'].includes(key);
         var textZoom = !e.altKey && (key==='+' || key==='=' || (!e.shiftKey && (key==='-' || key==='0')));
         var manuscriptHistory = target===1 && !e.altKey && !e.shiftKey && (key==='[' || key===']');
+        var adjacentArticle = target===1 && e.ctrlKey!==e.metaKey && e.altKey && !e.shiftKey &&
+            (e.key==='ArrowUp' || e.key==='ArrowDown') && !e.getModifierState('AltGraph');
         var functionKey = !e.altKey && (e.key === 'F3' || (!command && e.key === 'F8'));
         if (target===3 && document.activeElement===canvas) {
             // C handles menu navigation. Keep Tab in the menu and leave the
@@ -268,7 +270,7 @@ EM_JS(void, init_js, (void), {
         if (!ownsFocus()) return;
         // SDL owns writing commands, including when toolbar clicks leave focus
         // on the canvas. Cancel browser actions without stopping SDL delivery.
-        if ((command && (heading || workspace || editorKey || manuscriptHistory || (target===1 && textZoom))) || functionKey) e.preventDefault();
+        if ((command && (heading || workspace || editorKey || manuscriptHistory || (target===1 && textZoom))) || adjacentArticle || functionKey) e.preventDefault();
         if ((e.ctrlKey || e.metaKey) && !e.altKey && ['c','x','v'].includes(e.key.toLowerCase())) {
             input.focus({preventScroll:true}); e.stopPropagation();
             if (e.key.toLowerCase() !== 'v') {

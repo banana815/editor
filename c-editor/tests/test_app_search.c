@@ -1,7 +1,18 @@
 #define SDL_MAIN_HANDLED 1
+#include "document.h"
+struct EditBox;
+extern bool EditBox_SetText(struct EditBox *edit,const char *text);
+static const char *unavailable_text;
+static bool set_test_text(struct EditBox *edit,const char *text);
+#define EditBox_SetText set_test_text
 #include "../src/app.c"
+#undef EditBox_SetText
 #undef main
 #include <assert.h>
+static bool set_test_text(EditBox *edit,const char *text) {
+    if(unavailable_text && !strcmp(text,unavailable_text)) return false;
+    return EditBox_SetText(edit,text);
+}
 #ifdef _MSC_VER
 #include <crtdbg.h>
 #endif
@@ -166,19 +177,50 @@ static void check_history_recovery(App *a) {
     assert(!strcmp(a->active,names[2]));
     a->saving=true;
     history_request(a,-1);
-    assert(a->history_direction==-1 && !strcmp(a->active,names[2]));
+    assert(a->article_switch.direction==-1 && !strcmp(a->active,names[2]));
     key(a,SDLK_ESCAPE,0);
-    assert(!a->history_direction && a->saving);
-    a->saving=false; history_tick(a);
+    assert(!a->article_switch.direction && a->saving);
+    a->saving=false; article_switch_tick(a);
     assert(!strcmp(a->active,names[2]));
 
     a->saving=true; history_request(a,-1);
-    assert(a->history_direction==-1);
-    a->saving=false; a->persistence_error=true; history_tick(a);
-    assert(!a->history_direction && !strcmp(a->active,names[2]));
+    assert(a->article_switch.direction==-1);
+    a->saving=false; a->persistence_error=true; article_switch_tick(a);
+    assert(!a->article_switch.direction && !strcmp(a->active,names[2]));
     a->persistence_error=false;
     history_request(a,-1);
     assert(!strcmp(a->active,names[0]));
+}
+static void check_switch_view_failure(App *a) {
+    const char *name="destination.json",*body="目的地";
+    fixture(a,name,"{\"type\":\"doc\",\"attrs\":{\"legacy\":\"preserve\"},\"content\":[{\"type\":\"paragraph\","
+        "\"content\":[{\"type\":\"text\",\"text\":\"目的地\"}]}]}");
+    assert(load_saved_note(a,"active.json"));
+    assert(edit_replace(a,0,0,"甲") && edit_replace(a,0,0,"乙") && ce_document_undo(a->doc));
+    assert(ce_document_can_undo(a->doc) && ce_document_can_redo(a->doc) && sync_view(a));
+    a->edit->highlight1=3; a->edit->highlight2=a->edit->cursor=0;
+    CeDocument *live=a->doc;
+    CeCitationSession *session=a->citation_session;
+    Uint64 revision=ce_document_revision(live);
+    CeArticleHistory history=a->history;
+    char *previous=ce_document_export_json(live); assert(previous);
+    unavailable_text=body;
+    assert(!load_saved_note(a,name));
+    unavailable_text=NULL;
+    assert(!strcmp(a->active,"active.json") && a->doc==live && a->citation_session==session);
+    assert(ce_document_revision(live)==revision && ce_document_is_modified(live));
+    assert(ce_document_can_undo(live) && ce_document_can_redo(live));
+    char *after=ce_document_export_json(live); assert(after && !strcmp(previous,after));
+    free(previous); free(after);
+    assert(!strcmp(a->edit->text->text,ce_document_text(live)) && a->edit->cursor==0);
+    assert(a->edit->highlight1==3 && a->edit->highlight2==0);
+    assert(history.count==a->history.count && history.cursor==a->history.cursor &&
+        !memcmp(history.names,a->history.names,sizeof history.names));
+    assert(load_saved_note(a,name) && a->doc==live && ce_document_content_revision(live)>revision);
+    assert(!strcmp(ce_document_text(live),body) && !strcmp(a->edit->text->text,body));
+    assert(!ce_document_is_modified(live) && !ce_document_can_undo(live) && !ce_document_can_redo(live));
+    after=ce_document_export_json(live); assert(after && strstr(after,"\"legacy\":\"preserve\"")); free(after);
+    assert(edit_replace(a,0,0,"新") && ce_document_undo(live) && !ce_document_is_modified(live));
 }
 #include "history_controls_checks.inc"
 #include "heading_picker_checks.inc"
@@ -292,5 +334,6 @@ int main(int argc,char **argv) {
     check_history_controls(a);
     check_history_recovery(a);
     check_heading_picker(a);
+    check_switch_view_failure(a);
     SDL_AppQuit(a,SDL_APP_SUCCESS); SDL_free(notes); return 0;
 }

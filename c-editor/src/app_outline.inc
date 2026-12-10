@@ -33,12 +33,27 @@ static bool outline_refresh(App *a) {
     if(v->valid && v->model==a->doc && v->revision==revision && v->note && !strcmp(v->note,name)) return true;
     CeOutline next={0};
     if(!ce_outline_build(a->doc,&next)) return false;
+    bool same=v->model==a->doc && v->note && !strcmp(v->note,name);
+    if(same && v->index.count==next.count) {
+        size_t i=0;
+        while(i<next.count && v->index.entries[i].key==next.entries[i].key &&
+              v->index.entries[i].level==next.entries[i].level) ++i;
+        if(i==next.count) {
+            /* Body edits shift offsets and counts. With the same heading keys
+             * and levels in order, visible rows and folds still apply. */
+            outline_cancel_pointer(a);
+            ce_outline_free(&v->index);
+            v->index=next; v->revision=revision;
+            v->context.lookup_valid=false;
+            return true;
+        }
+    }
     unsigned char *folded=next.count?calloc(next.count,1):NULL;
     size_t *visible=next.count?malloc(next.count*sizeof *visible):NULL;
     char *note=copy_string(name);
-    bool same=v->model==a->doc && v->note && !strcmp(v->note,name);
-    OutlineFold *old=same && v->index.count?malloc(v->index.count*sizeof *old):NULL;
-    if(!note || (next.count && (!folded || !visible)) || (same && v->index.count && !old)) {
+    bool restore=same && next.count && v->index.count && memchr(v->folded,1,v->index.count);
+    OutlineFold *old=restore?malloc(v->index.count*sizeof *old):NULL;
+    if(!note || (next.count && (!folded || !visible)) || (restore && !old)) {
         ce_outline_free(&next); free(folded); free(visible); free(note); free(old); return false;
     }
     if(old) {

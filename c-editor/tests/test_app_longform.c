@@ -347,7 +347,16 @@ int main(int argc,char **argv) {
     screenshot(a,root,"outline-folded");
     /* A changed revision cancels an in-flight section drag. */
     outline_count(a); pointer(a,SDL_EVENT_MOUSE_BUTTON_DOWN,x,y);
-    assert(ce_document_insert(a->doc,ce_document_length(a->doc),"!")); sync_view(a);
+    OutlineView *view=&a->outline_view;
+    size_t *rows=view->visible;
+    unsigned char *folds=view->folded;
+    size_t heading_start=view->index.entries[2].start,characters=view->index.entries[0].characters;
+    size_t insert,body_end;
+    assert(ce_document_find(a->doc,"first body",0,false,&insert,&body_end));
+    assert(ce_document_insert(a->doc,insert,"新")); sync_view(a);
+    assert(outline_count(a)==2 && rows==view->visible && folds==view->folded && folds[0]);
+    assert(view->index.entries[2].start==heading_start+strlen("新") && view->index.entries[0].characters==characters+1);
+    assert(!view->pointer);
     pointer(a,SDL_EVENT_MOUSE_MOTION,x,y+62); pointer(a,SDL_EVENT_MOUSE_BUTTON_UP,x,y+62);
     assert(!strncmp(ce_document_text(a->doc),"First chapter",13));
     outline_count(a); pointer(a,SDL_EVENT_MOUSE_BUTTON_DOWN,x,y);

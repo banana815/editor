@@ -1,4 +1,5 @@
 #include "document.h"
+#include "../src/document_internal.h"
 #include "cJSON.h"
 #include <assert.h>
 #include <stdio.h>
@@ -55,6 +56,26 @@ static void test_exact_unknown_integers(void) {
     assert(ce_document_undo(d)); exact_metadata_is(d);
     assert(!strcmp(ce_document_text(d),"Original edited"));
     free(before); ce_document_free(d);
+}
+static void test_style_run_boundaries(void) {
+    CeDocument *doc=load("{\"type\":\"doc\",\"content\":["
+        "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"风\","
+        "\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"hardBreak\"},"
+        "{\"type\":\"text\",\"text\":\"\",\"marks\":[{\"type\":\"underline\"}]},"
+        "{\"type\":\"text\",\"text\":\"XY\",\"marks\":[{\"type\":\"italic\"}]}]},"
+        "{\"type\":\"paragraph\"},{\"type\":\"horizontalRule\"},{\"type\":\"paragraph\"}]}",
+        CE_FORMAT_JSON);
+    assert(!strcmp(ce_document_text(doc),"风\nXY\n\n\xef\xbf\xbc\n"));
+    const size_t ends[]={3,3,3,4,6,6,8,8,11,11,11,12};
+    for(size_t i=0;i<sizeof ends/sizeof ends[0];i++) {
+        size_t end=0;
+        unsigned expected=i<3?CE_MARK_BOLD:(i==4 || i==5?CE_MARK_ITALIC:0);
+        assert(ce_document_style_run(doc,i,&end).marks==expected && end==ends[i]);
+    }
+    size_t end=0;
+    assert(!ce_document_style_run(doc,12,&end).marks && end==12);
+    assert(!ce_document_style_run(doc,SIZE_MAX,&end).marks && end==12);
+    ce_document_free(doc);
 }
 static void test_edit(void) {
     CeDocument *d = load("你好 world\nsecond", CE_FORMAT_TEXT);
@@ -559,9 +580,11 @@ static void test_moved_offset(void) {
  * lifetime, including the printable cJSON buffers copied by document.c. */
 typedef union { cJSON alignment; size_t magic; } TransactionAllocation;
 static size_t transaction_calls, transaction_fail_at, transaction_live, transaction_rejected;
+static bool reject_once;
 static void *transaction_allocate(size_t size) {
     ++transaction_calls;
     if (transaction_fail_at && transaction_calls >= transaction_fail_at) {
+        if(reject_once) transaction_fail_at=0;
         ++transaction_rejected; return NULL;
     }
     TransactionAllocation *p = malloc(sizeof *p + size);
@@ -590,7 +613,7 @@ static void transaction_sweep(const char *target, bool no_op) {
     assert(ce_document_apply_json(probe, no_op ? same : target));
     size_t calls = transaction_calls; free(same); ce_document_free(probe);
     assert(!transaction_live);
-    size_t multiple_failures = 0;
+    assert(calls);
     for (size_t fail_at = 1; fail_at <= calls; ++fail_at) {
         CeDocument *d = transaction_document();
         char *before = ce_document_export_json(d), *html = ce_document_export_html(d);
@@ -600,10 +623,14 @@ static void transaction_sweep(const char *target, bool no_op) {
         assert(before && html);
         transaction_calls = transaction_rejected = 0; transaction_fail_at = fail_at;
         bool ok = ce_document_apply_json(d, no_op ? before : target);
-        transaction_fail_at = 0;
         if (ok) fprintf(stderr, "apply_json unexpectedly succeeded at sticky failure %zu/%zu\n", fail_at, calls);
-        assert(!ok && *ce_document_error(d));
-        if (transaction_rejected > 1) ++multiple_failures;
+        assert(!ok && *ce_document_error(d) && transaction_rejected);
+        /* Retry before relieving memory pressure. An implementation that
+         * returns at the first failure need not allocate again to roll back. */
+        size_t rejected=transaction_rejected;
+        assert(!ce_document_apply_json(d,no_op?before:target));
+        assert(transaction_rejected>rejected);
+        transaction_fail_at = 0;
         char *after = ce_document_export_json(d), *after_html = ce_document_export_html(d);
         assert(after && after_html && !strcmp(before, after) && !strcmp(html, after_html));
         assert(ce_document_text(d) == text && ce_document_block_count(d) == blocks && ce_document_span_count(d) == spans);
@@ -616,8 +643,46 @@ static void transaction_sweep(const char *target, bool no_op) {
         free(before); free(html); free(after); free(after_html); ce_document_free(d);
         assert(!transaction_live);
     }
-    assert(calls && multiple_failures);
-    printf("apply_json sticky OOM: %zu allocation points (%zu with repeated failure) passed\n", calls, multiple_failures);
+    printf("apply_json sticky OOM: %zu allocation points and retries passed\n", calls);
+}
+static bool replace_marked_lines(CeDocument *d) { return ce_document_replace(d,2,7,"潮\n汐"); }
+static bool color_partial_run(CeDocument *d) { return ce_document_style(d,1,2,CE_MARK_COLOR,"#e65100",true); }
+static bool leave_numbered_item(CeDocument *d) { return ce_document_insert(d,4,"\n"); }
+static bool type_overrides(CeDocument *d,const char *text) {
+    CeStyle style={.marks=CE_MARK_BOLD|CE_MARK_LINK,.link="https://e.test"};
+    return ce_document_insert_styled(d,1,text,CE_MARK_ITALIC|CE_MARK_BOLD|CE_MARK_LINK,&style);
+}
+static bool type_styled_middle(CeDocument *d) { return type_overrides(d,"潮🌊"); }
+static bool type_styled_lines(CeDocument *d) { return type_overrides(d,"潮\n🌊"); }
+static void single_failure_sweep(const char *html,bool (*edit)(CeDocument *)) {
+    /* A temporary allocation failure must never publish a valid-looking
+     * partial replacement with a missing prefix or missing inherited marks. */
+    CeDocument *probe=load(html,CE_FORMAT_HTML);
+    transaction_calls=0;
+    assert(edit(probe));
+    size_t calls=transaction_calls;
+    char *expected=ce_document_export_json(probe); assert(expected);
+    ce_document_free(probe);
+    reject_once=true;
+    for(size_t at=1;at<=calls;at++) {
+        CeDocument *doc=load(html,CE_FORMAT_HTML);
+        char *before=ce_document_export_json(doc); assert(before);
+        transaction_calls=transaction_rejected=0; transaction_fail_at=at;
+        bool ok=edit(doc);
+        assert(transaction_rejected==1);
+        char *result=ce_document_export_json(doc);
+        assert(result && !strcmp(result,ok?expected:before));
+        assert(ce_document_can_undo(doc)==ok && ce_document_is_modified(doc)==ok);
+        assert(!ce_document_can_redo(doc));
+        if(ok) {
+            assert(ce_document_undo(doc));
+            char *restored=ce_document_export_json(doc);
+            assert(restored && !strcmp(restored,before)); free(restored);
+        } else assert(*ce_document_error(doc));
+        free(before); free(result); ce_document_free(doc); assert(!transaction_live);
+    }
+    reject_once=false;
+    free(expected);
 }
 static void test_document_json_transaction_oom(void) {
     cJSON_Hooks hooks = {transaction_allocate, transaction_free}; cJSON_InitHooks(&hooks);
@@ -625,6 +690,12 @@ static void test_document_json_transaction_oom(void) {
     transaction_sweep("{\"doc\":{\"type\":\"doc\",\"content\":[]}}", false);
     transaction_sweep("{\"type\":\"doc\"}", false);
     transaction_sweep(NULL, true);
+    single_failure_sweep("<p><b>abcd</b></p><p><i>efgh</i></p>",replace_marked_lines);
+    single_failure_sweep("<p><b>abc</b></p>",color_partial_run);
+    single_failure_sweep("<p><em>ab</em></p>",type_styled_middle);
+    single_failure_sweep("<p><b><a href=\"https://e.test\">ab</a></b></p>",type_styled_middle);
+    single_failure_sweep("<p><em>ab</em></p>",type_styled_lines);
+    single_failure_sweep("<ol start=\"4\"><li><p>上</p></li><li><p></p></li><li><p>下</p></li></ol>",leave_numbered_item);
     CeDocument *d = transaction_document(); char *before = ce_document_export_json(d);
     const char *text = ce_document_text(d);
     assert(ce_document_apply_json(d, before) && ce_document_text(d) == text);
@@ -678,10 +749,67 @@ static void test_content_revision(void) {
     assert(ce_document_content_revision(doc)!=version);
     ce_document_free(doc);
 }
+static void test_typing_runs(void) {
+    char line[201]; memset(line,'a',sizeof line-1); line[200]=0;
+    CeDocument *typed=ce_document_new(),*pasted=ce_document_new();
+    assert(typed && pasted && ce_document_insert(pasted,0,line));
+    for(size_t i=0;i<200;++i) assert(ce_document_insert(typed,i,"a"));
+    char *one=ce_document_export_json(typed),*all=ce_document_export_json(pasted);
+    assert(one && all && !strcmp(one,all) && ce_document_span_count(typed)==1);
+    free(one); free(all); ce_document_free(typed); ce_document_free(pasted);
+
+    /* At the boundary between two marks, insertion inherits the left run.
+     * Undo and deleting the inserted bytes both recover the exact savepoint. */
+    CeDocument *d=load("<p><a href=\"https://e.test\" rel=\"author\"><em>A</em></a><b>B</b><br><u>C</u></p>",CE_FORMAT_HTML);
+    char *before=ce_document_export_json(d); assert(before);
+    assert(ce_document_span_count(d)==4 && ce_document_insert(d,1,"潮🌊"));
+    assert(ce_document_span_count(d)==4 && !strcmp(ce_document_text(d),"A潮🌊B\nC"));
+    CeStyle st=ce_document_style_at(d,4);
+    assert(st.marks==(CE_MARK_LINK|CE_MARK_ITALIC) && !strcmp(st.link,"https://e.test"));
+    assert(ce_document_style_at(d,8).marks==CE_MARK_BOLD);
+    assert(!ce_document_replace(d,2,8,"汐"));
+    assert(ce_document_replace(d,1,8,"汐") && ce_document_span_count(d)==4);
+    assert(ce_document_delete(d,1,4) && !ce_document_is_modified(d));
+    one=ce_document_export_json(d); assert(one && !strcmp(one,before)); free(one);
+    assert(ce_document_insert(d,3,"深") && ce_document_style_at(d,3).marks==CE_MARK_UNDERLINE);
+    expect_undo(d,before); free(before); ce_document_free(d);
+
+    d=load("<p><em>ab</em></p>",CE_FORMAT_HTML); before=ce_document_export_json(d);
+    assert(before && type_styled_lines(d) && !strcmp(ce_document_text(d),"a潮\n🌊b"));
+    assert(ce_document_style_at(d,0).marks==CE_MARK_ITALIC && ce_document_style_at(d,9).marks==CE_MARK_ITALIC);
+    assert(ce_document_style_at(d,1).marks==(CE_MARK_BOLD|CE_MARK_LINK));
+    assert(!strcmp(ce_document_style_at(d,5).link,"https://e.test"));
+    expect_undo(d,before); free(before); ce_document_free(d);
+
+    d=load("<p><b><a href=\"https://e.test\">ab</a></b></p>",CE_FORMAT_HTML);
+    before=ce_document_export_json(d);
+    assert(before && type_styled_middle(d) && ce_document_span_count(d)==1);
+    assert(!strcmp(ce_document_text(d),"a潮🌊b") &&
+           ce_document_style_at(d,4).marks==(CE_MARK_BOLD|CE_MARK_LINK));
+    expect_undo(d,before); free(before); ce_document_free(d);
+
+    /* Unknown annotations keep their own boundaries. New text inherits marks
+     * through the usual replacement path but never inherits node metadata. */
+    const char *legacy[]={"\"legacy\":4503599627370501",
+                          "\"marks\":[{\"type\":\"future\",\"attrs\":{\"n\":4503599627370501}}]",
+                          "\"marks\":[{\"type\":\"italic\",\"attrs\":{\"id\":4503599627370501}}]"};
+    for(size_t i=0;i<sizeof legacy/sizeof *legacy;++i) {
+        char input[512];
+        snprintf(input,sizeof input,"{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":["
+                 "{\"type\":\"text\",\"text\":\"A\",%s}]}]}",legacy[i]);
+        d=load(input,CE_FORMAT_JSON); before=ce_document_export_json(d);
+        assert(before && ce_document_insert(d,1,"B") && ce_document_span_count(d)==2);
+        one=ce_document_export_json(d); assert(one && strstr(one,legacy[i]));
+        if(!i) assert(strstr(one,"{\"type\":\"text\",\"text\":\"B\"}"));
+        expect_undo(d,before); free(one); free(before); ce_document_free(d);
+    }
+}
 int main(void) {
+    test_typing_runs();
     test_content_revision();
     test_joined_history();
     test_exact_unknown_integers();
+    test_style_run_boundaries();
     test_edit();
     test_format();
     test_migration();

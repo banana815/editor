@@ -92,6 +92,16 @@ static void check_sentences(void) {
     const char *whitespace[] = {" \t　 "}, *empty[] = {""}, *fragment[] = {"unfinished 🌊"};
     sentences(chinese,4); sentences(closing,3); sentences(english,4); sentences(mixed,4); sentences(abbrev,3);
     sentences(whitespace,1); sentences(empty,1); sentences(fragment,1);
+    /* Far from the paragraph start, a URL's internal punctuation is not a
+     * safe place to restart. Runs of closers and trailing spaces still
+     * belong to the same sentence as in a short paragraph. */
+    char opening[321]; memset(opening,'x',sizeof opening-2);
+    opening[sizeof opening-2]='!'; opening[sizeof opening-1]=0;
+    const char *url="Visit https://place/a?b!x/y and www.example.org?q here.";
+    const char *long_parts[]={opening,"  Dr. Lin paid 3.14。",url,"　「散会了？！」。　 "};
+    sentences(long_parts,4);
+    rewrites(opening,"　",url,"","　下一句。");
+    rewrites(opening," ","Read No. 3…」。", "　\t","");
     const char bounded[] = {'a','!','b'};
     size_t first = 0, last = 77;
     assert(ce_sentence_range(bounded,0,3,3,&first,&last) && first == 2 && last == 3);

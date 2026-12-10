@@ -37,7 +37,7 @@ static void rules_lists_atoms(void) {
     kind(d,2,CE_BLOCK_ORDERED); assert(ce_document_insert(d,4,"\n")); kind(d,2,CE_BLOCK_PARAGRAPH);
     assert(ce_document_set_writing_block(d,4,CE_BLOCK_RULE,NULL,0)); kind(d,2,CE_BLOCK_RULE);
     assert(ce_document_insert(d,7,"\n")); kind(d,3,CE_BLOCK_PARAGRAPH);
-    char *html=ce_document_export_html(d); assert(html && strstr(html,"<hr>"));
+    char *html=ce_document_export_html(d); assert(html && strstr(html,"<ol start=\"42\">") && strstr(html,"<hr>"));
     CeDocument *round=load(html,CE_FORMAT_HTML); kind(round,2,CE_BLOCK_RULE);
     free(html); ce_document_free(round);
     assert(ce_document_insert_node(d,8,"{\"type\":\"image\",\"attrs\":{\"src\":\"notelab-asset:abc.png\",\"alt\":\"A\"}}"));
@@ -46,6 +46,22 @@ static void rules_lists_atoms(void) {
     assert(ce_document_replace_block_json(d,3,"{\"type\":\"image\",\"attrs\":{\"src\":\"notelab-asset:abc.png\",\"alt\":\"Changed\",\"width\":600}}"));
     kind(d,3,CE_BLOCK_IMAGE); assert(ce_document_undo(d)); same(d,image_before); free(image_before);
     ce_document_free(d);
+}
+static void replace_across_containers(void) {
+    CeDocument *d=load("<p>prefix</p><ul><li><p>one</p><ol><li><p>two</p></li></ol></li>"
+                       "<li><p>three</p></li></ul><blockquote><p><strong>suffix</strong></p>"
+                       "<p>kept</p></blockquote><p>last</p>",CE_FORMAT_HTML);
+    char *before=ce_document_export_json(d);
+    assert(before && !strcmp(ce_document_text(d),"prefix\none\ntwo\nthree\nsuffix\nkept\nlast"));
+    assert(ce_document_replace(d,3,24," / "));
+    assert(!strcmp(ce_document_text(d),"pre / fix\nkept\nlast"));
+    kind(d,0,CE_BLOCK_PARAGRAPH); kind(d,1,CE_BLOCK_QUOTE); kind(d,2,CE_BLOCK_PARAGRAPH);
+    assert(ce_document_style_at(d,6).marks==CE_MARK_BOLD);
+    char *after=ce_document_export_json(d);
+    assert(after && !strstr(after,"List") && !strstr(after,"listItem"));
+    assert(ce_document_undo(d)); same(d,before);
+    assert(ce_document_redo(d)); same(d,after);
+    free(before); free(after); ce_document_free(d);
 }
 static size_t allocations,limit,live;
 static void *tracked[8192];
@@ -82,4 +98,4 @@ static void atomic_failures(void) {
     char *before=ce_document_export_json(d); assert(!ce_document_exit_writing_block(d,0,NULL)); same(d,before);
     free(before); ce_document_free(d);
 }
-int main(void) { quote_code(); rules_lists_atoms(); atomic_failures(); puts("longform document tests passed"); return 0; }
+int main(void) { quote_code(); rules_lists_atoms(); replace_across_containers(); atomic_failures(); puts("longform document tests passed"); return 0; }

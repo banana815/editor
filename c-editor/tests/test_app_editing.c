@@ -175,6 +175,14 @@ static void test_outline_context(App *a) {
     free(a->active); a->active=original;
 }
 static void test_groups(App *a) {
+    reset_editing(a,"港口\n交稿\nNext draft",CE_FORMAT_TEXT);
+    int end=(int)strlen("港口\n交稿");
+    a->edit->cursor=end;
+    input_editing(a,"校"); input_editing(a,"🙂");
+    action(a,ACT_UNDO); assert(a->edit->cursor==end);
+    action(a,ACT_REDO); assert(a->edit->cursor==end+(int)strlen("校🙂"));
+    action(a,ACT_UNDO); key_editing(a,SDLK_END,0); input_editing(a,"定");
+    text_is(a,"港口\n交稿定\nNext draft");
     reset_editing(a,"",CE_FORMAT_TEXT);
     input_editing(a,"a"); input_editing(a,"中"); input_editing(a,"🙂");
     text_is(a,"a中🙂"); action(a,ACT_UNDO); text_is(a,""); assert(!ce_document_can_undo(a->doc));
@@ -217,6 +225,82 @@ static void test_preedit_geometry(App *a) {
     assert(ce_rich_layout_generation(a->rich)>generation && restored.x==0);
     assert(!ce_rich_layout_caret(a->rich,4,&restored));
     text_is(a,"稿");
+}
+static void test_typing_styles(App *a) {
+    reset_editing(a,"<p><u>左右</u></p>",CE_FORMAT_HTML);
+    tools_select(a,3,3);
+    action(a,ACT_BOLD); action(a,ACT_RED);
+    SDL_Event ime; SDL_zero(ime); ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text="WWW";
+    SDL_FRect preview,committed;
+    assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && a->edit->composition_snapshot);
+    assert(EditBox_CaretRect(a->edit,6,&preview));
+    text_is(a,"左右"); assert(!ce_document_is_modified(a->doc));
+    input_editing(a,"WWW");
+    assert(EditBox_CaretRect(a->edit,6,&committed));
+    assert(SDL_fabsf(committed.x-preview.x)<.01f);
+    input_editing(a,"中"); input_editing(a,"🙂");
+    text_is(a,"左WWW中🙂右");
+    assert(ce_document_span_count(a->doc)==3);
+    CeStyle style=ce_document_style_at(a->doc,6);
+    assert(style.marks==(CE_MARK_BOLD|CE_MARK_COLOR|CE_MARK_UNDERLINE) && !strcmp(style.color,"#c74343"));
+    assert(ce_document_style_at(a->doc,0).marks==CE_MARK_UNDERLINE);
+    assert(ce_document_style_at(a->doc,strlen("左WWW中🙂")).marks==CE_MARK_UNDERLINE);
+    action(a,ACT_BOLD); action(a,ACT_RED);
+    input_editing(a,"河"); input_editing(a,"岸");
+    assert(ce_document_span_count(a->doc)==4);
+    assert(ce_document_style_at(a->doc,strlen("左WWW中🙂")).marks==CE_MARK_UNDERLINE);
+    char *after=ce_document_export_json(a->doc);
+    assert(after); action(a,ACT_UNDO); text_is(a,"左WWW中🙂右");
+    assert(ce_document_span_count(a->doc)==3);
+    action(a,ACT_REDO); char *redo=ce_document_export_json(a->doc);
+    assert(redo && !strcmp(redo,after)); free(redo); free(after);
+
+    reset_editing(a,"尾",CE_FORMAT_TEXT);
+    action(a,ACT_ITALIC); input_editing(a,"起\n承");
+    text_is(a,"起\n承尾");
+    assert(ce_document_style_at(a->doc,0).marks==CE_MARK_ITALIC);
+    assert(ce_document_style_at(a->doc,4).marks==CE_MARK_ITALIC);
+    assert(!ce_document_style_at(a->doc,7).marks);
+}
+static void test_horizontal_selection(App *a) {
+    const char *body="晨起听潮声。";
+    for(int reverse=0;reverse<2;reverse++) for(int right=0;right<2;right++) {
+        reset_editing(a,body,CE_FORMAT_TEXT);
+        for(int i=0;i<(reverse?4:1);i++) key_editing(a,SDLK_RIGHT,0);
+        for(int i=0;i<3;i++) key_editing(a,reverse?SDLK_LEFT:SDLK_RIGHT,SDL_KMOD_SHIFT);
+        assert(a->edit->highlight1==(reverse?12:3) && a->edit->highlight2==(reverse?3:12));
+        key_editing(a,right?SDLK_RIGHT:SDLK_LEFT,0);
+        assert(a->edit->cursor==(right?12:3) && a->edit->highlight1==-1 && a->edit->highlight2==-1);
+        input_editing(a,"校"); text_is(a,right?"晨起听潮校声。":"晨校起听潮声。");
+    }
+    reset_editing(a,body,CE_FORMAT_TEXT); tools_select(a,3,12);
+    key_editing(a,SDLK_LEFT,SDL_KMOD_CTRL); assert(a->edit->cursor==0);
+    tools_select(a,3,12);
+    SDL_Event ime; SDL_zero(ime); ime.type=SDL_EVENT_TEXT_EDITING; ime.edit.text="待选";
+    assert(SDL_AppEvent(a,&ime)==SDL_APP_CONTINUE && a->edit->composition_snapshot);
+    key_editing(a,SDLK_LEFT,0); assert(a->edit->composition_snapshot);
+    key_editing(a,SDLK_ESCAPE,0);
+    assert(a->edit->cursor==12 && a->edit->highlight1==3 && a->edit->highlight2==12);
+
+    char wide[4096]=""; for(int i=0;i<100;i++) SDL_strlcat(wide,"沿河写作",sizeof wide);
+    reset_editing(a,wide,CE_FORMAT_TEXT); assert(rich_prepare(a,a->edit));
+    size_t wrap=0; SDL_FRect leading,trailing;
+    do {
+        size_t next=ce_rich_layout_step(a->rich,wrap,1); assert(next>wrap); wrap=next;
+        assert(ce_rich_layout_caret(a->rich,wrap,&leading) && ce_rich_layout_caret_affinity(a->rich,wrap,true,&trailing));
+    } while(leading.y==trailing.y);
+    tools_select(a,(int)wrap,(int)wrap-3); key_editing(a,SDLK_RIGHT,0);
+    assert(a->edit->cursor==(int)wrap && a->edit->cursor_trailing);
+    tools_select(a,(int)wrap+3,(int)wrap); key_editing(a,SDLK_LEFT,0);
+    assert(a->edit->cursor==(int)wrap && a->edit->cursor_trailing);
+    tools_select(a,(int)wrap,(int)wrap+3); key_editing(a,SDLK_LEFT,0);
+    assert(a->edit->cursor==(int)wrap && !a->edit->cursor_trailing);
+
+    reset_editing(a,"שלום",CE_FORMAT_TEXT); assert(!rich_prepare(a,a->edit));
+    assert(TTF_SetTextDirection(a->edit->text,TTF_DIRECTION_RTL));
+    tools_select(a,2,6); key_editing(a,SDLK_LEFT,0); assert(a->edit->cursor==6);
+    tools_select(a,6,2); key_editing(a,SDLK_RIGHT,0); assert(a->edit->cursor==2);
+    assert(TTF_SetTextDirection(a->edit->text,TTF_DIRECTION_LTR));
 }
 static void test_vertical_navigation(App *a) {
     reset_editing(a,"<h2>题目</h2><p>bbbb</p><p>cccc</p>",CE_FORMAT_HTML);
@@ -465,7 +549,7 @@ int main(int argc,char **argv) {
     free(a->active); a->active=copy_string("editing.json"); assert(a->active);
     NoteResult created=note_store_create(&a->store,a->active,"",0);
     assert(created==NOTE_OK || created==NOTE_EXISTS);
-    test_groups(a); test_preedit_geometry(a); test_vertical_navigation(a); test_typewriter(a); test_writing_zoom(a);
+    test_groups(a); test_preedit_geometry(a); test_typing_styles(a); test_horizontal_selection(a); test_vertical_navigation(a); test_typewriter(a); test_writing_zoom(a);
     test_save_excerpt(a);
     test_links(a); test_mouse(a); test_clicked_link(a); test_failed_group(a);
     test_tool_selection_state(a); test_outline_context(a);

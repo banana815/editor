@@ -20,6 +20,9 @@
  * hooks must remain compatible until all returned trees have been released. */
 bool ce_csl_json_parse_strict(const char *text, size_t size, cJSON **out,
     char *error, size_t capacity);
+/* True when the compact, exact serialization of this tree would pass the
+ * strict parser. Validates in place without building a JSON string or tree. */
+bool ce_csl_json_validate_tree_strict(const cJSON *value);
 /* Explicit byte budget for application-owned recovery envelopes. max_bytes
  * must be 1..128 MiB. All UTF-8, duplicate-key, depth, node-count and ownership
  * checks above still apply; the existing APIs retain their 16 MiB limit. */
@@ -48,6 +51,11 @@ bool ce_csl_json_parse_strict_with_numbers(const char *text, size_t size, cJSON 
  * The output limit excludes the NUL terminator. No global hooks are changed. */
 char *ce_csl_json_print_exact(const cJSON *value);
 char *ce_csl_json_print_exact_with_limit(const cJSON *value, size_t max_bytes);
+/* During the output pass, report the half-open byte range of each completed
+ * object. The callback must not mutate the borrowed tree. */
+typedef void (*CeCslJsonObjectRange)(void *context, const cJSON *object, size_t start, size_t end);
+char *ce_csl_json_print_object_ranges(const cJSON *value, size_t max_bytes,
+    CeCslJsonObjectRange visit, void *context);
 
 /* FNV-1a 64 over the same compact bytes (excluding the NUL). Streams once
  * without allocating. Uses the print limits and leaves *hash intact on error. */

@@ -41,7 +41,51 @@ static size_t citation_index(CeDocument *doc,const char *id,CeBlockInfo *block) 
     }
     assert(false); return 0;
 }
+static void *deny_json_allocation(size_t bytes) { (void)bytes; return NULL; }
+static void test_settings(void) {
+    static const struct {
+        const char *json;
+        bool ok;
+        CeCitationProfile profile;
+        const char *locale;
+    } cases[]={
+        {"{\"type\":\"doc\"}",true,CE_CITATION_PROFILE_APA,""},
+        {"{\"type\":\"doc\",\"attrs\":{\"citationLocale\":\"zh-CN\"},\"content\":[{\"type\":\"zoteroEndnoteSection\",\"attrs\":{\"style\":\"gb-t-7714\"}}]}",
+         true,CE_CITATION_PROFILE_GBT,"zh-CN"},
+        {"{\"type\":\"doc\",\"attrs\":{\"citationProfile\":\"ieee\"},\"content\":[{\"type\":\"zoteroEndnoteSection\",\"attrs\":{\"style\":false}}]}",
+         true,CE_CITATION_PROFILE_IEEE,""},
+        {"{\"type\":\"doc\",\"content\":[{\"type\":\"zoteroEndnoteSection\",\"attrs\":{\"style\":false}}]}",false,0,NULL},
+        {"{\"type\":\"doc\",\"attrs\":{\"citationLocale\":\"fr-FR\"}}",false,0,NULL},
+        {"{\"type\":\"doc\",\"attrs\":{\"citationProfile\":true}}",false,0,NULL},
+        {"{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"extra\":{\"A\":0,\"A\":1}}}]}",false,0,NULL}
+    };
+    for(size_t i=0;i<sizeof cases/sizeof *cases;i++) {
+        CeDocument *doc=ce_document_new(); assert(doc);
+        assert(ce_document_import(doc,cases[i].json,CE_FORMAT_JSON,error,sizeof error));
+        char *before=snapshot(doc);
+        CeCitationProfile profile=CE_CITATION_PROFILE_IEEE; char locale[6]="prior";
+        cJSON_Hooks deny={deny_json_allocation,free}; cJSON_InitHooks(&deny);
+        bool ok=ce_citation_document_settings(doc,&profile,locale,error,sizeof error);
+        cJSON_InitHooks(NULL);
+        assert(ok==cases[i].ok);
+        if(ok) assert(!*error && profile==cases[i].profile && !strcmp(locale,cases[i].locale));
+        else assert(*error && profile==CE_CITATION_PROFILE_IEEE && !strcmp(locale,"prior"));
+        unchanged(doc,before); free(before); ce_document_free(doc);
+    }
+    /* A duplicate in ordinary paragraph metadata must also fail through the
+     * fallback used when the live note has no citation session. */
+    CeDocument *doc=ce_document_new(); assert(doc);
+    const char *duplicate="{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"old\":1,\"old\":2}}]}";
+    assert(ce_document_import(doc,duplicate,CE_FORMAT_JSON,error,sizeof error));
+    char *before=snapshot(doc);
+    CeDocument *candidate=clone(doc); assert(ce_document_insert(candidate,0,"edit"));
+    CeCitationSession *session=NULL;
+    assert(!ce_citation_session_apply(&session,doc,candidate,NULL,NULL,false,error,sizeof error));
+    assert(*error && !session && !ce_document_can_undo(doc));
+    unchanged(doc,before); free(before); ce_document_free(candidate); ce_document_free(doc);
+}
 int main(void) {
+    test_settings();
     CeDocument *doc=ce_document_new(); assert(doc);
     assert(ce_document_import(doc,"A paragraph",CE_FORMAT_TEXT,error,sizeof error));
     ce_document_mark_saved(doc); char *original=snapshot(doc);
@@ -55,8 +99,12 @@ int main(void) {
     ce_document_free(candidate); assert_citation(session,a,"(Doe, 2020)");
     char *with_a=snapshot(doc); assert(strstr(with_a,"cslRenderJson") && strstr(with_a,"zoteroEndnoteSection"));
     assert(ce_document_undo(doc)); unchanged(doc,original); assert(!ce_document_can_undo(doc));
+    assert(ce_citation_session_build(doc,NULL,NULL,&session,error,sizeof error));
+    assert(!ce_citation_prepared_citation(ce_citation_session_prepared(session),a));
+    assert(!strcmp(original,ce_citation_prepared_json(ce_citation_session_prepared(session))));
     assert(!ce_document_is_modified(doc)); assert(ce_document_redo(doc)); unchanged(doc,with_a);
     assert(ce_citation_session_build(doc,NULL,NULL,&session,error,sizeof error));
+    assert_citation(session,a,"(Doe, 2020)");
     /* Prose changes retain the evaluated view but snapshots use current prose. */
     candidate=clone(doc); assert(ce_document_insert(candidate,0,"New prose"));
     CeCitationSession *same=session;
@@ -87,6 +135,9 @@ int main(void) {
     /* Incomplete or conflicting sources never reach the live revision. */
     char *before_failure=snapshot(doc); same=session;
     candidate=clone(doc); char *missing=insert(candidate,"Missing",NULL);
+    const CeCitationPrepared *prepared=ce_citation_session_prepared(session);
+    assert(!ce_citation_session_build(candidate,NULL,NULL,&session,error,sizeof error));
+    assert(*error && session==same && ce_citation_session_prepared(session)==prepared);
     assert(!ce_citation_session_apply(&session,doc,candidate,NULL,NULL,true,error,sizeof error));
     assert(*error && session==same); unchanged(doc,before_failure); ce_document_free(candidate); free(missing);
     candidate=clone(doc); char *conflict=insert(candidate,"A",item_b);

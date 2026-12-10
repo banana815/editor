@@ -62,15 +62,8 @@ static float preview_clamped_scroll(const BlogPreview *p,float y) {
  * prefix or suffix. Map UTF-8 bytes directly, including an insertion exactly
  * at the anchor. If both sides changed, preserve the prior scroll height. */
 static bool preview_map_anchor(const CeDocument *before,const CeDocument *after,size_t *offset) {
-    size_t old_length=ce_document_length(before),length=ce_document_length(after);
-    if(*offset>old_length) return false;
-    const char *old=ce_document_text(before),*text=ce_document_text(after);
-    size_t tail=old_length-*offset;
-    if(tail<=length && !memcmp(old+*offset,text+length-tail,tail)) {
-        *offset=length-tail;
-        return true;
-    }
-    return *offset<=length && !memcmp(old,text,*offset);
+    return map_text_anchor(ce_document_text(before),ce_document_length(before),
+                           ce_document_text(after),ce_document_length(after),offset);
 }
 
 static bool preview_prepare(App *a) {

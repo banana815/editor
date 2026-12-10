@@ -110,6 +110,7 @@ FetchContent_Declare(editor_harfbuzz
 )
 FetchContent_MakeAvailable(editor_freetype editor_harfbuzz)
 add_subdirectory("${editor_sdl_ttf_SOURCE_DIR}" "${editor_sdl_ttf_BINARY_DIR}" EXCLUDE_FROM_ALL)
+include("${CMAKE_CURRENT_LIST_DIR}/TTFGlyphUpload.cmake")
 set(BUILD_SHARED_LIBS "${_editor_previous_build_shared_libs}")
 
 # A bundled CJK font makes Chinese and Latin text work on every target without

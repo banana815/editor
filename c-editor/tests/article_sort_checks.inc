@@ -56,6 +56,70 @@ static void article_date_pixels(App *a) {
     a->sidebar_width=width; layout(a);
 }
 
+static void article_adjacent_checks(App *a,const char **names,const char *outside) {
+    SDL_Keymod ctrl_alt=SDL_KMOD_CTRL|SDL_KMOD_ALT,cmd_alt=SDL_KMOD_GUI|SDL_KMOD_ALT;
+    assert(load_saved_note(a,outside)); focus_key(a,SDLK_DOWN,ctrl_alt);
+    assert(!strcmp(a->active,outside)); /* The current article is filtered out. */
+
+    char manuscript[8192]="";
+    for(int i=0;i<72;i++) SDL_strlcat(manuscript,"Dawn at the pier. 港口又亮了。\n",sizeof manuscript);
+    assert(note_store_save(&a->store,names[2],manuscript,strlen(manuscript))==NOTE_OK);
+    for(size_t i=0;i<3;i++) note_time_fixture_set(a->notes_root,names[i],1700000000000LL+(int64_t)i*1000);
+    assert(refresh_files(a)); sort_expect_rows(a,"EDCBA");
+    assert(load_saved_note(a,names[2]));
+    action(a,ACT_FOCUS);
+    a->edit->highlight1=8; a->edit->cursor=a->edit->highlight2=2;
+    scroll_editor_to(a,320); a->scroll_manual=true; float scroll=a->scroll;
+    assert(scroll>0 && load_saved_note(a,names[1]));
+    assert(edit_replace(a,0,0,"校")); sync_view(a); mark_changed(a);
+    focus_key(a,SDLK_UP,ctrl_alt); /* Saving B moves it ahead of C. */
+    sort_expect_rows(a,"EDBCA");
+    assert(!strcmp(a->active,names[2]) && a->focus && a->edit->has_focus && !article_list_visible(a));
+    assert(a->edit->cursor==2 && a->edit->highlight1==8 && a->edit->highlight2==2);
+    assert(a->scroll_manual && SDL_fabsf(a->scroll-scroll)<1);
+    focus_key(a,SDLK_LEFTBRACKET,SDL_KMOD_CTRL);
+    assert(!strcmp(a->active,names[1]) && !strncmp(ce_document_text(a->doc),"校",3));
+
+    /* Cross the pinned boundary and stop at the first article. */
+    focus_key(a,SDLK_UP,cmd_alt); assert(!strcmp(a->active,names[3]));
+    focus_key(a,SDLK_UP,ctrl_alt); assert(!strcmp(a->active,names[4]));
+    uint64_t revision=ce_document_revision(a->doc);
+    focus_key(a,SDLK_UP,ctrl_alt); assert(ce_document_revision(a->doc)==revision);
+    SDL_Event e; SDL_zero(e); e.type=SDL_EVENT_KEY_DOWN; e.key.key=SDLK_DOWN; e.key.mod=cmd_alt; e.key.repeat=true;
+    assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE && !strcmp(a->active,names[4]));
+    focus_key(a,SDLK_DOWN,ctrl_alt|SDL_KMOD_GUI); focus_key(a,SDLK_DOWN,cmd_alt|SDL_KMOD_SHIFT);
+    assert(!strcmp(a->active,names[4]));
+    SDL_zero(e); e.type=SDL_EVENT_TEXT_EDITING; e.edit.text="预编辑";
+    assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE && a->edit->composition_snapshot);
+    focus_key(a,SDLK_DOWN,ctrl_alt); assert(a->edit->composition_snapshot && !strcmp(a->active,names[4]));
+    focus_key(a,SDLK_ESCAPE,0);
+    action(a,ACT_TOOLS); focus_key(a,SDLK_DOWN,ctrl_alt);
+    assert(a->tools && !strcmp(a->active,names[4])); focus_key(a,SDLK_ESCAPE,0);
+
+    a->saving=true; focus_key(a,SDLK_DOWN,cmd_alt); assert(a->article_switch.direction);
+    focus_key(a,SDLK_ESCAPE,0); assert(!a->article_switch.direction && a->focus);
+    focus_key(a,SDLK_DOWN,ctrl_alt);
+    SDL_zero(e); e.type=SDL_EVENT_TEXT_INPUT; e.text.text="留在本稿";
+    assert(SDL_AppEvent(a,&e)==SDL_APP_CONTINUE);
+    a->saving=false; article_switch_tick(a);
+    assert(!a->article_switch.direction && !strcmp(a->active,names[4]) && strstr(ce_document_text(a->doc),"留在本稿"));
+    a->saving=true; focus_key(a,SDLK_DOWN,ctrl_alt);
+    a->saving=false; a->persistence_error=true; article_switch_tick(a);
+    assert(!a->article_switch.direction && !strcmp(a->active,names[4]));
+    a->persistence_error=false;
+    a->saving=true; focus_key(a,SDLK_DOWN,ctrl_alt);
+    a->saving=false; article_switch_tick(a);
+    assert(!strcmp(a->active,names[3]) && a->edit->has_focus);
+    const char invalid[]={'a',0,'b'};
+    assert(note_store_save(&a->store,names[4],invalid,sizeof invalid)==NOTE_OK);
+    a->edit->highlight1=4; a->edit->cursor=a->edit->highlight2=2;
+    revision=ce_document_revision(a->doc);
+    focus_key(a,SDLK_UP,cmd_alt);
+    assert(!strcmp(a->active,names[3]) && ce_document_revision(a->doc)==revision);
+    assert(a->edit->cursor==2 && a->edit->highlight1==4 && a->edit->highlight2==2);
+    action(a,ACT_FOCUS);
+}
+
 static void article_sort_checks(App *a) {
     const char *names[]={"sort-A.txt","sort-B.txt","sort-C.txt","sort-D.txt","sort-E.txt","sort-X.txt"};
     const int64_t clock_ms=1700000000000;
@@ -124,6 +188,7 @@ static void article_sort_checks(App *a) {
     finger(a,SDL_EVENT_FINGER_DOWN,x,y); finger(a,SDL_EVENT_FINGER_UP,x,y);
     assert(!strcmp(a->active,names[1]) && !a->article_nav.pending);
 
+    article_adjacent_checks(a,names,original);
     manager_show(a,0); focus_key(a,SDLK_S,0); assert(!a->sort_modified);
     manager_action(a,MAN_CLEAR_FILTER); manager_close(a);
     assert(load_saved_note(a,original)); free(original);

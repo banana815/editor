@@ -728,15 +728,22 @@ static void SetCursorPosition(EditBox *edit, int position)
     edit->cursor_trailing = false;
 }
 
-static void MoveCursorIndex(EditBox *edit, int direction)
+static void MoveCursorHorizontally(EditBox *edit, int direction)
 {
-    TTF_SubString substring;
+    if (!edit) return;
     NormalizeBounds(edit);
     if (HasLayout(edit)) {
         SetCursorPosition(edit, edit->layout->step(edit->layout_userdata,edit->cursor,direction));
         return;
     }
 
+    /* Only the plain view needs SDL_ttf's run direction. Querying its text
+     * while the rich view is active would shape a second copy of the manuscript. */
+    TTF_SubString substring;
+    if (TTF_GetTextSubString(edit->text, edit->cursor, &substring) &&
+        (substring.flags & TTF_SUBSTRING_DIRECTION_MASK) == TTF_DIRECTION_RTL) {
+        direction = -direction;
+    }
     if (direction < 0) {
         if (TTF_GetTextSubString(edit->text, edit->cursor - 1, &substring)) {
             SetCursorPosition(edit, substring.offset);
@@ -751,32 +758,48 @@ static void MoveCursorIndex(EditBox *edit, int direction)
 
 void EditBox_MoveCursorLeft(EditBox *edit)
 {
-    if (!edit) {
-        return;
-    }
-
-    TTF_SubString substring;
-    if (TTF_GetTextSubString(edit->text, edit->cursor, &substring) &&
-        (substring.flags & TTF_SUBSTRING_DIRECTION_MASK) == TTF_DIRECTION_RTL) {
-        MoveCursorIndex(edit, 1);
-    } else {
-        MoveCursorIndex(edit, -1);
-    }
+    MoveCursorHorizontally(edit, -1);
 }
 
 void EditBox_MoveCursorRight(EditBox *edit)
 {
-    if (!edit) {
-        return;
-    }
+    MoveCursorHorizontally(edit, 1);
+}
 
-    TTF_SubString substring;
-    if (TTF_GetTextSubString(edit->text, edit->cursor, &substring) &&
-        (substring.flags & TTF_SUBSTRING_DIRECTION_MASK) == TTF_DIRECTION_RTL) {
-        MoveCursorIndex(edit, -1);
-    } else {
-        MoveCursorIndex(edit, 1);
+bool EditBox_CollapseSelection(EditBox *edit,bool right)
+{
+    if(!edit || !edit->has_focus || edit->composition_snapshot || edit->composition_length ||
+       edit->highlight1<0 || edit->highlight2<0 || edit->highlight1==edit->highlight2) return false;
+    int start,length;
+    if(!GetHighlightExtents(edit,&start,&length)) return false;
+    int end=start+length;
+    bool rich=HasLayout(edit),toward_end=right;
+    if(!rich) {
+        /* The plain renderer can shape RTL runs. Compare the outer glyph
+         * edges on a single line, using run direction across lines. */
+        TTF_SubString first,last;
+        if(TTF_GetTextSubString(edit->text,start,&first) && TTF_GetTextSubString(edit->text,end-1,&last)) {
+            bool first_rtl=(first.flags&TTF_SUBSTRING_DIRECTION_MASK)==TTF_DIRECTION_RTL;
+            bool last_rtl=(last.flags&TTF_SUBSTRING_DIRECTION_MASK)==TTF_DIRECTION_RTL;
+            int first_x=first.rect.x+(first_rtl?first.rect.w:0);
+            int last_x=last.rect.x+(last_rtl?0:last.rect.w);
+            if(first.line_index==last.line_index ? first_x>last_x : first_rtl && last_rtl) toward_end=!right;
+        }
     }
+    int target=toward_end?end:start;
+    if(target!=edit->cursor) {
+        /* At a soft wrap the selection's end belongs to the preceding row.
+         * Keep the active endpoint's existing affinity when it stays put. */
+        SDL_FRect leading,trailing;
+        edit->cursor_trailing=rich && toward_end &&
+            edit->layout->caret(edit->layout_userdata,target,false,&leading) &&
+            edit->layout->caret(edit->layout_userdata,target,true,&trailing) && trailing.y<leading.y;
+        edit->cursor=target;
+    }
+    edit->highlight1=edit->highlight2=-1;
+    edit->highlighting=false; edit->selection_unit=0;
+    ResetCursorBlink(edit);
+    return true;
 }
 
 static void MoveLayoutLine(EditBox *edit,int direction)
@@ -930,12 +953,12 @@ void EditBox_MoveCursorEnd(EditBox *edit)
 /* Deletion uses the same shaped cluster boundaries as navigation. A line
  * separator can be represented by a zero-length SDL substring; only that
  * boundary falls back to advancing one complete UTF-8 codepoint. */
-static int ClusterBoundary(EditBox *edit, int offset, int direction)
+static int StepCluster(EditBox *edit,int cursor,int direction,int length,bool rich)
 {
     const char *text=edit->text->text ? edit->text->text : "";
-    int cursor=offset, length=(int)SDL_strlen(text), boundary=cursor;
+    int boundary=cursor;
     if ((direction<0 && cursor==0) || (direction>0 && cursor==length)) return cursor;
-    if (HasLayout(edit)) {
+    if (rich) {
         boundary=edit->layout->step(edit->layout_userdata,cursor,direction);
     } else {
         TTF_SubString sub;
@@ -948,9 +971,14 @@ static int ClusterBoundary(EditBox *edit, int offset, int direction)
             boundary=(int)(next-text);
         }
     }
-    if (boundary<0 || boundary>length || ClampPosition(text,boundary)!=boundary ||
+    if (boundary<0 || boundary>length || (boundary>0 && ((unsigned char)text[boundary]&0xc0)==0x80) ||
         (direction<0 ? boundary>=cursor : boundary<=cursor)) return cursor;
     return boundary;
+}
+static int ClusterBoundary(EditBox *edit,int offset,int direction)
+{
+    int length=(int)SDL_strlen(edit->text->text ? edit->text->text : "");
+    return StepCluster(edit,offset,direction,length,HasLayout(edit));
 }
 
 static bool CrossesLine(const char *text,int a,int b)
@@ -976,22 +1004,23 @@ static int WordBoundary(EditBox *edit,int direction)
 {
     const char *text=edit->text->text?edit->text->text:"";
     int length=(int)SDL_strlen(text),pos=edit->cursor;
+    bool rich=HasLayout(edit);
     /* First pass skips spaces next to the caret, never a paragraph break. */
     for(;;) {
-        int next=ClusterBoundary(edit,pos,direction);
+        int next=StepCluster(edit,pos,direction,length,rich);
         int lo=SDL_min(pos,next),hi=SDL_max(pos,next);
         if(next==pos || CrossesLine(text,lo,hi)) return pos;
         if(WordClass(text,lo)!=0) break;
         pos=next;
     }
-    int next=ClusterBoundary(edit,pos,direction);
+    int next=StepCluster(edit,pos,direction,length,rich);
     int token=WordClass(text,SDL_min(pos,next));
     for(;;) {
         int lo=SDL_min(pos,next),hi=SDL_max(pos,next);
         if(next==pos || CrossesLine(text,lo,hi) || WordClass(text,lo)!=token) return pos;
         pos=next;
         if(token==3 || pos==0 || pos==length) return pos;
-        next=ClusterBoundary(edit,pos,direction);
+        next=StepCluster(edit,pos,direction,length,rich);
     }
 }
 static void MoveWord(EditBox *edit,int direction)
@@ -1100,18 +1129,19 @@ static void SelectionUnit(EditBox *edit,int position,int unit,int *start,int *en
         if(*end<length) ++*end;
         return;
     }
-    if(pos==length && pos>0) pos=ClusterBoundary(edit,pos,-1);
-    *start=pos; *end=ClusterBoundary(edit,pos,1);
+    bool rich=HasLayout(edit);
+    if(pos==length && pos>0) pos=StepCluster(edit,pos,-1,length,rich);
+    *start=pos; *end=StepCluster(edit,pos,1,length,rich);
     if(pos==length || CrossesLine(text,*start,*end)) return;
     int token=WordClass(text,pos);
     if(token==3) return; /* One complete shaped emoji cluster. */
     while(*start>0) {
-        int previous=ClusterBoundary(edit,*start,-1);
+        int previous=StepCluster(edit,*start,-1,length,rich);
         if(previous==*start || CrossesLine(text,previous,*start) || WordClass(text,previous)!=token) break;
         *start=previous;
     }
     while(*end<length) {
-        int next=ClusterBoundary(edit,*end,1);
+        int next=StepCluster(edit,*end,1,length,rich);
         if(next==*end || CrossesLine(text,*end,next) || WordClass(text,*end)!=token) break;
         *end=next;
     }

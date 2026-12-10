@@ -190,6 +190,35 @@ static bool internal_period(const unsigned char *s, size_t start, size_t dot, si
     return false;
 }
 
+static bool url_continues(const unsigned char *s, size_t at, size_t end) {
+    return at < end && (ascii_letter(s[at]) || ascii_digit(s[at]) || s[at] == '%' || s[at] == '/');
+}
+
+/* Start at a nearby unambiguous stop. The forward scan consumes its whole
+ * punctuation/quote tail and clears URL state exactly as it does from the
+ * paragraph start. Seeing body text between the stop and caret guarantees
+ * this isn't the paragraph's final stop with only trailing space after it. */
+static size_t sentence_scan_start(const unsigned char *s, size_t start, size_t end, size_t caret) {
+    if (caret - start < 256) return start;
+    /* Limit the extra work when a long paragraph has no sentence breaks. */
+    size_t floor = caret - start > 4096 ? caret - 4096 : start;
+    bool saw_body = false;
+    for (size_t right = caret; right > floor;) {
+        size_t pos = right - 1;
+        while (pos > start && (s[pos] & 0xc0) == 0x80) --pos;
+        size_t next = pos;
+        uint32_t c = next_scalar(s,right,&next);
+        if (sentence_stop(c)) {
+            if (saw_body && !(c == '.' && internal_period(s,start,pos,end)) &&
+                !((c == '?' || c == '!') && url_continues(s,right,end))) return pos;
+        } else if (!sentence_close(c) && !whitespace(c)) {
+            saw_body = true;
+        }
+        right = pos;
+    }
+    return start;
+}
+
 static bool sentence_span(const char *text, size_t start, size_t end, size_t caret,
                           size_t *first, size_t *last, bool trim) {
     if (!text || !first || !last || first == last || start > caret || caret > end) return false;
@@ -216,7 +245,7 @@ static bool sentence_span(const char *text, size_t start, size_t end, size_t car
     }
     size_t beginning = start, finish = end;
     bool url = false;
-    for (size_t at = start; at < end;) {
+    for (size_t at = sentence_scan_start(s,start,end,caret); at < end;) {
         size_t pos = at;
         uint32_t c = next_scalar(s,end,&at);
         if (c == UINT32_MAX) return false;
@@ -225,8 +254,7 @@ static bool sentence_span(const char *text, size_t start, size_t end, size_t car
         if (c == '.' && pos - start >= 3 && sentence_word_is(s + pos - 3,3,"www")) url = true;
         if (!sentence_stop(c)) continue;
         if (c == '.' && internal_period(s,start,pos,end)) continue;
-        if (url && (c == '?' || c == '!') && at < end &&
-            (ascii_letter(s[at]) || ascii_digit(s[at]) || s[at] == '%' || s[at] == '/')) continue;
+        if (url && (c == '?' || c == '!') && url_continues(s,at,end)) continue;
 
         /* A closing quote can itself be followed by punctuation, as in ！”。 */
         size_t boundary = at;

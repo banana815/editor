@@ -72,7 +72,12 @@ bool ce_rich_layout_update(CeRichLayout *layout, const CeDocument *doc, float wi
  * oblique or bidi cache content receives an unsupported-format placeholder.
  * The atom remains one document byte range regardless of its visual lines.
  * A layout is bounded by 1,048,576 citation shaping steps, 131,072 citation
- * fragments, 10,000,000 px height and 128 MiB cached italic texture payload.
+ * fragments and 10,000,000 px height. Images and visible italic textures
+ * share a 128 MiB payload limit. An update fails if resident images leave
+ * too little room for any individual natural-size italic run.
+ * At most 4 MiB of italic runs are retained
+ * between draws, with at most 1,024 natural-size entries, 48 sharp entries
+ * and 256 KiB of text keys. Other visible runs may use a single-draw texture.
  * Narrow columns wrap at shaped cluster boundaries; one indivisible glyph may
  * exceed an extremely narrow available width. Margin labels reserve an inner
  * gutter inside the atom, so scrolling/selection includes their full bounds. */
@@ -97,7 +102,10 @@ void ce_rich_layout_selection_rects(const CeRichLayout *layout, size_t start, si
                                    CeRichRectCallback callback, void *userdata);
 /* x,y translate layout coordinates into renderer coordinates. viewport is in
  * renderer coordinates; pass NULL to use the existing renderer clip. Draws
- * selection and rich text, but no blinking caret or IME preedit overlay. */
+ * selection and rich text, but no blinking caret or IME preedit overlay.
+ * Italic bitmaps are rasterized on visibility. If an italic bitmap fails,
+ * other visible runs still draw and the call returns false. Shaped text
+ * and hit geometry remain available for a later draw. */
 bool ce_rich_layout_draw(CeRichLayout *layout, float x, float y, const SDL_FRect *viewport,
                          size_t selection_start, size_t selection_end);
 #endif

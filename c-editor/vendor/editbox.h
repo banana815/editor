@@ -98,6 +98,8 @@ extern void EditBox_SetLayout(EditBox *edit, const EditBoxLayout *layout, void *
 /* Caret in text-local coordinates, using the same layout as drawing/hit test. */
 extern bool EditBox_CaretRect(EditBox *edit, int offset, SDL_FRect *rect);
 extern bool EditBox_CursorBlinkDue(const EditBox *edit, Uint64 now);
+/* Move to the left or right edge of the current selection without taking a step. */
+extern bool EditBox_CollapseSelection(EditBox *edit, bool right);
 extern void EditBox_Draw(EditBox *edit);
 extern void EditBox_MoveCursorLeft(EditBox *edit);
 extern void EditBox_MoveCursorRight(EditBox *edit);

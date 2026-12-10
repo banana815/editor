@@ -1,4 +1,5 @@
 #include "document.h"
+#include "document_internal.h"
 #include "cJSON.h"
 #include "csl_json.h"
 #include <ctype.h>
@@ -21,8 +22,10 @@ typedef struct {
     size_t start, end;
 } Span;
 typedef struct {
-    cJSON *node;
+    cJSON *node, *parent_content;
     CeBlockInfo info;
+    /* CE_JSON_OUTPUT_LIMIT bounds both offsets to 128 MiB. */
+    uint32_t json_start, json_end;
 } Block;
 struct CeDocument {
     cJSON *root;
@@ -34,8 +37,8 @@ struct CeDocument {
     char *undo[CE_HISTORY], *redo[CE_HISTORY];
     size_t nundo, nredo;
     uint64_t revision, content_revision, last_edit_revision, prior_edit_revision;
-    char *saved;
-    bool modified;
+    char *saved, *current; /* A completed unsaved edit already produced its canonical JSON. */
+    bool modified, indexed_snapshot;
     char error[256];
 };
 static char *copy_n(const char *s, size_t n) {
@@ -96,6 +99,14 @@ static void set(cJSON *j, const char *k, cJSON *v) {
     cJSON_AddItemToObject(j, k, v);
 }
 static void setstr(cJSON *j, const char *k, const char *v) { set(j, k, cJSON_CreateString(v)); }
+/* Consume the replacement on either path. As in set(), a replaced field
+ * is appended to preserve the existing serialized edit format. */
+static bool set_owned(cJSON *obj, const char *key, cJSON *value) {
+    if (!value) return false;
+    cJSON_DeleteItemFromObjectCaseSensitive(obj,key);
+    if (cJSON_AddItemToObject(obj,key,value)) return true;
+    cJSON_Delete(value); return false;
+}
 static cJSON *node(const char *t) {
     cJSON *j = cJSON_CreateObject();
     if (j && !cJSON_AddStringToObject(j, "type", t)) {
@@ -217,7 +228,7 @@ static bool inline_cache(CeDocument *d, cJSON *j, cJSON *block, unsigned depth) 
             return false;
     return true;
 }
-static bool cache_node(CeDocument *d, cJSON *j, unsigned depth, CeBlockKind listkind,
+static bool cache_node(CeDocument *d, cJSON *j, cJSON *parent_content, unsigned depth, CeBlockKind listkind,
                        unsigned listdepth, bool quoted) {
     if (depth > CE_DEPTH)
         return fail(d, "Document nesting is too deep");
@@ -249,6 +260,7 @@ static bool cache_node(CeDocument *d, cJSON *j, unsigned depth, CeBlockKind list
         Block *b = &d->blocks[d->nblocks++];
         memset(b, 0, sizeof *b);
         b->node = j;
+        b->parent_content = parent_content;
         b->info.start = d->text.n;
         b->info.kind = k;
         b->info.depth = listdepth;
@@ -262,19 +274,20 @@ static bool cache_node(CeDocument *d, cJSON *j, unsigned depth, CeBlockKind list
             return false;
         b->info.end = d->text.n;
     } else {
-        cJSON *child;
-        cJSON_ArrayForEach (child, field(j, "content"))
-            if (!cache_node(d, child, depth + 1, listkind, listdepth, quoted || istype(j, "blockquote")))
+        cJSON *child, *content = field(j, "content");
+        cJSON_ArrayForEach (child, content)
+            if (!cache_node(d, child, content, depth + 1, listkind, listdepth, quoted || istype(j, "blockquote")))
                 return false;
     }
     return !d->text.failed;
 }
 static bool rebuild(CeDocument *d) {
+    d->indexed_snapshot=false;
     d->text.n = 0;
     d->text.failed = 0;
     d->nblocks = d->nspans = 0;
     adds(&d->text, "");
-    return cache_node(d, d->root, 0, CE_BLOCK_UNKNOWN, 0, false);
+    return cache_node(d, d->root, NULL, 0, CE_BLOCK_UNKNOWN, 0, false);
 }
 static bool validate_json(cJSON *j, unsigned depth) {
     if (depth > CE_DEPTH || !cJSON_IsObject(j) || !*type(j))
@@ -332,14 +345,18 @@ CeDocument *ce_document_new(void) {
     }
     return d;
 }
-void ce_document_free(CeDocument *d) {
-    if (!d)
-        return;
+static void free_content(CeDocument *d) {
     cJSON_Delete(d->root);
     free(d->text.p);
     free(d->spans);
     free(d->blocks);
+}
+void ce_document_free(CeDocument *d) {
+    if (!d)
+        return;
+    free_content(d);
     free(d->saved);
+    free(d->current);
     clear_stack(d->undo, &d->nundo);
     clear_stack(d->redo, &d->nredo);
     free(d);
@@ -347,19 +364,68 @@ void ce_document_free(CeDocument *d) {
 const char *ce_document_text(const CeDocument *d) { return d && d->text.p ? d->text.p : ""; }
 size_t ce_document_length(const CeDocument *d) { return d ? d->text.n : 0; }
 const char *ce_document_error(const CeDocument *d) { return d ? d->error : "Invalid document"; }
+const char *ce_document_cached_json(const CeDocument *d) {
+    return d?(d->modified?d->current:d->saved):NULL;
+}
 char *ce_document_export_json(const CeDocument *d) {
-    return d ? print_owned(d->root) : NULL;
+    if(!d) return NULL;
+    const char *snapshot=ce_document_cached_json(d);
+    return snapshot?copy(snapshot):print_owned(d->root);
+}
+typedef struct {
+    const CeDocument *doc;
+    CeJsonRange *ranges;
+    size_t count;
+} BlockRanges;
+static void record_block_range(void *context,const cJSON *node,size_t start,size_t end) {
+    BlockRanges *blocks=context;
+    if(blocks->count==blocks->doc->nblocks) return;
+    Block *block=&blocks->doc->blocks[blocks->count];
+    if(node!=block->node) return;
+    if(blocks->ranges) blocks->ranges[blocks->count]=(CeJsonRange){start,end};
+    else {
+        block->json_start=(uint32_t)start;
+        block->json_end=(uint32_t)end;
+    }
+    ++blocks->count;
+}
+static char *print_indexed(const CeDocument *d,CeJsonRange *ranges) {
+    BlockRanges blocks={.doc=d,.ranges=ranges};
+    char *printed=ce_csl_json_print_object_ranges(d->root,CE_JSON_OUTPUT_LIMIT,record_block_range,&blocks);
+    char *owned=printed && blocks.count==d->nblocks ? copy(printed) : NULL;
+    cJSON_free(printed);
+    return owned;
+}
+/* The writer reports each block's byte range while producing the savepoint
+ * or edit snapshot. Both refer to the same revision, including legacy fields. */
+static char *print_snapshot(CeDocument *d) {
+    char *owned=print_indexed(d,NULL);
+    d->indexed_snapshot=owned!=NULL;
+    return owned;
+}
+char *ce_document_export_indexed_json(const CeDocument *d,CeJsonRange **ranges) {
+    if(!d || !ranges) return NULL;
+    CeJsonRange *out=d->nblocks?calloc(d->nblocks,sizeof *out):NULL;
+    if(d->nblocks && !out) return NULL;
+    const char *snapshot=d->indexed_snapshot?ce_document_cached_json(d):NULL;
+    char *owned=snapshot?copy(snapshot):print_indexed(d,out);
+    if(!owned) { free(out); return NULL; }
+    if(snapshot) for(size_t i=0;i<d->nblocks;i++)
+        out[i]=(CeJsonRange){d->blocks[i].json_start,d->blocks[i].json_end};
+    *ranges=out;
+    return owned;
 }
 void ce_document_mark_saved(CeDocument *d) {
-    if (d) {
-        char *s = ce_document_export_json(d);
-        if (s) {
-            free(d->saved);
-            d->saved = s;
-            d->modified = false;
-            ++d->revision; d->last_edit_revision=0;
-        }
+    if(!d) return;
+    if(d->modified || !d->saved) {
+        char *snapshot=d->current?d->current:print_snapshot(d);
+        if(!snapshot) return;
+        d->current=NULL;
+        free(d->saved);
+        d->saved=snapshot;
+        d->modified=false;
     }
+    ++d->revision; d->last_edit_revision=0;
 }
 bool ce_document_is_modified(const CeDocument *d) {
     return d && d->modified;
@@ -376,31 +442,97 @@ static void swap_content(CeDocument *d, CeDocument *candidate) {
     SWAP_CONTENT(Block *, blocks);
     SWAP_CONTENT(size_t, nblocks);
     SWAP_CONTENT(size_t, cblocks);
+    SWAP_CONTENT(bool, indexed_snapshot);
 #undef SWAP_CONTENT
 }
-static bool restore(CeDocument *d, const char *s) {
+/* Adopt the exact bytes of an indexed revision. A clean document already
+ * owns the same bytes in its savepoint. */
+static void remember_snapshot(CeDocument *d,char *snapshot) {
+    free(d->current);
+    d->modified=!d->saved || strcmp(snapshot,d->saved)!=0;
+    d->current=d->modified?snapshot:NULL;
+    if(!d->modified) free(snapshot);
+}
+/* History holds compact bytes from our writer. The parsed tree gives the
+ * object order, including objects inside legacy metadata. Only braces
+ * outside strings can delimit them in the original snapshot. */
+static bool history_brace(const char **cursor,char expected) {
+    const char *p=*cursor;
+    while(*p) {
+        char ch=*p++;
+        if(ch=='{' || ch=='}') {
+            *cursor=p;
+            return ch==expected;
+        }
+        if(ch=='"') {
+            while(*p && *p!='"') {
+                if(*p++=='\\' && *p) ++p;
+            }
+            if(*p) ++p;
+        }
+    }
+    return false;
+}
+static bool index_history_objects(const cJSON *node,const char *snapshot,const char **cursor,
+                                  BlockRanges *blocks) {
+    bool object=cJSON_IsObject(node);
+    const char *start=NULL;
+    if(object) {
+        if(!history_brace(cursor,'{')) return false;
+        start=*cursor-1;
+    }
+    for(const cJSON *child=node->child;child;child=child->next)
+        if((child->child || cJSON_IsObject(child)) &&
+           !index_history_objects(child,snapshot,cursor,blocks)) return false;
+    if(object) {
+        if(!history_brace(cursor,'}')) return false;
+        record_block_range(blocks,node,(size_t)(start-snapshot),(size_t)(*cursor-snapshot));
+    }
+    return true;
+}
+static bool restore(CeDocument *d, char **snapshot) {
     CeDocument *candidate = calloc(1, sizeof *candidate);
     if (!candidate) return fail(d, "Out of memory restoring document");
-    candidate->root = cJSON_Parse(s);
+    candidate->root = cJSON_Parse(*snapshot);
     if (!candidate->root || !rebuild(candidate)) {
         ce_document_free(candidate);
         return fail(d, "Unable to construct restored document");
     }
+    const char *cursor=*snapshot;
+    BlockRanges blocks={.doc=candidate};
+    candidate->indexed_snapshot=index_history_objects(candidate->root,*snapshot,&cursor,&blocks)
+                                && blocks.count==candidate->nblocks;
     swap_content(d, candidate);
-    d->modified = !d->saved || strcmp(s,d->saved)!=0;
+    remember_snapshot(d,*snapshot);
+    *snapshot=NULL;
     ce_document_free(candidate);
     return true;
 }
 static char *begin(CeDocument *d) {
     d->error[0] = 0;
-    char *s = ce_document_export_json(d);
-    if (!s)
-        fail(d, "Out of memory");
+    char *s=d->current?d->current:ce_document_export_json(d);
+    if(!s) { fail(d,"Out of memory"); return NULL; }
+    /* In-place edits must never export the previous revision after this point,
+     * even if persistent OOM prevents reconstruction of the old tree. */
+    d->current=NULL;
+    d->modified=true;
+    d->indexed_snapshot=false;
     return s;
 }
 static uint64_t content_changed(CeDocument *d) {
     d->content_revision=++d->revision;
     return d->content_revision;
+}
+void ce_document_take_import(CeDocument *live,CeDocument *imported) {
+    swap_content(live,imported);
+    clear_stack(live->undo,&live->nundo);
+    clear_stack(live->redo,&live->nredo);
+    free(live->current); live->current=NULL;
+    free(live->saved); live->saved=imported->saved; imported->saved=NULL;
+    live->modified=false;
+    live->error[0]=0;
+    content_changed(live);
+    live->last_edit_revision=live->prior_edit_revision=0;
 }
 static bool finish(CeDocument *d, char *before, bool ok) {
     /* Legacy in-place edits still need allocations to reconstruct `before`.
@@ -409,20 +541,14 @@ static bool finish(CeDocument *d, char *before, bool ok) {
      * before touching live content; it does not yet cover all editing APIs. */
     if (ok)
         ok = rebuild(d);
-    if (!ok) {
+    char *after=ok?print_snapshot(d):NULL;
+    if (!after) {
         if (!*d->error)
             fail(d, "Out of memory");
-        if(!restore(d,before)) d->modified=true;
+        restore(d,&before);
         free(before);
         return false;
     }
-    char *after = ce_document_export_json(d);
-    if (!after) {
-        if(!restore(d,before)) d->modified=true;
-        free(before);
-        return fail(d, "Out of memory");
-    }
-    d->modified = !d->saved || strcmp(after,d->saved)!=0;
     if (strcmp(after, before)) {
         d->prior_edit_revision=d->last_edit_revision;
         d->last_edit_revision=content_changed(d);
@@ -430,7 +556,25 @@ static bool finish(CeDocument *d, char *before, bool ok) {
         clear_stack(d->redo, &d->nredo);
     } else
         free(before);
-    free(after);
+    remember_snapshot(d,after);
+    return true;
+}
+/* candidate has been validated and indexed, and owns the matching snapshot.
+ * The previous unsaved snapshot can move straight into live undo history. */
+static bool commit_contents(CeDocument *d,CeDocument *candidate,char **after) {
+    char *before=d->current?d->current:ce_document_export_json(d);
+    if(!before) return fail(d,"Out of memory");
+    d->current=NULL;
+    if(strcmp(before,*after)) {
+        swap_content(d,candidate);
+        d->prior_edit_revision=d->last_edit_revision;
+        d->last_edit_revision=content_changed(d);
+        push(d->undo,&d->nundo,before);
+        clear_stack(d->redo,&d->nredo);
+    } else free(before);
+    remember_snapshot(d,*after);
+    *after=NULL;
+    d->error[0]=0;
     return true;
 }
 bool ce_document_apply_json(CeDocument *d, const char *json) {
@@ -444,28 +588,24 @@ bool ce_document_apply_json(CeDocument *d, const char *json) {
         ce_document_free(candidate);
         return fail(d, error);
     }
-    char *before = ce_document_export_json(d);
-    char *after = ce_document_export_json(candidate);
-    if (!before || !after) {
-        free(before); free(after); ce_document_free(candidate);
-        return fail(d, "Out of memory");
-    }
-    d->modified = !d->saved || strcmp(after,d->saved)!=0;
-    if (strcmp(before, after)) {
-        /* All fallible work is complete, including the new root's indexes and
-         * the history snapshot. Commit without allocating or reparsing the
-         * old state. Candidate takes ownership of the previous content. */
-        swap_content(d, candidate);
-        d->prior_edit_revision=d->last_edit_revision;
-        d->last_edit_revision=content_changed(d);
-        push(d->undo, &d->nundo, before);
-        before = NULL;
-        clear_stack(d->redo, &d->nredo);
-    }
-    free(before); free(after);
+    bool ok=commit_contents(d,candidate,&candidate->saved);
     ce_document_free(candidate);
-    d->error[0] = 0;
-    return true;
+    return ok;
+}
+bool ce_document_commit_candidate(CeDocument *d,CeDocument *candidate) {
+    if(!d || !candidate || d==candidate) return false;
+    const cJSON *content=field(candidate->root,"content");
+    if(candidate->current && cJSON_IsArray(content) && content->child) {
+        if(!istype(candidate->root,"doc") || !validate_json(candidate->root,0))
+            return fail(d,"Expected a valid TipTap document object");
+        return commit_contents(d,candidate,&candidate->current);
+    }
+    /* Import also normalizes empty roots. A candidate without a finished
+     * unsaved revision may require rebuilding its indexes. */
+    char *json=ce_document_export_json(candidate);
+    if(!json) return fail(d,"Cannot copy edited document");
+    bool ok=ce_document_apply_json(d,json);
+    free(json); return ok;
 }
 bool ce_document_can_undo(const CeDocument *d) { return d && d->nundo; }
 bool ce_document_can_redo(const CeDocument *d) { return d && d->nredo; }
@@ -486,11 +626,11 @@ static bool history(CeDocument *d, bool redo) {
     char *now = ce_document_export_json(d);
     if (!now)
         return fail(d, "Out of memory saving document history");
-    if (!restore(d, a[*na - 1])) {
+    if (!restore(d, &a[*na - 1])) {
         free(now);
         return false;
     }
-    free(a[--*na]);
+    --*na;
     push(b, nb, now);
     content_changed(d); d->last_edit_revision=0;
     d->error[0] = 0;
@@ -561,22 +701,32 @@ static size_t first_span(const CeDocument *d, size_t p, bool include_end) {
     }
     return low;
 }
-CeStyle ce_document_style_at(const CeDocument *d, size_t p) {
+CeStyle ce_document_style_run(const CeDocument *d,size_t p,size_t *end) {
     size_t low=first_span(d,p,false);
-    if (d && low<d->nspans && p>=d->spans[low].start)
-        return style_of(d->spans[low].node);
+    if(d && low<d->nspans) {
+        const Span *span=&d->spans[low];
+        if(p>=span->start) {
+            if(end) *end=span->end;
+            return style_of(span->node);
+        }
+        if(end) *end=span->start;
+    } else if(end) *end=ce_document_length(d);
     return (CeStyle){0, "", "", ""};
 }
-static cJSON *insertion_text(const CeDocument *d,size_t offset,const cJSON *block) {
+CeStyle ce_document_style_at(const CeDocument *d, size_t p) {
+    return ce_document_style_run(d,p,NULL);
+}
+static const Span *insertion_span(const CeDocument *d,size_t offset,const cJSON *block) {
     for(size_t i=first_span(d,offset,true);i<d->nspans && d->spans[i].start<=offset;++i) {
         const Span *span=&d->spans[i];
-        if(span->block==block && istype(span->node,"text")) return span->node;
+        if(span->block==block && istype(span->node,"text")) return span;
     }
     return NULL;
 }
 CeStyle ce_document_insertion_style(const CeDocument *d,size_t offset) {
     if(!d || !d->nblocks || offset>d->text.n) return (CeStyle){0,"","",""};
-    return style_of(insertion_text(d,offset,d->blocks[block_index(d,offset)].node));
+    const Span *span=insertion_span(d,offset,d->blocks[block_index(d,offset)].node);
+    return style_of(span?span->node:NULL);
 }
 static unsigned char lower(unsigned char c);
 static bool same_color(const char *a,const char *b) {
@@ -608,7 +758,11 @@ bool ce_document_range_marks(const CeDocument *d,size_t start,size_t end,
     return found;
 }
 char *ce_document_block_json(const CeDocument *d, size_t i) {
-    return d && i < d->nblocks ? print_owned(d->blocks[i].node) : NULL;
+    if(!d || i>=d->nblocks) return NULL;
+    const Block *block=&d->blocks[i];
+    const char *snapshot=d->indexed_snapshot?ce_document_cached_json(d):NULL;
+    if(snapshot) return copy_n(snapshot+block->json_start,block->json_end-block->json_start);
+    return print_owned(block->node);
 }
 bool ce_document_block_json_hash(const CeDocument *d,size_t i,uint64_t *hash) {
     return d && i<d->nblocks &&
@@ -669,8 +823,42 @@ static bool editable(cJSON *n) {
 static size_t inline_size(cJSON *n) {
     return istype(n, "text") ? strlen(str(n, "text")) : istype(n, "hardBreak") ? 1 : 0;
 }
+static bool keys_supported(cJSON *obj,const char *allowed);
+static const char *mark_attributes(const char *type) {
+    if(!strcmp(type,"link")) return "href|target|rel|class";
+    if(!strcmp(type,"highlight") || !strcmp(type,"textStyle")) return "color";
+    if(!strcmp(type,"bold") || !strcmp(type,"italic") || !strcmp(type,"underline")) return "";
+    return NULL;
+}
+/* Inserting into a text node extends every attribute on it to the new bytes.
+ * Unrecognized fields or marks may be annotations with their own boundaries. */
+static bool ordinary_text_run(cJSON *node) {
+    if(!keys_supported(node,"type|text|marks")) return false;
+    cJSON *marks=field(node,"marks"),*mark;
+    cJSON_ArrayForEach(mark,marks) {
+        const char *allowed=mark_attributes(type(mark));
+        cJSON *attrs=field(mark,"attrs"),*attr;
+        if(!allowed || !keys_supported(mark,"type|attrs") || !keys_supported(attrs,allowed)) return false;
+        cJSON_ArrayForEach(attr,attrs) if(!cJSON_IsString(attr)) return false;
+    }
+    return true;
+}
+static bool splice_text(const Span *run,size_t from,size_t to,const char *insert) {
+    const char *old=str(run->node,"text");
+    size_t head=from-run->start,tail=run->end-to,bytes=strlen(insert);
+    if(bytes>SIZE_MAX-1-head-tail) return false;
+    char *joined=malloc(head+bytes+tail+1);
+    if(!joined) return false;
+    memcpy(joined,old,head);
+    memcpy(joined+head,insert,bytes);
+    memcpy(joined+head+bytes,old+(to-run->start),tail+1);
+    bool ok=cJSON_SetValuestring(field(run->node,"text"),joined)!=NULL;
+    free(joined);
+    return ok;
+}
 static cJSON *slice(cJSON *b, size_t from, size_t to) {
     cJSON *a = cJSON_CreateArray();
+    if(!a) return NULL;
     size_t pos = 0;
     cJSON *n;
     cJSON_ArrayForEach (n, field(b, "content")) {
@@ -684,13 +872,13 @@ static cJSON *slice(cJSON *b, size_t from, size_t to) {
             }
             if (istype(part, "text")) {
                 char *s = copy_n(str(n, "text") + lo, hi - lo);
-                if (!s) {
+                bool ok=s && set_owned(part,"text",cJSON_CreateString(s));
+                free(s);
+                if (!ok) {
                     cJSON_Delete(part);
                     cJSON_Delete(a);
                     return NULL;
                 }
-                setstr(part, "text", s);
-                free(s);
             }
             cJSON_AddItemToArray(a, part);
         }
@@ -699,8 +887,8 @@ static cJSON *slice(cJSON *b, size_t from, size_t to) {
     return a;
 }
 static void append_array(cJSON *a, cJSON *b) {
-    while (cJSON_GetArraySize(b))
-        cJSON_AddItemToArray(a, cJSON_DetachItemFromArray(b, 0));
+    while (b->child)
+        cJSON_AddItemToArray(a, cJSON_DetachItemViaPointer(b, b->child));
     cJSON_Delete(b);
 }
 /* Split off following list items, retaining list attributes and numbering. */
@@ -711,7 +899,7 @@ static cJSON *list_suffix(cJSON *list, int first) {
         cJSON_Delete(content);
         return NULL;
     }
-    set(suffix, "content", content);
+    if(!set_owned(suffix,"content",content)) { cJSON_Delete(suffix); return NULL; }
     cJSON *a = array(list);
     while (cJSON_GetArraySize(a) > first)
         cJSON_AddItemToArray(content, cJSON_DetachItemFromArray(a, first));
@@ -719,11 +907,11 @@ static cJSON *list_suffix(cJSON *list, int first) {
         cJSON *attrs = field(suffix, "attrs");
         if (!attrs) {
             attrs = cJSON_CreateObject();
-            set(suffix, "attrs", attrs);
+            if(!set_owned(suffix,"attrs",attrs)) { cJSON_Delete(suffix); return NULL; }
         }
         cJSON *start = field(attrs, "start");
         double number = cJSON_IsNumber(start) ? start->valuedouble : 1;
-        set(attrs, "start", cJSON_CreateNumber(number + first));
+        if(!set_owned(attrs,"start",cJSON_CreateNumber(number+first))) { cJSON_Delete(suffix); return NULL; }
     }
     return suffix;
 }
@@ -780,27 +968,51 @@ static bool append_text(cJSON *a, const char *s, size_t n, cJSON *marks) {
         cJSON_Delete(j);
         return false;
     }
-    cJSON_AddStringToObject(j, "text", txt);
+    bool ok=cJSON_AddStringToObject(j, "text", txt)!=NULL;
     free(txt);
-    if (marks)
-        cJSON_AddItemToObject(j, "marks", cJSON_Duplicate(marks, true));
-    return cJSON_AddItemToArray(a, j);
+    if(ok && marks) ok=set_owned(j,"marks",cJSON_Duplicate(marks,true));
+    if(ok && cJSON_AddItemToArray(a,j)) return true;
+    cJSON_Delete(j); return false;
 }
 static void prune(cJSON *j) {
     cJSON *a = field(j, "content");
-    for (int i = cJSON_GetArraySize(a) - 1; i >= 0; i--) {
-        cJSON *n = cJSON_GetArrayItem(a, i);
+    for (cJSON *n = a ? a->child : NULL, *next; n; n = next) {
+        next = n->next;
         prune(n);
-        if ((istype(n, "bulletList") || istype(n, "orderedList") || istype(n, "listItem")) &&
-            cJSON_GetArraySize(field(n, "content")) == 0)
-            cJSON_DeleteItemFromArray(a, i);
+        if (is_list(n) || istype(n, "listItem")) {
+            cJSON *content = field(n, "content");
+            if (!content || !content->child)
+                cJSON_Delete(cJSON_DetachItemViaPointer(a, n));
+        }
     }
 }
-static bool replace_inner(CeDocument *d, size_t from, size_t to, const char *s) {
-    if (!d->nblocks)
-        cJSON_AddItemToArray(array(d->root), paragraph());
-    if (!rebuild(d))
-        return false;
+static bool change_mark(cJSON *n, CeMark m, const char *v, bool on);
+static bool typing_marks(const cJSON *inherited,unsigned mask,const CeStyle *style,cJSON **marks) {
+    cJSON *holder=cJSON_CreateObject();
+    if(!holder) return false;
+    bool ok=!inherited || set_owned(holder,"marks",cJSON_Duplicate(inherited,true));
+    for(unsigned bit=CE_MARK_BOLD;ok && bit<=CE_MARK_LINK;bit<<=1) {
+        if(!(mask&bit)) continue;
+        const char *value=bit==CE_MARK_COLOR?style->color:bit==CE_MARK_HIGHLIGHT?style->highlight:
+            bit==CE_MARK_LINK?style->link:NULL;
+        ok=change_mark(holder,(CeMark)bit,value,(style->marks&bit)!=0);
+    }
+    if(ok) *marks=cJSON_DetachItemFromObjectCaseSensitive(holder,"marks");
+    cJSON_Delete(holder);
+    return ok;
+}
+static bool replace_inner(CeDocument *d, size_t from, size_t to, const char *s,
+                          unsigned mask,const CeStyle *style) {
+    if (!d->nblocks) {
+        cJSON *content = array(d->root), *p = paragraph();
+        if (!cJSON_AddItemToArray(content, p)) {
+            cJSON_Delete(p);
+            return false;
+        }
+    }
+    /* Legacy in-place transactions may have failed to restore their indexes
+     * under memory pressure. Refresh before dereferencing cached tree nodes. */
+    if (!rebuild(d) || !d->nblocks) return false;
     size_t first = block_index(d, from), last = block_index(d, to);
     Block *a = &d->blocks[first], *b = &d->blocks[last];
     /* A position immediately after a separator belongs to the following block. */
@@ -811,7 +1023,7 @@ static bool replace_inner(CeDocument *d, size_t from, size_t to, const char *s) 
     if (from == to && !editable(a->node)) {
         if (from != a->info.start && from != a->info.end)
             return fail(d, "Cannot edit inside an atomic block");
-        cJSON *parent = parent_of(d->root, a->node, 0), *p = paragraph();
+        cJSON *parent = a->parent_content, *p = paragraph();
         int index = index_of(parent, a->node);
         if (!parent || index < 0 || !p) {
             cJSON_Delete(p);
@@ -824,7 +1036,7 @@ static bool replace_inner(CeDocument *d, size_t from, size_t to, const char *s) 
             return false;
         for (size_t i = 0; i < d->nblocks; i++)
             if (d->blocks[i].node == p)
-                return replace_inner(d, d->blocks[i].info.start, d->blocks[i].info.start, s);
+                return replace_inner(d, d->blocks[i].info.start, d->blocks[i].info.start, s,mask,style);
         return false;
     }
     if (from == to && !strcmp(s, "\n") && a->info.start == a->info.end) {
@@ -832,30 +1044,33 @@ static bool replace_inner(CeDocument *d, size_t from, size_t to, const char *s) 
         if (item && cJSON_GetArraySize(field(item, "content")) == 1)
             return lift_item(d, item);
     }
-    cJSON *head = cJSON_CreateArray(), *tail = cJSON_CreateArray(), *marks = NULL;
-    if (editable(a->node)) {
-        cJSON_Delete(head);
-        head = slice(a->node, 0, from - a->info.start);
-    } else if (from != a->info.start) {
-        cJSON_Delete(head);
-        cJSON_Delete(tail);
+    bool editable_head=editable(a->node),editable_tail=editable(b->node);
+    if (!editable_head && from != a->info.start)
         return fail(d, "Cannot edit inside an atomic block");
-    }
-    if (editable(b->node)) {
-        cJSON_Delete(tail);
-        tail = slice(b->node, to - b->info.start, b->info.end - b->info.start);
-    } else if (to != b->info.end) {
-        cJSON_Delete(head);
-        cJSON_Delete(tail);
+    if (!editable_tail && to != b->info.end)
         return fail(d, "Select an entire atomic block to replace it");
+    const Span *run=insertion_span(d,from,a->node);
+    const cJSON *inherited=run?field(run->node,"marks"):NULL;
+    cJSON *marks=NULL;
+    if(mask && !typing_marks(inherited,mask,style,&marks)) return false;
+    if(first==last && editable_head && run && to<=run->end && !strchr(s,'\n') &&
+       (*s || from>run->start || to<run->end) && ordinary_text_run(run->node) &&
+       (!mask || inherited==marks || cJSON_Compare(inherited,marks,true))) {
+        cJSON_Delete(marks);
+        if(!splice_text(run,from,to,s)) return false;
+        prune(d->root);
+        return true;
     }
+    if(!mask && inherited && !(marks=cJSON_Duplicate(inherited,true))) return false;
+    cJSON *head=editable_head?slice(a->node,0,from-a->info.start):cJSON_CreateArray();
+    cJSON *tail=editable_tail?slice(b->node,to-b->info.start,b->info.end-b->info.start):cJSON_CreateArray();
     if (!head || !tail) {
         cJSON_Delete(head);
         cJSON_Delete(tail);
+        cJSON_Delete(marks);
         return false;
     }
-    marks = cJSON_Duplicate(field(insertion_text(d,from,a->node),"marks"),true);
-    cJSON *parent = parent_of(d->root, a->node, 0);
+    cJSON *parent = a->parent_content;
     int idx = index_of(parent, a->node);
     if (!parent || idx < 0) {
         cJSON_Delete(head);
@@ -863,20 +1078,19 @@ static bool replace_inner(CeDocument *d, size_t from, size_t to, const char *s) 
         cJSON_Delete(marks);
         return false;
     }
-    cJSON *base = editable(a->node) ? cJSON_Duplicate(a->node, true) : paragraph();
+    cJSON *base = editable_head ? cJSON_Duplicate(a->node, true) : paragraph();
     if (!base) {
         cJSON_Delete(head);
         cJSON_Delete(tail);
         cJSON_Delete(marks);
         return false;
     }
-    for (size_t i = last + 1; i > first; i--) {
-        cJSON *n = d->blocks[i - 1].node, *p = parent_of(d->root, n, 0);
-        if (p)
-            cJSON_DeleteItemFromArray(p, index_of(p, n));
+    if(!set_owned(base,"content",head)) { cJSON_Delete(base); goto bad; }
+    for (size_t i = last; i > first; i--) {
+        Block *removed = &d->blocks[i];
+        cJSON_Delete(cJSON_DetachItemViaPointer(removed->parent_content, removed->node));
     }
-    set(base, "content", head);
-    cJSON_InsertItemInArray(parent, idx, base);
+    cJSON_ReplaceItemViaPointer(parent, a->node, base);
     const char *at = s, *nl;
     while (!istype(base, "codeBlock") && (nl = strchr(at, '\n'))) {
         if (!append_text(array(base), at, (size_t)(nl - at), marks))
@@ -894,7 +1108,9 @@ static bool replace_inner(CeDocument *d, size_t from, size_t to, const char *s) 
                 cJSON_Delete(next);
                 goto bad;
             }
-            set(next_item, "content", content);
+            if(!set_owned(next_item,"content",content)) {
+                cJSON_Delete(next_item); cJSON_Delete(next); goto bad;
+            }
             cJSON_AddItemToArray(content, next);
             while (cJSON_GetArraySize(parent) > idx + 1)
                 cJSON_AddItemToArray(content, cJSON_DetachItemFromArray(parent, idx + 1));
@@ -917,7 +1133,7 @@ bad:
     cJSON_Delete(marks);
     return false;
 }
-bool ce_document_replace(CeDocument *d, size_t a, size_t b, const char *s) {
+static bool replace_text(CeDocument *d,size_t a,size_t b,const char *s,unsigned mask,const CeStyle *style) {
     if (!d || !s)
         return false;
     if (a > b || !boundary(d, a) || !boundary(d, b) || !utf8(s))
@@ -925,7 +1141,15 @@ bool ce_document_replace(CeDocument *d, size_t a, size_t b, const char *s) {
     if (a == b && !*s)
         return true;
     char *old = begin(d);
-    return old && finish(d, old, replace_inner(d, a, b, s));
+    return old && finish(d, old, replace_inner(d, a, b, s,mask,style));
+}
+bool ce_document_replace(CeDocument *d, size_t a, size_t b, const char *s) {
+    return replace_text(d,a,b,s,0,NULL);
+}
+bool ce_document_insert_styled(CeDocument *d,size_t offset,const char *s,unsigned mask,const CeStyle *style) {
+    const unsigned known=CE_MARK_BOLD|CE_MARK_ITALIC|CE_MARK_UNDERLINE|CE_MARK_HIGHLIGHT|CE_MARK_COLOR|CE_MARK_LINK;
+    if((mask&~known) || (mask && !style)) return d && fail(d,"Invalid insertion style");
+    return replace_text(d,offset,offset,s,mask,style);
 }
 bool ce_document_insert(CeDocument *d, size_t p, const char *s) {
     return ce_document_replace(d, p, p, s);
@@ -951,30 +1175,35 @@ static const char *mark_type(CeMark m) {
         return NULL;
     }
 }
-static void change_mark(cJSON *n, CeMark m, const char *v, bool on) {
+static bool change_mark(cJSON *n, CeMark m, const char *v, bool on) {
     const char *t = mark_type(m);
     cJSON *a = field(n, "marks");
     if (!a) {
+        if(!on) return true;
         a = cJSON_CreateArray();
-        cJSON_AddItemToObject(n, "marks", a);
+        if(!set_owned(n,"marks",a)) return false;
     }
     for (int i = cJSON_GetArraySize(a) - 1; i >= 0; i--)
         if (istype(cJSON_GetArrayItem(a, i), t))
             cJSON_DeleteItemFromArray(a, i);
     if (on) {
         cJSON *j = node(t);
+        if(!j) return false;
         if (m == CE_MARK_COLOR || m == CE_MARK_HIGHLIGHT || m == CE_MARK_LINK) {
             cJSON *attrs = cJSON_CreateObject();
-            cJSON_AddStringToObject(attrs, m == CE_MARK_LINK ? "href" : "color",
+            if(!attrs || !cJSON_AddStringToObject(attrs, m == CE_MARK_LINK ? "href" : "color",
                                     v                        ? v
                                     : m == CE_MARK_HIGHLIGHT ? "#ffff00"
-                                                             : "");
-            cJSON_AddItemToObject(j, "attrs", attrs);
+                                                             : "")) {
+                cJSON_Delete(attrs); cJSON_Delete(j); return false;
+            }
+            if(!set_owned(j,"attrs",attrs)) { cJSON_Delete(j); return false; }
         }
-        cJSON_AddItemToArray(a, j);
+        if(!cJSON_AddItemToArray(a,j)) { cJSON_Delete(j); return false; }
     }
     if (!cJSON_GetArraySize(a))
         cJSON_DeleteItemFromObjectCaseSensitive(n, "marks");
+    return true;
 }
 static bool apply_style(CeDocument *d, size_t a, size_t b, CeMark m, const char *v, bool on,
                         bool clear) {
@@ -1001,25 +1230,24 @@ static bool apply_style(CeDocument *d, size_t a, size_t b, CeMark m, const char 
                hi = b < s->end ? b - s->start : s->end - s->start;
         const char *text = str(s->node, "text");
         cJSON *parts = cJSON_CreateArray();
+        if(!parts) return finish(d,old,false);
         size_t cuts[] = {0, lo, hi, s->end - s->start};
         for (int k = 0; k < 3; k++) {
             if (cuts[k] == cuts[k + 1])
                 continue;
             cJSON *part = cJSON_Duplicate(s->node, true);
             char *frag = copy_n(text + cuts[k], cuts[k + 1] - cuts[k]);
-            if (!part || !frag) {
-                cJSON_Delete(part);
-                free(frag);
-                cJSON_Delete(parts);
-                return finish(d, old, false);
-            }
-            setstr(part, "text", frag);
+            bool ok=part && frag && set_owned(part,"text",cJSON_CreateString(frag));
             free(frag);
-            if (k == 1) {
+            if (ok && k == 1) {
                 if (clear)
                     cJSON_DeleteItemFromObjectCaseSensitive(part, "marks");
                 else
-                    change_mark(part, m, v, on);
+                    ok=change_mark(part,m,v,on);
+            }
+            if(!ok) {
+                cJSON_Delete(part); cJSON_Delete(parts);
+                return finish(d,old,false);
             }
             cJSON_AddItemToArray(parts, part);
         }
@@ -1060,12 +1288,6 @@ typedef struct {
     ListEditRef *refs;
     size_t count, capacity, next_block, first_block, last_block, work;
 } ListEdit;
-static bool le_set(cJSON *obj, const char *key, cJSON *value) {
-    if (!value) return false;
-    cJSON_DeleteItemFromObjectCaseSensitive(obj,key);
-    if (cJSON_AddItemToObject(obj,key,value)) return true;
-    cJSON_Delete(value); return false;
-}
 static bool le_index(ListEdit *e, cJSON *n, size_t parent, unsigned depth) {
     if (++e->work > LE_MAX_WORK || depth > 128 || e->count >= LE_MAX_VALUES)
         return fail(e->doc,"List edit traversal limit exceeded");
@@ -1118,8 +1340,8 @@ static cJSON *le_shell(cJSON *source) {
     cJSON *out=cJSON_CreateObject(); if (!out) return NULL;
     cJSON *f;
     cJSON_ArrayForEach(f,source)
-        if (strcmp(f->string,"content") && !le_set(out,f->string,cJSON_Duplicate(f,true))) { cJSON_Delete(out); return NULL; }
-    if (!le_set(out,"content",cJSON_CreateArray())) { cJSON_Delete(out); return NULL; }
+        if (strcmp(f->string,"content") && !set_owned(out,f->string,cJSON_Duplicate(f,true))) { cJSON_Delete(out); return NULL; }
+    if (!set_owned(out,"content",cJSON_CreateArray())) { cJSON_Delete(out); return NULL; }
     return out;
 }
 static bool le_list_shape(CeDocument *d,cJSON *list) {
@@ -1140,11 +1362,11 @@ static bool le_change(ListEdit *e,size_t list_at,size_t first_at,size_t last_at,
         cJSON *previous=first->prev,*children=field(previous,"content"),*nested=children->child?children->child->prev:NULL;
         if (!nested || strcmp(type(nested),type(list))) {
             nested=node(type(list));
-            if (!nested || !le_set(nested,"content",cJSON_CreateArray())) { cJSON_Delete(nested); return false; }
+            if (!nested || !set_owned(nested,"content",cJSON_CreateArray())) { cJSON_Delete(nested); return false; }
             if (istype(list,"orderedList")) {
                 cJSON *attrs=cJSON_CreateObject();
-                if (!attrs || !le_set(attrs,"start",cJSON_CreateNumber(1))) { cJSON_Delete(attrs); cJSON_Delete(nested); return false; }
-                if (!le_set(nested,"attrs",attrs)) { cJSON_Delete(nested); return false; }
+                if (!attrs || !set_owned(attrs,"start",cJSON_CreateNumber(1))) { cJSON_Delete(attrs); cJSON_Delete(nested); return false; }
+                if (!set_owned(nested,"attrs",attrs)) { cJSON_Delete(nested); return false; }
             }
             cJSON_AddItemToArray(children,nested);
         } else if (!le_list_shape(d,nested)) return false;
@@ -1243,7 +1465,7 @@ static bool le_clear_marks(ListEdit *e,size_t a,size_t b) {
             if (cuts[k]==cuts[k+1]) continue;
             cJSON *part=cJSON_Duplicate(n,true); char *text=copy_n(str(n,"text")+cuts[k],cuts[k+1]-cuts[k]);
             if (!part || !text) { cJSON_Delete(part); free(text); return false; }
-            bool ok=le_set(part,"text",cJSON_CreateString(text)); free(text);
+            bool ok=set_owned(part,"text",cJSON_CreateString(text)); free(text);
             if (!ok) { cJSON_Delete(part); return false; }
             if (k==1) cJSON_DeleteItemFromObjectCaseSensitive(part,"marks");
             le_before(parent,n,part);
@@ -1268,7 +1490,7 @@ static bool le_edit(CeDocument *d,size_t a,size_t b,int direction,bool clear,boo
         for (size_t i=e.first_block;i<=e.last_block && i<candidate->nblocks;++i) {
             cJSON *n=candidate->blocks[i].node;
             if (!istype(n,"heading") && !istype(n,"paragraph")) continue;
-            if (istype(n,"heading") && !le_set(n,"type",cJSON_CreateString("paragraph"))) { ok=false; break; }
+            if (istype(n,"heading") && !set_owned(n,"type",cJSON_CreateString("paragraph"))) { ok=false; break; }
             cJSON *attrs=field(n,"attrs");
             cJSON_DeleteItemFromObjectCaseSensitive(attrs,"level");
             cJSON_DeleteItemFromObjectCaseSensitive(attrs,"textAlign");
@@ -1360,7 +1582,7 @@ bool ce_document_set_block(CeDocument *d, size_t a, size_t b, CeBlockKind k, uns
                 cJSON *list = container_of(d->root, item, 0);
                 if (!is_list(list))
                     return finish(d, old, fail(d, "List item has no list container"));
-                if (!le_set(list, "type", cJSON_CreateString(k == CE_BLOCK_BULLET ? "bulletList" : "orderedList")))
+                if (!set_owned(list, "type", cJSON_CreateString(k == CE_BLOCK_BULLET ? "bulletList" : "orderedList")))
                     return finish(d, old, false);
                 if (k == CE_BLOCK_BULLET)
                     cJSON_DeleteItemFromObjectCaseSensitive(field(list, "attrs"), "start");
@@ -1380,7 +1602,7 @@ bool ce_document_set_block(CeDocument *d, size_t a, size_t b, CeBlockKind k, uns
                 cJSON *li = node("listItem");
                 cJSON *content = li ? array(li) : NULL;
                 n = d->blocks[i++].node;
-                if (!content || !le_set(n, "type", cJSON_CreateString("paragraph"))) {
+                if (!content || !set_owned(n, "type", cJSON_CreateString("paragraph"))) {
                     cJSON_Delete(li);
                     cJSON_Delete(list);
                     return finish(d, old, false);
@@ -1426,14 +1648,37 @@ bool ce_document_set_block(CeDocument *d, size_t a, size_t b, CeBlockKind k, uns
     }
     return finish(d, old, true);
 }
-static CeDocument *writing_candidate(CeDocument *d) {
+static CeDocument *copy_tree(const CeDocument *d) {
     CeDocument *c=calloc(1,sizeof *c);
     if(c) c->root=cJSON_Duplicate(d->root,true);
-    if(!c || !c->root || !rebuild(c)) { ce_document_free(c); fail(d,"Out of memory"); return NULL; }
+    if(!c || !c->root || !rebuild(c)) { ce_document_free(c); return NULL; }
+    return c;
+}
+CeDocument *ce_document_copy(const CeDocument *d) {
+    if(!d) return NULL;
+    CeDocument *c=copy_tree(d);
+    if(!c) return NULL;
+    c->saved=ce_document_export_json(d);
+    if(!c->saved) { ce_document_free(c); return NULL; }
+    if(d->indexed_snapshot && c->nblocks==d->nblocks) {
+        for(size_t i=0;i<d->nblocks;i++) {
+            c->blocks[i].json_start=d->blocks[i].json_start;
+            c->blocks[i].json_end=d->blocks[i].json_end;
+        }
+        c->indexed_snapshot=true;
+    }
+    content_changed(c);
+    return c;
+}
+static CeDocument *writing_candidate(CeDocument *d) {
+    CeDocument *c=copy_tree(d);
+    if(!c) fail(d,"Out of memory");
     return c;
 }
 static bool writing_commit(CeDocument *d,CeDocument *c,bool ok) {
-    char *json=ok?ce_document_export_json(c):NULL;
+    /* Writing transforms can adjust the private tree after a nested edit
+     * captured its snapshot (for example an ordered list's start number). */
+    char *json=ok?print_owned(c->root):NULL;
     if(!ok && *c->error) fail(d,c->error);
     if(ok && !json) fail(d,"Out of memory");
     if(json) ok=ce_document_apply_json(d,json); else ok=false;
@@ -1455,8 +1700,8 @@ bool ce_document_set_writing_block(CeDocument *d,size_t offset,CeBlockKind kind,
         if(ok && kind==CE_BLOCK_ORDERED) {
             cJSON *item=list_item(c,c->blocks[block_index(c,offset)].node),*list=container_of(c->root,item,0);
             cJSON *attrs=field(list,"attrs");
-            if(!attrs) { attrs=cJSON_CreateObject(); ok=attrs && le_set(list,"attrs",attrs); }
-            if(ok) ok=le_set(attrs,"start",cJSON_CreateNumber(list_start));
+            if(!attrs) { attrs=cJSON_CreateObject(); ok=attrs && set_owned(list,"attrs",attrs); }
+            if(ok) ok=set_owned(attrs,"start",cJSON_CreateNumber(list_start));
         }
     } else if(ok && kind==CE_BLOCK_QUOTE) {
         cJSON *parent=parent_of(c->root,n,0),*quote=node("blockquote"),*content=quote?array(quote):NULL;
@@ -1470,11 +1715,11 @@ bool ce_document_set_writing_block(CeDocument *d,size_t offset,CeBlockKind kind,
         if(!ok) cJSON_Delete(quote);
     } else if(ok) {
         if(kind==CE_BLOCK_RULE && c->blocks[bi].info.start!=c->blocks[bi].info.end) ok=fail(c,"Rule conversion requires empty text");
-        if(ok) ok=le_set(n,"type",cJSON_CreateString(kind==CE_BLOCK_CODE?"codeBlock":"horizontalRule"));
+        if(ok) ok=set_owned(n,"type",cJSON_CreateString(kind==CE_BLOCK_CODE?"codeBlock":"horizontalRule"));
         if(ok && kind==CE_BLOCK_CODE && language && *language) {
             cJSON *attrs=field(n,"attrs");
-            if(!attrs) { attrs=cJSON_CreateObject(); ok=attrs && le_set(n,"attrs",attrs); }
-            if(ok) ok=le_set(attrs,"language",cJSON_CreateString(language));
+            if(!attrs) { attrs=cJSON_CreateObject(); ok=attrs && set_owned(n,"attrs",attrs); }
+            if(ok) ok=set_owned(attrs,"language",cJSON_CreateString(language));
         }
         if(ok && kind==CE_BLOCK_RULE) cJSON_DeleteItemFromObjectCaseSensitive(n,"content");
     }
@@ -2035,7 +2280,6 @@ static bool html_inlines(CeDocument *d, cJSON *h, cJSON *out, cJSON *marks, unsi
 static const char *citation_keys[] = {"citationId", "endnoteNumber", "itemKey", "itemUri",
                                       "pdfUri",     "title",         "author",  "year",
                                       "citeKey",    "page",          "note"};
-static bool keys_supported(cJSON *obj, const char *allowed);
 /* A document wrapper may only occupy the sole meaningful top-level position.
  * html/body shells and surrounding whitespace are transparent. The full walk
  * also rejects hidden nested wrappers inside atomic nodes whose content is
@@ -2366,41 +2610,20 @@ bool ce_document_import(CeDocument *d, const char *data, CeFormat f, char *error
             cJSON_Delete(blank); cJSON_Delete(r); fail(d, "Out of memory"); goto bad;
         }
     }
-    CeDocument temp = {0};
-    temp.root = r;
+    CeDocument temp = {.root=r};
     if (!rebuild(&temp)) {
-        cJSON_Delete(r);
-        free(temp.text.p);
-        free(temp.spans);
-        free(temp.blocks);
+        free_content(&temp);
         fail(d, "Unable to build document index");
         goto bad;
     }
-    char *saved = print_owned(r);
-    if (!saved) {
-        cJSON_Delete(r);
-        free(temp.text.p); free(temp.spans); free(temp.blocks);
+    temp.saved=print_snapshot(&temp);
+    if (!temp.saved) {
+        free_content(&temp);
         fail(d, "Unable to prepare imported document savepoint");
         goto bad;
     }
-    cJSON_Delete(d->root);
-    free(d->text.p);
-    free(d->spans);
-    free(d->blocks);
-    d->root = r;
-    d->text = temp.text;
-    d->spans = temp.spans;
-    d->nspans = temp.nspans;
-    d->cspans = temp.cspans;
-    d->blocks = temp.blocks;
-    d->nblocks = temp.nblocks;
-    d->cblocks = temp.cblocks;
-    clear_stack(d->undo, &d->nundo);
-    clear_stack(d->redo, &d->nredo);
-    free(d->saved);
-    d->saved = saved;
-    d->modified = false;
-    content_changed(d); d->last_edit_revision=0;
+    ce_document_take_import(d,&temp);
+    free_content(&temp);
     if (error && cap)
         *error = 0;
     return true;
@@ -2492,11 +2715,8 @@ static bool html_export(CeDocument *d, cJSON *n, Buffer *b, unsigned depth) {
         cJSON_ArrayForEach (m, marks) {
             const char *mt = type(m);
             cJSON *a = field(m, "attrs");
-            const char *known_mark = !strcmp(mt, "link") ? "href|target|rel|class"
-                                     : (!strcmp(mt, "highlight") || !strcmp(mt, "textStyle"))
-                                         ? "color"
-                                         : "";
-            if (!keys_supported(m, "type|attrs") || !keys_supported(a, known_mark))
+            const char *known_mark = mark_attributes(mt);
+            if (!keys_supported(m, "type|attrs") || !keys_supported(a, known_mark?known_mark:""))
                 return fail(d, "Additional mark attributes require JSON export to avoid data loss");
             if (!strcmp(mt, "bold"))
                 adds(b, "<strong>");
@@ -2666,4 +2886,13 @@ char *ce_document_export_html(CeDocument *d) {
     if (!b.p)
         adds(&b, "");
     return b.p;
+}
+const cJSON *ce_document_root(const CeDocument *doc) {
+    return doc?doc->root:NULL;
+}
+const cJSON *ce_document_strict_root(const CeDocument *doc) {
+    return doc && ce_csl_json_validate_tree_strict(doc->root)?doc->root:NULL;
+}
+const cJSON *ce_document_block_node(const CeDocument *doc,size_t index) {
+    return doc && index<doc->nblocks?doc->blocks[index].node:NULL;
 }

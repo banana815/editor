@@ -634,6 +634,47 @@ try {
     await checkSentenceFocus({cdp,evaluate,rendered,reload,activeArticle,until,key,tap,chooseTool,
         durable,raw,screenshot,proof,pass});
     await checkSelectSentence({cdp,evaluate,rendered,reload,activeArticle,key,tap,click,saved,durable,screenshot,pass,proof});
+
+    const typingRoot='.notelab-restored/harbour-typing',typingTitle='港湾观察',typingPath='/notes/'+typingRoot+'/'+typingTitle+'.json';
+    const notebook=documentFor('河岸记录。');
+    await evaluate(`new Promise((resolve,reject)=>{FS.mkdirTree(${JSON.stringify('/notes/'+typingRoot)});
+        FS.writeFile(${JSON.stringify(typingPath)},${JSON.stringify(JSON.stringify(notebook))});
+        FS.writeFile('/notes/.notelab-recovery/active.txt',${JSON.stringify(typingRoot)});
+        FS.syncfs(false,e=>e?reject(e):resolve());})`);
+    await reload();await activeArticle(typingTitle);await key('End','End',35,2);await key('Enter','Enter',13);
+    const runs=[{type:'text',text:'清晨 Tide。'},{type:'text',text:'船已靠岸。',marks:[{type:'bold'}]},
+        {type:'text',text:'风停了。'},{type:'text',text:'归航。',marks:[{type:'italic'}]}];
+    const shortcuts={bold:['b','KeyB',66],italic:['i','KeyI',73]};
+    for(const run of runs){
+        const toggle=shortcuts[run.marks?.[0].type];
+        if(toggle)await key(...toggle,2);
+        for(const char of run.text){await cdp('Input.insertText',{text:char});await rendered();}
+        if(toggle)await key(...toggle,2);
+    }
+    const typedDocumentFor=content=>({...notebook,content:[...notebook.content,{type:'paragraph',content}]});
+    const typedText=treeText(notebook)+runs.map(run=>run.text).join('');
+    await saved(typingPath,typedText);
+    const typedBytes=await durable(typingPath);
+    assert.deepEqual(JSON.parse(typedBytes),typedDocumentFor(runs));
+    const undoDocument=typedDocumentFor(runs.slice(0,-1));
+    await key('z','KeyZ',90,2);await saved(typingPath,treeText(undoDocument));
+    assert.deepEqual(JSON.parse(await durable(typingPath)),undoDocument,'one undo removes the final italic typing group');
+    await key('z','KeyZ',90,10);await saved(typingPath,typedText);assert.equal(await durable(typingPath),typedBytes);
+    await reload();await activeArticle(typingTitle);assert.equal(await raw(typingPath),typedBytes);
+    pass('Typing Chinese and English one character at a time preserves compact plain, bold and italic runs through undo, redo and durable reload');
+
+    const arrow=(right,extend=false)=>key(right?'ArrowRight':'ArrowLeft',right?'ArrowRight':'ArrowLeft',right?39:37,extend?8:0);
+    for(const forward of [true,false])for(const right of [false,true]){
+        await key('Home','Home',36,2);
+        for(let i=0;i<(forward?1:4);i++)await arrow(true);
+        for(let i=0;i<3;i++)await arrow(forward,true);
+        await arrow(right);await cdp('Input.insertText',{text:'校'});
+        const start=right?'河岸记录校。':'河校岸记录。';
+        await saved(typingPath,typedText.replace('河岸记录。',start));
+        await key('z','KeyZ',90,2);await saved(typingPath,typedText);
+        assert.equal(await durable(typingPath),typedBytes,'undo restores the same rich document after collapsing the selection');
+    }
+    pass('Left and Right collapse either direction of a three-character Chinese selection to the corresponding edge before typing');
     assert.deepEqual(exceptions,[]);assert.deepEqual(dialogs,[]);
     assert.deepEqual(await hashes(),proof.artifacts);proof.completed=new Date().toISOString();
     await writeFile(join(build,'browser-writing-proof.json'),JSON.stringify(proof,null,2));

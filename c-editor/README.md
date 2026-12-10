@@ -33,6 +33,10 @@ On high-density displays, text is rasterized for the actual output scale up
 to 3×. Changing screens keeps the writing column, selection and click targets
 in window points. This also applies to toolbar labels and IME candidate text
 drawn by the editor.
+Horizontal arrows and Shift+arrow selections follow the glyph clusters of the
+displayed manuscript. Ctrl/Alt+Left or Right moves by word within the current
+paragraph, including consecutive Chinese characters. Double-click selects
+the same kind of word.
 
 - **工具** opens a palette over the article and keeps the current selection and
   scroll position. Choose **文字** for text formatting, **段落** for paragraph
@@ -69,6 +73,12 @@ drawn by the editor.
   Ctrl/Cmd+Shift+L opens keyboard navigation. Use the arrow keys, Page Up/Down,
   or Home/End to move the highlight between candidate rows. Enter opens the selected article,
   and Escape returns to the manuscript at the previous reading position.
+  In the manuscript, Ctrl/Cmd+Alt+Up or Down opens the previous or next article
+  in the same filtered order, including pinned drafts. Both shortcuts work in
+  focus mode. At either end of the list the current manuscript stays open.
+  If the selected manuscript cannot be loaded, the editor keeps the current
+  selection and undo history. In long manuscripts, italic text is rasterized
+  as it enters the viewport and reused when you scroll back.
 - Select a passage and choose **工具 → 文章 → 选区另存为文章** to save it as
   a separate editable JSON article. Enter a new title or accept the suggested
   filename. The new draft keeps the selected formatting, the source folder,
@@ -172,6 +182,7 @@ drawn by the editor.
 | Navigate article search results | Up/Down, Page Up/Down or Home/End; Enter opens the selected match |
 | Replace next / replace all | Ctrl/Cmd+H / Ctrl/Cmd+Shift+H |
 | Quick open by article title | Ctrl/Cmd+P |
+| Open the previous / next article in the current list | Ctrl/Cmd+Alt+Up / Down |
 | Return to an earlier visit / move forward | Ctrl/Cmd+`[` / Ctrl/Cmd+`]` |
 | Search all article bodies | Ctrl/Cmd+Shift+P |
 | Article management | Ctrl/Cmd+Shift+M |

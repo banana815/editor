@@ -76,6 +76,23 @@ static void article_list_tick(App *a) {
     if(nav->keyboard && !a->persistence_error) article_list_open(a,nav->selected);
 }
 
+static bool article_adjacent_event(App *a,const SDL_Event *e) {
+    if(e->type!=SDL_EVENT_KEY_DOWN || (e->key.key!=SDLK_UP && e->key.key!=SDLK_DOWN) ||
+       !a->active || !a->edit->has_focus) return false;
+    SDL_Keymod mod=e->key.mod;
+    bool ctrl=(mod&SDL_KMOD_CTRL)!=0,gui=(mod&SDL_KMOD_GUI)!=0;
+    if(ctrl==gui || !(mod&SDL_KMOD_ALT) || (mod&(SDL_KMOD_SHIFT|SDL_KMOD_MODE|SDL_KMOD_LEVEL5))) return false;
+    if(e->key.repeat || !article_switch_available(a) || article_switch_blocked(a)) return true;
+    size_t row=article_find_row(&a->files,a->visible_files,a->visible_count,a->active);
+    if(row==SIZE_MAX) return true;
+    bool next=e->key.key==SDLK_DOWN;
+    if(next?row+1<a->visible_count:row>0) {
+        size_t target=next?row+1:row-1;
+        article_switch_request(a,next?1:-1,a->files.names[a->visible_files[target].file]);
+    }
+    return true;
+}
+
 static bool article_list_event(App *a,const SDL_Event *e) {
     ArticleNavigation *nav=&a->article_nav;
     if(!nav->keyboard) return false;

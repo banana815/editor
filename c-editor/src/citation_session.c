@@ -1,4 +1,5 @@
 #include "citation_session.h"
+#include "document_internal.h"
 #include "csl_json.h"
 #include "cJSON.h"
 #include <stdio.h>
@@ -15,14 +16,6 @@ static bool problem(char *error,size_t capacity,const char *message) {
     if(error && capacity) snprintf(error,capacity,"%s",message);
     return false;
 }
-static cJSON *document_tree(const CeDocument *document,char *error,size_t capacity) {
-    char *json=ce_document_export_json(document);
-    cJSON *tree=NULL;
-    if(!json) { problem(error,capacity,"Cannot copy document for citation processing"); return NULL; }
-    bool ok=ce_csl_json_parse_strict(json,strlen(json),&tree,error,capacity);
-    free(json);
-    return ok?tree:NULL;
-}
 static bool profile_name(const char *name,CeCitationProfile *profile) {
     if(!strcmp(name,"apa")) *profile=CE_CITATION_PROFILE_APA;
     else if(!strcmp(name,"ieee")) *profile=CE_CITATION_PROFILE_IEEE;
@@ -32,11 +25,12 @@ static bool profile_name(const char *name,CeCitationProfile *profile) {
 }
 static bool selection(const CeDocument *document,const CeCitationProfile *override,
     CeCitationProfile *profile,char locale[6],char *error,size_t capacity) {
-    cJSON *tree=document_tree(document,error,capacity);
-    if(!tree) return false;
-    cJSON *attrs=cJSON_GetObjectItemCaseSensitive(tree,"attrs");
-    cJSON *setting=cJSON_GetObjectItemCaseSensitive(attrs,"citationProfile");
-    cJSON *language=cJSON_GetObjectItemCaseSensitive(attrs,"citationLocale");
+    const cJSON *tree=ce_document_strict_root(document);
+    if(!tree) return problem(error,capacity,"Invalid or oversized citation document");
+    if(error && capacity) *error=0;
+    const cJSON *attrs=cJSON_GetObjectItemCaseSensitive(tree,"attrs");
+    const cJSON *setting=cJSON_GetObjectItemCaseSensitive(attrs,"citationProfile");
+    const cJSON *language=cJSON_GetObjectItemCaseSensitive(attrs,"citationLocale");
     *profile=CE_CITATION_PROFILE_APA; locale[0]='\0';
     bool ok=true;
     if(override) {
@@ -50,14 +44,12 @@ static bool selection(const CeDocument *document,const CeCitationProfile *overri
         for(size_t i=0;ok && i<ce_document_block_count(document);i++) {
             CeBlockInfo block;
             if(!ce_document_block_info(document,i,&block) || block.kind!=CE_BLOCK_ENDNOTES) continue;
-            char *json=ce_document_block_json(document,i);
-            cJSON *node=json?cJSON_Parse(json):NULL;
-            cJSON *a=cJSON_GetObjectItemCaseSensitive(node,"attrs");
-            cJSON *value=cJSON_GetObjectItemCaseSensitive(a,"style");
-            if(!node) ok=problem(error,capacity,"Cannot read legacy citation settings");
-            else if(value && (!cJSON_IsString(value) || !profile_name(value->valuestring,profile)))
+            const cJSON *node=ce_document_block_node(document,i);
+            const cJSON *a=cJSON_GetObjectItemCaseSensitive(node,"attrs");
+            const cJSON *value=cJSON_GetObjectItemCaseSensitive(a,"style");
+            if(value && (!cJSON_IsString(value) || !profile_name(value->valuestring,profile)))
                 ok=problem(error,capacity,"Unsupported legacy citation style");
-            cJSON_Delete(node); free(json); break;
+            break;
         }
     }
     if(ok && language) {
@@ -66,7 +58,6 @@ static bool selection(const CeDocument *document,const CeCitationProfile *overri
             ok=problem(error,capacity,"Unsupported document citation locale");
         else memcpy(locale,language->valuestring,6);
     }
-    cJSON_Delete(tree);
     return ok;
 }
 bool ce_citation_document_settings(const CeDocument *document,CeCitationProfile *profile,
@@ -94,11 +85,19 @@ const CeCitationPrepared *ce_citation_session_prepared(const CeCitationSession *
 bool ce_citation_session_build(const CeDocument *document,const CeZoteroLibrary *library,
     const CeCitationProfile *override,CeCitationSession **out,char *error,size_t capacity) {
     if(!document || !out) return problem(error,capacity,"Invalid citation session input");
+    CeCitationProfile profile;
+    char locale[6]={0};
+    if(!selection(document,override,&profile,locale,error,capacity)) return false;
+    CeCitationProcessOptions options={override!=NULL};
+    /* The embedded style and its locale are immutable. History restores
+     * still evaluate the current sources and replace all prepared output. */
+    if(*out && (*out)->profile==profile && !strcmp((*out)->locale,locale))
+        return ce_citations_prepare(document,(*out)->style,library,&options,&(*out)->prepared,error,capacity);
     CeCitationSession *next=calloc(1,sizeof *next);
     if(!next) return problem(error,capacity,"Out of memory preparing citation session");
-    CeCitationProcessOptions options={override!=NULL};
-    bool ok=selection(document,override,&next->profile,next->locale,error,capacity) &&
-        ce_citation_style_load(next->profile,*next->locale?next->locale:NULL,NULL,&next->style,error,capacity) &&
+    next->profile=profile;
+    memcpy(next->locale,locale,sizeof locale);
+    bool ok=ce_citation_style_load(profile,*locale?locale:NULL,NULL,&next->style,error,capacity) &&
         ce_citations_prepare(document,next->style,library,&options,&next->prepared,error,capacity);
     if(!ok) { ce_citation_session_free(next); return false; }
     CeCitationSession *previous=*out; *out=next; ce_citation_session_free(previous);
@@ -117,13 +116,12 @@ static size_t next_atom(const CeDocument *document,size_t i) {
 /* Conservative fallback only: do not let a processing failure hide a changed
  * source, deleted section, profile switch or unrecognized citation attribute. */
 static bool same_unprocessed_sources(const CeDocument *a,const CeDocument *b) {
-    char error[128];
-    cJSON *x=document_tree(a,error,sizeof error),*y=document_tree(b,error,sizeof error);
-    cJSON *xa=cJSON_GetObjectItemCaseSensitive(x,"attrs"),*ya=cJSON_GetObjectItemCaseSensitive(y,"attrs");
+    const cJSON *x=ce_document_strict_root(a),*y=ce_document_strict_root(b);
+    if(!x || !y) return false;
+    const cJSON *xa=cJSON_GetObjectItemCaseSensitive(x,"attrs"),*ya=cJSON_GetObjectItemCaseSensitive(y,"attrs");
     char *ax=xa?ce_csl_json_print_exact(xa):NULL,*ay=ya?ce_csl_json_print_exact(ya):NULL;
-    bool same=x && y && ((!xa && !ya) || (ax && ay && !strcmp(ax,ay)));
+    bool same=(!xa && !ya) || (ax && ay && !strcmp(ax,ay));
     cJSON_free(ax); cJSON_free(ay);
-    cJSON_Delete(x); cJSON_Delete(y);
     for(size_t i=0,j=0;same;) {
         i=next_atom(a,i); j=next_atom(b,j);
         if(i==ce_document_block_count(a) || j==ce_document_block_count(b))
@@ -157,8 +155,8 @@ static bool same_canonical_section(const CeDocument *a,const CeDocument *b,bool 
     bool same=x && y && !strcmp(x,y);
     free(x); free(y); return same;
 }
-bool ce_citation_session_apply(CeCitationSession **session,CeDocument *live,
-    const CeDocument *candidate,const CeZoteroLibrary *library,
+static bool apply_edit(CeCitationSession **session,CeDocument *live,
+    const CeDocument *candidate,CeDocument *owned,const CeZoteroLibrary *library,
     const CeCitationProfile *override,bool force,char *error,size_t capacity) {
     if(!session || !live || !candidate || live==candidate)
         return problem(error,capacity,"Citation edits require a private candidate document");
@@ -172,6 +170,8 @@ bool ce_citation_session_apply(CeCitationSession **session,CeDocument *live,
             same_canonical_section(live,candidate,ce_citation_prepared_bibliography((*session)->prepared)!=NULL);
     }
     if(reuse || (!*session && !force && !override && same_unprocessed_sources(live,candidate))) {
+        if(owned)
+            return ce_document_commit_candidate(live,owned) || problem(error,capacity,ce_document_error(live));
         char *json=ce_document_export_json(candidate);
         bool ok=apply_json(live,json,error,capacity); free(json);
         return ok;
@@ -183,6 +183,18 @@ bool ce_citation_session_apply(CeCitationSession **session,CeDocument *live,
     }
     CeCitationSession *previous=*session; *session=next; ce_citation_session_free(previous);
     return true;
+}
+bool ce_citation_session_apply(CeCitationSession **session,CeDocument *live,
+    const CeDocument *candidate,const CeZoteroLibrary *library,
+    const CeCitationProfile *override,bool force,char *error,size_t capacity) {
+    return apply_edit(session,live,candidate,NULL,library,override,force,error,capacity);
+}
+bool ce_citation_session_apply_owned(CeCitationSession **session,CeDocument *live,
+    CeDocument *candidate,const CeZoteroLibrary *library,
+    const CeCitationProfile *override,bool force,char *error,size_t capacity) {
+    bool ok=apply_edit(session,live,candidate,candidate,library,override,force,error,capacity);
+    if(candidate!=live) ce_document_free(candidate);
+    return ok;
 }
 bool ce_citation_session_snapshot(const CeCitationSession *session,const CeDocument *document,
     const CeZoteroLibrary *library,CeCitationPrepared **out,char *error,size_t capacity) {

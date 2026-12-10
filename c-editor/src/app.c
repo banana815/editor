@@ -46,6 +46,7 @@
 #include "touch_gesture.h"
 #include "editor_clipboard.h"
 #include "document_slice.h"
+#include "document_internal.h"
 #include "editbox.h"
 #include <limits.h>
 #include <stdio.h>
@@ -154,8 +155,11 @@ typedef struct {
     bool list_goal_available;
     char list_goal_folder[256],list_goal_error[256];
     CeArticleHistory history;
-    int history_direction;
-    uint64_t history_revision;
+    struct {
+        int direction;
+        uint64_t revision;
+        char target[256]; /* Empty for back/forward through visit history. */
+    } article_switch;
     CeAppearanceStore appearance;
     CeWritingPosition before_ime,reflow_anchor;
     uint64_t reflow_revision,reflow_session;
@@ -411,21 +415,20 @@ static void citation_diagnostics(App *a) {
     SDL_strlcpy(a->citation_warning,warning,sizeof a->citation_warning);
 }
 static CeDocument *edit_candidate(App *a) {
-    char *json=ce_document_export_json(a->doc);
-    CeDocument *candidate=ce_document_new();
-    SDL_strlcpy(a->edit_error,"内存不足，原文保持不变",sizeof a->edit_error);
-    bool ok=json && candidate && ce_document_import(candidate,json,CE_FORMAT_JSON,a->edit_error,sizeof a->edit_error);
-    free(json);
-    if(!ok) { ce_document_free(candidate); return NULL; }
+    CeDocument *candidate=ce_document_copy(a->doc);
+    if(!candidate) SDL_strlcpy(a->edit_error,"内存不足，原文保持不变",sizeof a->edit_error);
+    else a->edit_error[0]=0;
     return candidate;
 }
 static bool edit_commit(App *a,CeDocument *candidate,bool changed,
     const CeCitationProfile *override,bool force) {
     if(!candidate) return false;
-    if(!changed) SDL_strlcpy(a->edit_error,ce_document_error(candidate),sizeof a->edit_error);
-    bool ok=changed && ce_citation_session_apply(&a->citation_session,a->doc,candidate,
+    if(!changed) {
+        SDL_strlcpy(a->edit_error,ce_document_error(candidate),sizeof a->edit_error);
+        ce_document_free(candidate); return false;
+    }
+    bool ok=ce_citation_session_apply_owned(&a->citation_session,a->doc,candidate,
         &a->library.library,override,force,a->edit_error,sizeof a->edit_error);
-    ce_document_free(candidate);
     if(ok) {
         ++a->citation_revision;
         if(a->citation_session) {
@@ -435,24 +438,19 @@ static bool edit_commit(App *a,CeDocument *candidate,bool changed,
     }
     return ok;
 }
+static bool has_typing_style(const App *a,size_t start,size_t end,const char *text) {
+    return a->typing_mask && a->typing_revision==a->citation_revision &&
+        start==end && start==a->typing_anchor && *text;
+}
+static bool replace_input(const App *a,CeDocument *doc,size_t start,size_t end,const char *text,bool pending) {
+    if(!pending) return ce_document_replace(doc,start,end,text);
+    CeStyle style={a->typing_enabled,a->typing_color,a->typing_highlight,a->typing_link};
+    return ce_document_insert_styled(doc,start,text,a->typing_mask,&style);
+}
 static bool edit_replace(App *a,size_t start,size_t end,const char *text) {
     CeDocument *candidate=edit_candidate(a);
-    bool pending=a->typing_mask && a->typing_revision==a->citation_revision &&
-        start==end && start==a->typing_anchor && *text;
-    bool changed=candidate && ce_document_replace(candidate,start,end,text);
-    if(changed && pending) {
-        const char *before=ce_document_text(a->doc),*after=ce_document_text(candidate);
-        size_t old_size=strlen(before),new_size=strlen(after),prefix=0,suffix=0;
-        while(prefix<start && prefix<new_size && before[prefix]==after[prefix]) ++prefix;
-        while(suffix<old_size-end && suffix<new_size-prefix &&
-            before[old_size-suffix-1]==after[new_size-suffix-1]) ++suffix;
-        for(unsigned mark=CE_MARK_BOLD;changed && mark<=CE_MARK_LINK;mark<<=1) {
-            if(!(a->typing_mask&mark)) continue;
-            const char *value=mark==CE_MARK_COLOR?a->typing_color:mark==CE_MARK_HIGHLIGHT?a->typing_highlight:
-                mark==CE_MARK_LINK?a->typing_link:NULL;
-            changed=ce_document_style(candidate,prefix,new_size-suffix,(CeMark)mark,value,(a->typing_enabled&mark)!=0);
-        }
-    }
+    bool pending=has_typing_style(a,start,end,text);
+    bool changed=candidate && replace_input(a,candidate,start,end,text,pending);
     bool ok=edit_commit(a,candidate,changed,NULL,false);
     if(ok && pending) { a->typing_revision=a->citation_revision; a->typing_anchor=start+strlen(text); }
     return ok;
@@ -496,11 +494,10 @@ static bool edit_move(App *a,size_t from,size_t to,size_t *offset) {
     return ok;
 }
 static void citation_refresh(App *a) {
-    CeCitationSession *next=NULL;
-    bool ok=ce_citation_session_build(a->doc,&a->library.library,NULL,&next,
+    bool ok=ce_citation_session_build(a->doc,&a->library.library,NULL,&a->citation_session,
         a->citation_warning,sizeof a->citation_warning);
-    ce_citation_session_free(a->citation_session); a->citation_session=next;
-    if(ok) { a->citation_style=ce_citation_session_profile(next); citation_diagnostics(a); }
+    if(ok) { a->citation_style=ce_citation_session_profile(a->citation_session); citation_diagnostics(a); }
+    else { ce_citation_session_free(a->citation_session); a->citation_session=NULL; }
     ++a->citation_revision;
     if(!ok) message(a,a->citation_warning);
 }
@@ -643,19 +640,28 @@ static bool refresh_files(App *a) {
     }
     return true;
 }
-static void sync_view(App *a) {
+static void view_text_changed(App *a) {
     a->rich_dirty = true;
     a->stats_valid = false;
     a->article_stats_valid = false;
     platform_web_input_cancel();
-    const char *text = ce_document_text(a->doc);
-    EditBox_SetText(a->edit, text);
-    if ((size_t)a->edit->cursor > strlen(text)) a->edit->cursor = (int)strlen(text);
-    while (a->edit->cursor > 0 && ((unsigned char)text[a->edit->cursor] & 0xc0) == 0x80) --a->edit->cursor;
-    a->edit->highlight1 = a->edit->highlight2 = -1;
-    a->edit->composition_length = 0;
-    a->edit->composition_cursor_length = 0;
     update_title(a);
+}
+static bool sync_view(App *a) {
+    bool synced=EditBox_SetText(a->edit,ce_document_text(a->doc));
+    view_text_changed(a);
+    return synced;
+}
+/* Prefer the unchanged suffix, so a caret at the edge of an insertion
+ * follows that insertion through undo and redo. */
+static bool map_text_anchor(const char *before,size_t old_length,const char *after,size_t length,size_t *offset) {
+    if(*offset>old_length) return false;
+    size_t tail=old_length-*offset;
+    if(tail<=length && !memcmp(before+*offset,after+length-tail,tail)) {
+        *offset=length-tail;
+        return true;
+    }
+    return *offset<=length && !memcmp(before,after,*offset);
 }
 static void picker_save_failed(App *a,const char *error) {
     if(a->picker_pending) {
@@ -732,17 +738,22 @@ static bool load_stored_note(App *a,const char *name,int step,NoteResult *read_s
     CeDocument *candidate=ce_document_new();
     bool ok = candidate && ce_document_import(candidate, data, CE_FORMAT_AUTO, error, sizeof(error));
     note_store_free(data);
-    char *original=ok?ce_document_export_json(candidate):NULL;
-    if(ok && !original) SDL_strlcpy(error,"内存不足，未打开笔记",sizeof error);
     CeCitationSession *next_session=NULL;
     char citation_warning[512]="";
-    bool processed=ok && original && ce_citation_session_build(candidate,&a->library.library,NULL,
+    bool processed=ok && ce_citation_session_build(candidate,&a->library.library,NULL,
         &next_session,citation_warning,sizeof citation_warning);
-    const char *replacement=processed?ce_citation_prepared_json(ce_citation_session_prepared(next_session)):original;
-    if(ok && original && replacement) position_record(a);
-    ok=ok && original && replacement && ce_document_import(a->doc,replacement,CE_FORMAT_JSON,error,sizeof error);
-    bool normalized=ok && processed && strcmp(original,replacement)!=0;
-    free(original); ce_document_free(candidate);
+    const char *replacement=ce_citation_prepared_json(ce_citation_session_prepared(next_session));
+    bool normalized=processed && strcmp(ce_document_cached_json(candidate),replacement)!=0;
+    if(normalized) ok=ce_document_import(candidate,replacement,CE_FORMAT_JSON,error,sizeof error);
+    if(ok) {
+        position_record(a);
+        /* The widget can fail to allocate its new string. Set it before the
+         * allocation-free model transfer so typing can never enter the old view. */
+        ok=EditBox_SetText(a->edit,ce_document_text(candidate));
+        if(ok) ce_document_take_import(a->doc,candidate);
+        else SDL_strlcpy(error,"无法显示文章，当前稿件保持不变",sizeof error);
+    }
+    ce_document_free(candidate);
     if (!ok) { ce_citation_session_free(next_session); free(next_name); message(a, error); return false; }
     ce_citation_session_free(a->citation_session); a->citation_session=next_session;
     a->citation_normalized_pending=normalized;
@@ -754,7 +765,7 @@ static bool load_stored_note(App *a,const char *name,int step,NoteResult *read_s
         a->previous_article=a->active;
     } else free(a->active);
     a->active = next_name;
-    a->history_direction=0;
+    a->article_switch.direction=0;
     if(!step || !ce_history_commit(&a->history,step,next_name))
         ce_history_visit(&a->history,next_name);
     a->excerpts.complete=false;
@@ -763,7 +774,7 @@ static bool load_stored_note(App *a,const char *name,int step,NoteResult *read_s
     a->scroll = 0; a->scroll_manual=false;
     a->edit->cursor = 0; a->edit->cursor_trailing=false;
     a->edit->highlight1 = a->edit->highlight2 = -1;
-    sync_view(a);
+    view_text_changed(a);
     if(a->prompt_mode!=PROMPT_PICKER) EditBox_SetFocus(a->edit,true);
     if (a->width < 700) a->sidebar = false;
     position_enter(a);
@@ -961,7 +972,7 @@ static void commit_prompt_value(App *a) {
         if(!ce_writing_trash_note(&a->writing_store,&a->store,a->active,(int64_t)time(NULL))) { message(a,a->writing_store.error); return; }
         ce_positions_forget(&a->positions,a->active);
         ce_history_forget(&a->history,a->active);
-        a->history_direction=0;
+        a->article_switch.direction=0;
         position_write(a);
         preview_reset(a);
         free(a->active); a->active = NULL;
@@ -1181,8 +1192,18 @@ static void action(App *a, Action which) {
         case ACT_SAVE:
             if(save_document(a)) { position_record(a); platform_persist_preferences(position_write(a)); }
             break;
-        case ACT_UNDO: if (ce_document_undo(a->doc)) { citation_refresh(a); sync_view(a); mark_changed(a); reveal_cursor(a); } break;
-        case ACT_REDO: if (ce_document_redo(a->doc)) { citation_refresh(a); sync_view(a); mark_changed(a); reveal_cursor(a); } break;
+        case ACT_UNDO: case ACT_REDO: {
+            if(!(which==ACT_UNDO?ce_document_undo(a->doc):ce_document_redo(a->doc))) break;
+            EditBox *edit=a->edit;
+            const char *before=edit->composition_snapshot?edit->composition_snapshot:edit->text->text;
+            int caret=edit->composition_snapshot?edit->composition_saved_cursor:edit->cursor;
+            size_t offset=(size_t)SDL_max(0,caret);
+            bool mapped=before && map_text_anchor(before,strlen(before),ce_document_text(a->doc),
+                                                  ce_document_length(a->doc),&offset);
+            citation_refresh(a);
+            if(sync_view(a) && mapped) edit->cursor=(int)offset;
+            mark_changed(a); reveal_cursor(a); break;
+        }
         case ACT_BOLD: format_selection(a, CE_MARK_BOLD, NULL); break;
         case ACT_ITALIC: format_selection(a, CE_MARK_ITALIC, NULL); break;
         case ACT_UNDERLINE: format_selection(a, CE_MARK_UNDERLINE, NULL); break;
@@ -1354,10 +1375,8 @@ static bool rich_prepare(void *userdata, EditBox *edit) {
     CeDocument *preview = NULL;
     const CeDocument *model = a->doc;
     if (strcmp(committed,input)) {
-        char *json = ce_document_export_json(a->doc), problem[256];
-        preview = ce_document_new();
-        bool ok = json && preview && ce_document_import(preview,json,CE_FORMAT_JSON,problem,sizeof problem);
-        free(json);
+        preview = ce_document_copy(a->doc);
+        bool ok = preview != NULL;
         if (ok) {
             size_t old_len=ce_document_length(a->doc),new_len=strlen(input),start=0,old_end=old_len,new_end=new_len;
             if(edit->composition_snapshot) {
@@ -1374,7 +1393,8 @@ static bool rich_prepare(void *userdata, EditBox *edit) {
             char *insert = ok?malloc(new_end-start+1):NULL;
             if (insert) {
                 memcpy(insert,input+start,new_end-start); insert[new_end-start] = 0;
-                ok = ce_document_replace(preview,start,old_end,insert) && !strcmp(ce_document_text(preview),input);
+                bool pending=has_typing_style(a,start,old_end,insert);
+                ok=replace_input(a,preview,start,old_end,insert,pending) && !strcmp(ce_document_text(preview),input);
                 free(insert);
             } else ok = false;
         }
@@ -2447,6 +2467,9 @@ static void writing_layout_change(App *a,Action which) {
 }
 #include "app_positions.inc"
 static void editor_handle_event(App *a,SDL_Event *event) {
+    if(event->type==SDL_EVENT_KEY_DOWN && (event->key.key==SDLK_LEFT || event->key.key==SDLK_RIGHT) &&
+       !(event->key.mod&(SDL_KMOD_SHIFT|SDL_KMOD_CTRL|SDL_KMOD_GUI|SDL_KMOD_ALT|SDL_KMOD_MODE|SDL_KMOD_LEVEL5)) &&
+       EditBox_CollapseSelection(a->edit,event->key.key==SDLK_RIGHT)) return;
     /* Typewriter headroom is part of the editor. A click above the first line
      * places the caret at the start, including when the editor lacks focus. */
     if(event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<a->edit->rect.y &&
@@ -3239,8 +3262,8 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         if(a->library_unsaved && !a->library_cache_saving) library_cache_save(a);
         return SDL_APP_CONTINUE;
     }
-    if(a->history_direction && event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) {
-        a->history_direction=0;
+    if(a->article_switch.direction && event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_ESCAPE) {
+        a->article_switch.direction=0;
         passive_message(a,"已取消文章切换");
         return SDL_APP_CONTINUE;
     }
@@ -3321,7 +3344,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
     }
     if(outline_key_event(a,event)) return SDL_APP_CONTINUE;
     if(focus_options_event(a,event)) return SDL_APP_CONTINUE;
-    if(preview_key_event(a,event)) return SDL_APP_CONTINUE;
+    if(preview_key_event(a,event) || article_adjacent_event(a,event)) return SDL_APP_CONTINUE;
     if(event->type==SDL_EVENT_KEY_DOWN && event->key.key==SDLK_F8 && !a->edit->composition_snapshot &&
        !(event->key.mod&(SDL_KMOD_CTRL|SDL_KMOD_GUI|SDL_KMOD_ALT))) {
         if(!event->key.repeat) focus_option_toggle(a,!!(event->key.mod&SDL_KMOD_SHIFT));
@@ -3536,7 +3559,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
     Uint64 now=SDL_GetTicks();
     search_tick(a);
     list_stats_tick(a);
-    history_tick(a);
+    article_switch_tick(a);
     article_list_tick(a);
     article_excerpt_tick(a);
     position_idle(a,now);

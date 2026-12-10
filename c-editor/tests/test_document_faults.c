@@ -58,7 +58,7 @@ static void *fault_realloc(void *memory, size_t size) {
 #undef realloc
 #undef free
 
-typedef enum Operation { APPLY, APPLY_EMPTY, UNDO, REDO, IMPORT_METADATA } Operation;
+typedef enum Operation { APPLY, APPLY_EMPTY, UNDO, REDO, IMPORT_METADATA, TYPE_IN_RUN } Operation;
 static const char *metadata_html =
     "<div data-type=\"notelabDocument\" data-citation-profile=\"apa\" data-citation-locale=\"zh-CN\">"
     "<div data-type=\"zoteroCitationBlock\" citationid=\"c1\" data-library-id=\"9007199254740993\" "
@@ -102,6 +102,11 @@ static bool invoke(CeDocument *d, Operation operation) {
         case UNDO: return ce_document_undo(d);
         case REDO: return ce_document_redo(d);
         case IMPORT_METADATA: return ce_document_import(d,metadata_html,CE_FORMAT_HTML,NULL,0);
+        case TYPE_IN_RUN: {
+            CeDocument *candidate=ce_document_copy(d);
+            bool ok=candidate && ce_document_insert(candidate,3,"潮🌊") && ce_document_commit_candidate(d,candidate);
+            ce_document_free(candidate); return ok;
+        }
     }
     return false;
 }
@@ -121,7 +126,8 @@ static void sweep(Operation operation, bool large_undo) {
         fault_calls=fault_rejected=fault_reallocs=0;fault_at=failure;
         bool ok=invoke(d,operation);fault_at=0;
         if(ok) fprintf(stderr,"operation %d unexpectedly succeeded at allocation %zu/%zu\n",operation,failure,calls);
-        assert(!ok && *ce_document_error(d));
+        /* A failed private edit leaves even the live document's error alone. */
+        assert(!ok && (operation==TYPE_IN_RUN || *ce_document_error(d)));
         assert(ce_document_revision(d)==revision);
         repeated+=fault_rejected>1;failed_realloc+=fault_reallocs!=0;
         assert(fault_live==live && fault_bytes==bytes);
@@ -185,6 +191,45 @@ static void check_idle_dirty(CeDocument *d,bool expected) {
     fault_at=0;
     assert(fault_calls==calls && fault_rejected==rejected && fault_bytes==bytes);
 }
+/* Print the tree and each original block separately. Neither reference uses
+ * the JSON offsets returned to the layout. */
+static void check_indexed_json(CeDocument *d,const char *snapshot,const CeJsonRange *ranges) {
+    char *root=ce_csl_json_print_exact_with_limit(d->root,CE_JSON_OUTPUT_LIMIT);
+    assert(root && snapshot && !strcmp(root,snapshot));
+    size_t previous=0,length=strlen(root);
+    for(size_t i=0;i<ce_document_block_count(d);i++) {
+        char *block=ce_csl_json_print_exact_with_limit(ce_document_block_node(d,i),CE_JSON_OUTPUT_LIMIT);
+        char *exported=ce_document_block_json(d,i);
+        assert(block && ranges && previous<=ranges[i].start && ranges[i].start<ranges[i].end && ranges[i].end<=length);
+        assert(exported && !strcmp(block,exported));
+        assert(strlen(block)==ranges[i].end-ranges[i].start && !memcmp(snapshot+ranges[i].start,block,strlen(block)));
+        fault_free(exported); cJSON_free(block); previous=ranges[i].end;
+    }
+    cJSON_free(root);
+}
+static void check_current_ranges(CeDocument *d) {
+    CeJsonRange *ranges=NULL;
+    char *snapshot=ce_document_export_indexed_json(d,&ranges);
+    check_indexed_json(d,snapshot,ranges);
+    fault_free(snapshot); fault_free(ranges);
+}
+static size_t sweep_indexed_export(CeDocument *d) {
+    CeJsonRange *ranges=NULL;
+    fault_calls=0;
+    char *indexed=ce_document_export_indexed_json(d,&ranges);
+    size_t calls=fault_calls;
+    check_indexed_json(d,indexed,ranges);
+    fault_free(indexed); fault_free(ranges);
+    for(size_t failure=1;failure<=calls;failure++) {
+        size_t live=fault_live,bytes=fault_bytes;
+        CeJsonRange sentinel={0}; ranges=&sentinel;
+        fault_calls=fault_rejected=0; fault_at=failure;
+        indexed=ce_document_export_indexed_json(d,&ranges); fault_at=0;
+        assert(!indexed && ranges==&sentinel && fault_rejected && fault_live==live && fault_bytes==bytes);
+        check_current_ranges(d);
+    }
+    return calls;
+}
 static void test_dirty_savepoint(void) {
     const char *saved="{\"type\":\"doc\",\"legacy\":4503599627370501,"
         "\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"same\"}]}]}";
@@ -197,9 +242,6 @@ static void test_dirty_savepoint(void) {
     assert(ce_document_undo(d)); check_idle_dirty(d,true);
     assert(ce_document_redo(d)); check_idle_dirty(d,false);
     assert(ce_document_apply_json(d,other) && !strcmp(ce_document_text(d),"same")); check_idle_dirty(d,true);
-    uint64_t revision=ce_document_revision(d);
-    fault_at=fault_calls+1; ce_document_mark_saved(d); fault_at=0;
-    assert(ce_document_revision(d)==revision); check_idle_dirty(d,true);
     assert(ce_document_undo(d)); check_idle_dirty(d,false);
     assert(ce_document_redo(d)); check_idle_dirty(d,true);
     ce_document_mark_saved(d); check_idle_dirty(d,false);
@@ -216,6 +258,14 @@ static void test_dirty_savepoint(void) {
     assert(!ce_document_set_alignment(d,0,0,"center")); fault_at=0;
     assert(fault_rejected>=2); check_idle_dirty(d,true);
     char *actual=ce_document_export_json(d); assert(actual && strstr(actual,"center"));
+    /* The failed reconstruction also exercises indexed export from a tree
+     * without a completed snapshot, including OOM and successful retries. */
+    sweep_indexed_export(d);
+    /* No snapshot survived the failed edit. Preparing a new savepoint may
+     * still fail, and must leave the previous one and its revision intact. */
+    uint64_t revision=ce_document_revision(d);
+    fault_at=fault_calls+1; ce_document_mark_saved(d); fault_at=0;
+    assert(ce_document_revision(d)==revision); check_idle_dirty(d,true);
     fault_free(actual); ce_document_free(d); assert(!fault_live && !fault_bytes);
 }
 static void sweep_constructor(void) {
@@ -234,11 +284,132 @@ static void sweep_constructor(void) {
     }
     printf("document constructor: %zu sticky allocation failures leave no live allocations\n",calls);
 }
+static void sweep_copy_and_ranges(bool dirty) {
+    const char *source="{\"type\":\"doc\",\"custom\":4503599627370501,\"content\":["
+        "{\"type\":\"blockquote\",\"content\":[{\"type\":\"paragraph\",\"content\":["
+        "{\"type\":\"text\",\"text\":\"潮\\\"\",\"marks\":[{\"type\":\"italic\"}]}]}]},"
+        "{\"type\":\"futureWidget\",\"attrs\":{\"type\":\"paragraph\",\"n\":71}}]}";
+    CeDocument *d=ce_document_new();
+    assert(d && ce_document_import(d,source,CE_FORMAT_JSON,NULL,0));
+    if(dirty) assert(ce_document_insert(d,0,"A"));
+    char *expected=ce_document_export_json(d);
+    assert(expected);
+    fault_calls=0;
+    CeDocument *clone=ce_document_copy(d);
+    size_t copies=fault_calls;
+    assert(clone && !ce_document_is_modified(clone) && !ce_document_can_undo(clone));
+    assert(ce_document_style_at(clone,0).marks==CE_MARK_ITALIC);
+    assert(ce_document_insert(clone,0,"B") && ce_document_undo(clone) && !ce_document_is_modified(clone));
+    char *actual=ce_document_export_json(clone); assert(actual && !strcmp(expected,actual));
+    fault_free(actual); ce_document_free(clone);
+
+    size_t exports=sweep_indexed_export(d);
+    const char *text=ce_document_text(d);
+    size_t live=fault_live,bytes=fault_bytes;
+    for(size_t failure=1;failure<=copies;++failure) {
+        fault_calls=0; fault_at=failure;
+        clone=ce_document_copy(d); fault_at=0;
+        assert(!clone && fault_live==live && fault_bytes==bytes);
+    }
+    assert(text==ce_document_text(d) && ce_document_is_modified(d)==dirty && ce_document_can_undo(d)==dirty);
+    actual=ce_document_export_json(d); assert(actual && !strcmp(expected,actual));
+    fault_free(expected); fault_free(actual); ce_document_free(d);
+    assert(!fault_live && !fault_bytes);
+    printf("document copy and indexed export (%s): %zu allocation failures passed\n",dirty?"dirty":"saved",copies+exports);
+}
+static void check_snapshot(CeDocument *d,const char *expected) {
+    char *exported=ce_document_export_json(d),*fresh=print_owned(d->root);
+    assert(exported && fresh && !strcmp(exported,fresh) && !strcmp(fresh,expected));
+    fault_free(exported); fault_free(fresh);
+    check_current_ranges(d);
+}
+static void test_nested_snapshot_ranges(void) {
+    const char *source=" { \"type\" : \"doc\", \"legacy\":{\"type\":\"paragraph\",\"n\":4503599627370501,"
+        "\"}\\\"{\":[true,null,[],[[{},[{},false]]],\"\\\\\\\"}{\"]},\n"
+        "\"content\" : [ {\"type\":\"orderedList\",\"attrs\":{\"start\":9},\"content\":[{\"type\":\"listItem\",\"content\":["
+        "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"潮\\\"\\t}\\\\side\"}]},"
+        "{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\"}]}]}]}]},"
+        "{\"type\":\"zoteroCitationBlock\",\"attrs\":{\"citationId\":\"c1\",\"note\":\"[\\\"key\\\"]\\n河\"}},"
+        "{\"type\":\"image\",\"attrs\":{\"src\":\"notelab-asset:a.png\",\"future\":[{\"type\":\"paragraph\"}]}},"
+        "{\"type\":\"futureWidget\",\"attrs\":{\"text\":\"{\\\"content\\\":[]}\"}} ] } ";
+    CeDocument *doc=ce_document_new();
+    assert(doc && ce_document_apply_json(doc,source) && ce_document_block_count(doc)==5);
+    char *original=ce_document_export_json(doc);
+    assert(original && strcmp(original,source) && strstr(original,"4503599627370501"));
+    check_snapshot(doc,original); ce_document_mark_saved(doc); check_snapshot(doc,original);
+    CeDocument *clone=ce_document_copy(doc); assert(clone);
+    check_snapshot(clone,original);
+    CeJsonRange *ranges=NULL;
+    char *held=ce_document_export_indexed_json(doc,&ranges); assert(held && ranges);
+    assert(ce_document_move_block(doc,4,2));
+    CeBlockInfo block;
+    assert(ce_document_block_info(doc,2,&block) && block.kind==CE_BLOCK_UNKNOWN);
+    check_current_ranges(doc);
+    assert(ce_document_undo(doc) && doc->indexed_snapshot); check_snapshot(doc,original);
+    assert(ce_document_redo(doc) && doc->indexed_snapshot); check_current_ranges(doc);
+    /* The previously exported allocations remain usable after the source dies. */
+    ce_document_free(doc); check_indexed_json(clone,held,ranges);
+    fault_free(held); fault_free(ranges);
+    CeDocument *live=prepared();
+    ce_document_take_import(live,clone); ce_document_free(clone);
+    check_snapshot(live,original);
+    fault_free(original); ce_document_free(live);
+    assert(!fault_live && !fault_bytes);
+}
+static void test_candidate_commit(void) {
+    CeDocument *live=prepared(),*candidate=ce_document_copy(live);
+    char *original=ce_document_export_json(live);
+    assert(original && candidate && ce_document_insert(candidate,0,"潮"));
+    char *first=ce_document_export_json(candidate);
+    const char *text=ce_document_text(live);
+    uint64_t revision=ce_document_revision(live);
+    size_t allocations=fault_live,bytes=fault_bytes;
+    /* A clean live note still needs independent bytes for its undo record. */
+    fault_at=fault_calls+1;
+    assert(!ce_document_commit_candidate(live,candidate));
+    fault_at=0;
+    assert(ce_document_text(live)==text && ce_document_revision(live)==revision);
+    assert(ce_document_can_undo(live) && ce_document_can_redo(live));
+    assert(allocations==fault_live && bytes==fault_bytes);
+    check_snapshot(live,original); check_snapshot(candidate,first);
+    assert(ce_document_commit_candidate(live,candidate)); ce_document_free(candidate);
+    assert(!ce_document_can_redo(live)); check_snapshot(live,first);
+
+    candidate=ce_document_copy(live);
+    assert(candidate && ce_document_insert(candidate,0,"汐"));
+    char *second=ce_document_export_json(candidate);
+    text=ce_document_text(candidate);
+    /* All storage needed for this dirty-to-dirty commit already exists. */
+    size_t calls=fault_calls; fault_at=calls+1;
+    assert(ce_document_commit_candidate(live,candidate) && fault_calls==calls);
+    fault_at=0; ce_document_free(candidate);
+    assert(ce_document_text(live)==text); check_snapshot(live,second);
+    assert(ce_document_undo(live)); check_snapshot(live,first);
+
+    candidate=ce_document_new();
+    assert(candidate && ce_document_apply_json(candidate,first));
+    text=ce_document_text(live); revision=ce_document_revision(live);
+    assert(ce_document_commit_candidate(live,candidate)); ce_document_free(candidate);
+    assert(ce_document_text(live)==text && ce_document_revision(live)==revision && ce_document_can_redo(live));
+    assert(ce_document_redo(live)); check_snapshot(live,second);
+    assert(ce_document_undo(live) && ce_document_undo(live) && !ce_document_is_modified(live));
+    check_snapshot(live,original);
+    assert(ce_document_redo(live) && ce_document_is_modified(live));
+    char *snapshot=live->current;
+    calls=fault_calls; fault_at=calls+1;
+    ce_document_mark_saved(live); fault_at=0;
+    assert(fault_calls==calls && live->saved==snapshot);
+    check_snapshot(live,first);
+    assert(!ce_document_is_modified(live) && !live->current);
+    fault_free(first); fault_free(second); fault_free(original); ce_document_free(live);
+    assert(!fault_live && !fault_bytes);
+}
 int main(void) {
     cJSON_Hooks hooks={fault_malloc,fault_free};cJSON_InitHooks(&hooks);
-    sweep_constructor(); test_dirty_savepoint();
+    sweep_constructor(); test_dirty_savepoint(); test_candidate_commit(); test_nested_snapshot_ranges();
+    sweep_copy_and_ranges(false); sweep_copy_and_ranges(true);
     sweep(APPLY,false);sweep(APPLY_EMPTY,false);sweep(UNDO,false);sweep(REDO,false);sweep(UNDO,true);
-    sweep(IMPORT_METADATA,false);sweep_metadata_export();sweep_exact_json_export();
+    sweep(IMPORT_METADATA,false);sweep(TYPE_IN_RUN,false);sweep_metadata_export();sweep_exact_json_export();
     cJSON_InitHooks(NULL);
     puts("document apply/undo/redo retain content, borrowed indexes, histories and savepoint under persistent OOM");return 0;
 }

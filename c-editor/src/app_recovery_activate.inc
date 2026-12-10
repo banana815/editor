@@ -95,7 +95,7 @@ static void recovery_activation_saved(bool success,const char *error,void *conte
     a->article_info=p->article;*a->folder_filter=*a->tag_filter=0;a->status_filter=a->material_filter=0;a->history_at=0;a->scroll=a->sidebar_scroll=0;a->scroll_manual=false;
     a->library_unsaved=a->library_restore_failed=a->persistence_error=false;*a->library_warning=0;a->typing_mask=0;a->rich_dirty=true;a->rich_valid=false;a->stats_valid=a->article_stats_valid=false;
     a->touch_menu_visible=false;a->edited_at=SDL_GetTicks();platform_web_input_cancel();images_attach(a,a->rich);EditBox_SetFocus(a->edit,a->active!=NULL);update_title(a);a->recovery.busy=false;
-    ce_history_reset(&a->history); a->history_direction=0;
+    ce_history_reset(&a->history); a->article_switch.direction=0;
     if(a->active) ce_history_visit(&a->history,a->active);
     ce_positions_open(&a->positions,a->notes_root);
     position_enter(a);

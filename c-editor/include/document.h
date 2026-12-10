@@ -45,6 +45,9 @@ typedef struct {
 } CeStyleSpan;
 
 CeDocument *ce_document_new(void);
+/* Independent copy of current content, including legacy metadata. The copy
+ * starts at a clean savepoint with empty undo and redo stacks. */
+CeDocument *ce_document_copy(const CeDocument *doc);
 void ce_document_free(CeDocument *doc);
 /* Import is transactional. Unknown JSON nodes are retained; unsupported HTML fails explicitly.
  * Plain-text offsets are UTF-8 byte offsets. Blocks are separated by LF; atoms use U+FFFC.
@@ -58,6 +61,9 @@ const char *ce_document_text(const CeDocument *doc);
 size_t ce_document_length(const CeDocument *doc);
 const char *ce_document_error(const CeDocument *doc);
 bool ce_document_insert(CeDocument *doc, size_t offset, const char *utf8);
+/* Override the masked insertion marks. Other marks are inherited at the caret. */
+bool ce_document_insert_styled(CeDocument *doc, size_t offset, const char *utf8,
+                               unsigned mask, const CeStyle *style);
 bool ce_document_delete(CeDocument *doc, size_t start, size_t end);
 bool ce_document_replace(CeDocument *doc, size_t start, size_t end, const char *utf8);
 bool ce_document_style(CeDocument *doc, size_t start, size_t end, CeMark mark, const char *value,
@@ -152,6 +158,11 @@ bool ce_document_is_modified(const CeDocument *doc);
 bool ce_document_find(const CeDocument *doc, const char *keyword, size_t from, bool backward,
                       size_t *start, size_t *end);
 char *ce_document_export_json(const CeDocument *doc);
+typedef struct { size_t start, end; } CeJsonRange;
+/* Same JSON, plus the exact half-open range of each indexed document block.
+ * Free both returned allocations. Zero blocks produces a NULL range array.
+ * On failure returns NULL and leaves *ranges untouched. */
+char *ce_document_export_indexed_json(const CeDocument *doc, CeJsonRange **ranges);
 char *ce_document_export_html(CeDocument *doc);
 #ifdef __cplusplus
 }

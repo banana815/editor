@@ -32,6 +32,12 @@ bool ce_citation_session_apply(CeCitationSession **session, CeDocument *live,
     const CeDocument *candidate, const CeZoteroLibrary *library,
     const CeCitationProfile *override_profile, bool force_processing,
     char *error, size_t capacity);
+/* Same transaction, taking ownership of a distinct candidate even on failure.
+ * Allows ordinary edits to transfer already validated content and indexes. */
+bool ce_citation_session_apply_owned(CeCitationSession **session,CeDocument *live,
+    CeDocument *candidate,const CeZoteroLibrary *library,
+    const CeCitationProfile *override_profile,bool force_processing,
+    char *error,size_t capacity);
 
 /* Produce a fresh complete JSON snapshot for save/export, with current prose
  * and derived citation data. The returned prepared object owns its contents. */

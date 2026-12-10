@@ -160,22 +160,33 @@ static bool value(Reader *r,unsigned depth) {
 static int member_compare(const void *a,const void *b) {
     const cJSON *const *x=a,*const *y=b; return strcmp((*x)->string,(*y)->string);
 }
+static bool unique_keys(const cJSON *object) {
+    size_t count=0;
+    for(const cJSON *c=object->child;c;c=c->next) {
+        if(!c->string || ++count>CE_CSL_INPUT_MAX_NODES) return false;
+    }
+    /* Most manuscript nodes have only a type and one or two other fields. */
+    if(count<=8) {
+        for(const cJSON *c=object->child;c;c=c->next)
+            for(const cJSON *other=c->next;other;other=other->next)
+                if(!strcmp(c->string,other->string)) return false;
+        return true;
+    }
+    const cJSON **keys=malloc(count*sizeof *keys);
+    if(!keys) return false;
+    size_t i=0;
+    for(const cJSON *c=object->child;c;c=c->next) keys[i++]=c;
+    qsort(keys,count,sizeof *keys,member_compare);
+    bool unique=true;
+    for(i=1;i<count;i++) if(!strcmp(keys[i-1]->string,keys[i]->string)) { unique=false; break; }
+    free(keys); return unique;
+}
 static bool verify_tree(const cJSON *node,Reader *r,size_t *number_index) {
     if(cJSON_IsNumber(node)) {
         if(!isfinite(node->valuedouble) || *number_index>=r->number_count) return false;
         r->numbers[(*number_index)++].node=node;
     }
-    if(cJSON_IsObject(node)) {
-        size_t count=0; for(const cJSON *c=node->child;c;c=c->next) ++count;
-        if(count>1) {
-            const cJSON **keys=malloc(count*sizeof *keys); if(!keys) return false;
-            size_t i=0; for(const cJSON *c=node->child;c;c=c->next) keys[i++]=c;
-            qsort(keys,count,sizeof *keys,member_compare);
-            bool unique=true;
-            for(i=1;i<count;i++) if(!strcmp(keys[i-1]->string,keys[i]->string)) { unique=false; break; }
-            free(keys); if(!unique) return false;
-        }
-    }
+    if(cJSON_IsObject(node) && !unique_keys(node)) return false;
     for(const cJSON *c=node->child;c;c=c->next) if(!verify_tree(c,r,number_index)) return false;
     return true;
 }
@@ -314,6 +325,9 @@ typedef struct ExactJson {
     char *buffer;
     size_t used, limit, nodes;
     uint64_t *hash;
+    CeCslJsonObjectRange visit;
+    void *context;
+    bool strict;
 } ExactJson;
 static bool exact_bytes(ExactJson *writer,const char *text,size_t size) {
     if(size>writer->limit-writer->used) return false;
@@ -331,8 +345,10 @@ static bool exact_bytes(ExactJson *writer,const char *text,size_t size) {
 static bool exact_string(ExactJson *writer,const char *text) {
     if(!text) return false;
     size_t size=strlen(text);
+    /* The sizing pass validated the same stable tree before allocating the
+     * output buffer. Standalone validation and hashing are single passes. */
     if(size>writer->limit-writer->used ||
-       ce_csl_unicode_validate(text,size,NULL)!=CE_CSL_UNICODE_OK ||
+       (!writer->buffer && ce_csl_unicode_validate(text,size,NULL)!=CE_CSL_UNICODE_OK) ||
        !exact_bytes(writer,"\"",1)) return false;
     const char *start=text;
     for(const unsigned char *p=(const unsigned char *)text;*p;p++) {
@@ -379,30 +395,42 @@ static bool exact_number(ExactJson *writer,double number) {
     return exact_bytes(writer,text,(size_t)count);
 }
 static bool exact_value(ExactJson *writer,const cJSON *value,unsigned depth) {
-    if(!value || ++writer->nodes>writer->limit) return false;
+    if(!value || ++writer->nodes>(writer->strict?CE_CSL_INPUT_MAX_NODES:writer->limit)) return false;
     if(cJSON_IsNull(value)) return exact_bytes(writer,"null",4);
     if(cJSON_IsTrue(value)) return exact_bytes(writer,"true",4);
     if(cJSON_IsFalse(value)) return exact_bytes(writer,"false",5);
     if(cJSON_IsString(value)) return exact_string(writer,value->valuestring);
     if(cJSON_IsNumber(value)) return exact_number(writer,value->valuedouble);
     bool object=cJSON_IsObject(value);
+    size_t start=writer->used;
     if((!object && !cJSON_IsArray(value)) || depth>=CJSON_NESTING_LIMIT ||
+       (writer->strict && (depth>=128 || (object && !unique_keys(value)))) ||
        !exact_bytes(writer,object?"{":"[",1)) return false;
     for(const cJSON *child=value->child;child;child=child->next) {
         if(child!=value->child && !exact_bytes(writer,",",1)) return false;
         if(object && (!exact_string(writer,child->string) || !exact_bytes(writer,":",1))) return false;
         if(!exact_value(writer,child,depth+1)) return false;
     }
-    return exact_bytes(writer,object?"}":"]",1);
+    if(!exact_bytes(writer,object?"}":"]",1)) return false;
+    if(object && writer->visit) writer->visit(writer->context,value,start,writer->used);
+    return true;
 }
-char *ce_csl_json_print_exact_with_limit(const cJSON *value,size_t max_bytes) {
+bool ce_csl_json_validate_tree_strict(const cJSON *value) {
+    ExactJson measure={.limit=CE_CSL_INPUT_MAX_BYTES,.strict=true};
+    return exact_value(&measure,value,0);
+}
+char *ce_csl_json_print_object_ranges(const cJSON *value,size_t max_bytes,
+    CeCslJsonObjectRange visit,void *context) {
     if(!max_bytes || max_bytes==SIZE_MAX) return NULL;
     ExactJson measure={.limit=max_bytes};
     if(!exact_value(&measure,value,0)) return NULL;
     char *result=cJSON_malloc(measure.used+1); if(!result) return NULL;
-    ExactJson writer={.buffer=result,.limit=measure.used};
+    ExactJson writer={.buffer=result,.limit=measure.used,.visit=visit,.context=context};
     if(!exact_value(&writer,value,0) || writer.used!=measure.used) { cJSON_free(result); return NULL; }
     result[writer.used]=0; return result;
+}
+char *ce_csl_json_print_exact_with_limit(const cJSON *value,size_t max_bytes) {
+    return ce_csl_json_print_object_ranges(value,max_bytes,NULL,NULL);
 }
 bool ce_csl_json_hash_exact_with_limit(const cJSON *value,size_t max_bytes,uint64_t *hash) {
     if(!hash || !max_bytes || max_bytes==SIZE_MAX) return false;

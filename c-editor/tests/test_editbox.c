@@ -37,8 +37,13 @@ static void key_mod(EditBox *edit, SDL_Keycode code, SDL_Keymod mod) {
 }
 static void key(EditBox *edit, SDL_Keycode code) { key_mod(edit,code,SDL_KMOD_NONE); }
 
-typedef struct { bool enabled; unsigned draws, selections; int step; } HookProbe;
-static bool probe_prepare(void *p,EditBox *edit) { (void)edit; return ((HookProbe*)p)->enabled; }
+typedef struct { bool enabled; unsigned draws, selections; int step; unsigned prepares; } HookProbe;
+static bool probe_prepare(void *p,EditBox *edit) {
+    (void)edit;
+    HookProbe *probe=p;
+    ++probe->prepares;
+    return probe->enabled;
+}
 static bool probe_caret(void *p,int offset,bool trailing,SDL_FRect *rect) {
     (void)p;
     bool second=offset>2 || (offset==2 && !trailing);
@@ -63,7 +68,7 @@ static bool probe_draw(void *p,float x,float y,int start,int end) {
 static const EditBoxLayout probe_hooks={probe_prepare,probe_caret,probe_hit,probe_step,probe_selection,probe_draw,NULL,NULL};
 static void test_layout_hooks(EditBox *edit) {
     assert(EditBox_SetText(edit,"abcd"));
-    HookProbe probe={true,0,0,0}; EditBox_SetLayout(edit,&probe_hooks,&probe);
+    HookProbe probe={.enabled=true}; EditBox_SetLayout(edit,&probe_hooks,&probe);
     edit->cursor=0;
     key(edit,SDLK_END); assert(edit->cursor==2 && edit->cursor_trailing);
     SDL_FRect rect; assert(EditBox_CaretRect(edit,2,&rect)); assert(rect.x==120 && rect.y==0);
@@ -148,6 +153,33 @@ static void test_keyboard_boundaries(EditBox *edit) {
         key_mod(edit,SDLK_RIGHT,mod); assert(edit->cursor==18);
         select_range(edit,0,3); key_mod(edit,SDLK_DELETE,mod); expect(edit," two\nthree four");
     }
+}
+
+static void test_horizontal_arrows(EditBox *edit) {
+    HookProbe probe={.enabled=true,.step=2};
+    EditBox_SetLayout(edit,&probe_hooks,&probe);
+    assert(EditBox_SetText(edit,"abcd")); edit->cursor=0;
+    /* The rich layout owns cursor geometry. Its two-byte steps must leave
+     * the newly changed plain SDL text waiting for its first shape. */
+    assert(edit->text->internal->needs_layout_update);
+    key(edit,SDLK_RIGHT); assert(edit->cursor==2 && edit->text->internal->needs_layout_update);
+    key(edit,SDLK_LEFT); assert(edit->cursor==0 && edit->text->internal->needs_layout_update);
+    probe.step=1; probe.prepares=0;
+    key_mod(edit,SDLK_RIGHT,SDL_KMOD_CTRL);
+    assert(edit->cursor==4 && probe.prepares==1 && edit->text->internal->needs_layout_update);
+    /* A faulty step into a UTF-8 continuation byte cannot move the caret. */
+    assert(EditBox_SetText(edit,"风a")); edit->cursor=0;
+    key_mod(edit,SDLK_RIGHT,SDL_KMOD_ALT); assert(edit->cursor==0);
+
+    /* If rich preparation declines the note, visual arrows follow the RTL
+     * run direction of the plain text. Each Hebrew letter takes two bytes. */
+    probe.enabled=false;
+    assert(EditBox_SetText(edit,"שלום") && TTF_SetTextDirection(edit->text,TTF_DIRECTION_RTL));
+    edit->cursor=2;
+    key(edit,SDLK_LEFT); assert(edit->cursor==4 && !edit->text->internal->needs_layout_update);
+    key(edit,SDLK_RIGHT); assert(edit->cursor==2);
+    assert(TTF_SetTextDirection(edit->text,TTF_DIRECTION_LTR));
+    EditBox_SetLayout(edit,NULL,NULL);
 }
 
 /* Negative text offsets ask SDL_ttf to crop the first glyph's source. Compare
@@ -405,6 +437,7 @@ int main(int argc, char **argv) {
     expect(edit, "another document");
     test_layout_hooks(edit);
     test_keyboard_boundaries(edit);
+    test_horizontal_arrows(edit);
     test_density(edit);
     assert(EditBox_SetText(edit,"another document"));
     select_range(edit, 0, 7);
