@@ -136,7 +136,7 @@ try {
         if(fromToolbar) await click(190,23);
         else await key('p','KeyP',80,10);
         await submit(query);
-        if(fromToolbar) await click(250,130);
+        if(fromToolbar) await click(250,157);
         else await key('Enter','Enter',13);
         await until(()=>evaluate(`document.title.includes(${JSON.stringify(path.split('/').at(-1))})&&document.activeElement.id==='editor-input'`),'search result article and focus');
     }

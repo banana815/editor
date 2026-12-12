@@ -3,7 +3,9 @@
 #include <SDL3/SDL.h>
 
 typedef struct PlatformExport PlatformExport;
-typedef enum { PLATFORM_EXPORT_JSON, PLATFORM_EXPORT_MARKDOWN, PLATFORM_EXPORT_HTML, PLATFORM_EXPORT_ZIP, PLATFORM_EXPORT_EPUB, PLATFORM_EXPORT_DOCX } PlatformExportKind;
+typedef enum { PLATFORM_EXPORT_JSON, PLATFORM_EXPORT_MARKDOWN, PLATFORM_EXPORT_HTML, PLATFORM_EXPORT_ZIP,
+               PLATFORM_EXPORT_EPUB, PLATFORM_EXPORT_DOCX } PlatformExportKind;
+const char *platform_export_extension(PlatformExportKind kind); /* Without the leading dot. */
 typedef enum {
     PLATFORM_EXPORT_PENDING, PLATFORM_EXPORT_DONE,
     PLATFORM_EXPORT_CANCELED, PLATFORM_EXPORT_FAILED

@@ -1,8 +1,5 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
-#ifndef _XOPEN_SOURCE
-#define _XOPEN_SOURCE 700
-#endif
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
 #endif
@@ -49,6 +46,21 @@ static NoteResult fail(NoteStore *store, NoteResult result, const char *message)
 
 static NoteResult success(NoteStore *store) {
     store->error[0] = '\0';
+    return NOTE_OK;
+}
+
+static size_t read_buffer_limit(size_t max_bytes) {
+    /* One byte to detect an oversized file, one for the NUL terminator. */
+    return max_bytes > SIZE_MAX - 2 ? SIZE_MAX : max_bytes + 2;
+}
+
+static NoteResult grow_read_buffer(NoteStore *store, char **buffer, size_t *capacity, size_t limit) {
+    if (*capacity >= limit) return fail(store, NOTE_IO_ERROR, "File exceeds the read size limit");
+    size_t next = *capacity > limit / 2 ? limit : *capacity * 2;
+    char *grown = (char *)realloc(*buffer, next);
+    if (!grown) return fail(store, NOTE_NO_MEMORY, "Cannot allocate note contents");
+    *buffer = grown;
+    *capacity = next;
     return NOTE_OK;
 }
 
@@ -131,7 +143,8 @@ int note_store_valid_json_name(const char *name) {
 int note_store_valid_export_name(const char *name) {
     if(!valid_base_name(name)) return 0;
     const char *dot=strrchr(name,'.');
-    return supported_extension(name) || (dot && (equal_ci(dot,".html") || equal_ci(dot,".zip") || equal_ci(dot,".epub") || equal_ci(dot,".docx")));
+    return supported_extension(name) || (dot && (equal_ci(dot,".html") || equal_ci(dot,".zip") ||
+                                                equal_ci(dot,".epub") || equal_ci(dot,".docx")));
 }
 
 int note_store_valid_asset_name(const char *name) {
@@ -173,6 +186,16 @@ static NoteResult validate_export(NoteStore *store,const char *name) {
     if(!note_store_valid_export_name(name)) return fail(store,NOTE_INVALID_NAME,"Invalid export filename");
     return NOTE_OK;
 }
+static int valid_css_filename(const char *name) {
+    const char *dot=name?strrchr(name,'.'):NULL;
+    return dot && dot!=name && !strcmp(dot,".css") && valid_base_name(name);
+}
+static NoteResult validate_css(NoteStore *store,const char *name) {
+    if(!store || !store->internal) return fail(store,NOTE_IO_ERROR,"Styles directory is not open");
+    return valid_css_filename(name)?NOTE_OK:fail(store,NOTE_INVALID_NAME,"Invalid stylesheet filename");
+}
+typedef NoteResult (*ValidateName)(NoteStore *,const char *);
+
 
 typedef struct {
     char *name;
@@ -237,6 +260,7 @@ void note_store_list_free(NoteList *list) {
     free(list->modified_ms);
     *list = (NoteList){0};
 }
+
 
 #ifdef _WIN32
 
@@ -323,10 +347,9 @@ static int windows_mkdirs(wchar_t *path) {
     return 1;
 }
 
-NoteResult note_store_init(NoteStore *store, const char *root) {
-    StoreState *state;
+static NoteResult open_directory(NoteStore *store, wchar_t *path);
+static NoteResult open_store(NoteStore *store, const char *root, int create) {
     wchar_t *path;
-    DWORD length;
     if (!store || store->internal || !root || !*root || !valid_utf8(root)) return fail(store, NOTE_IO_ERROR, "Invalid or already open storage root");
     path = wide(root);
     if (!path) return fail(store, NOTE_NO_MEMORY, "Cannot convert storage path");
@@ -339,8 +362,13 @@ NoteResult note_store_init(NoteStore *store, const char *root) {
         if (!GetFullPathNameW(path, full_length, full, NULL)) { free(path); free(full); return fail(store, NOTE_IO_ERROR, "Cannot resolve storage path"); }
         free(path); path = full;
     }
-    if (!windows_mkdirs(path)) { DWORD error = GetLastError(); free(path); return windows_error(store, "Cannot create note directory", error); }
-    state = (StoreState *)calloc(1, sizeof(*state));
+    if (create && !windows_mkdirs(path)) { DWORD error = GetLastError(); free(path); return windows_error(store, "Cannot create note directory", error); }
+    return open_directory(store,path);
+}
+
+static NoteResult open_directory(NoteStore *store, wchar_t *path) {
+    DWORD length;
+    StoreState *state = (StoreState *)calloc(1, sizeof(*state));
     if (!state) { free(path); return fail(store, NOTE_NO_MEMORY, "Cannot allocate note storage"); }
     /* Keep the root from being renamed/replaced while path-based Windows
      * operations are in progress. POSIX uses directory-relative descriptors. */
@@ -362,6 +390,16 @@ NoteResult note_store_init(NoteStore *store, const char *root) {
     return success(store);
 }
 
+static NoteResult open_child_directory(NoteStore *child, StoreState *parent, const char *name, int create) {
+    wchar_t *path=note_path(parent,name);
+    if(!path) return fail(child,NOTE_NO_MEMORY,"Cannot allocate subdirectory path");
+    if(create && !CreateDirectoryW(path,NULL)) {
+        DWORD error=GetLastError();
+        if(error!=ERROR_ALREADY_EXISTS) { free(path); return windows_error(child,"Cannot create subdirectory",error); }
+    }
+    return open_directory(child,path);
+}
+
 void note_store_destroy(NoteStore *store) {
     StoreState *state = store ? (StoreState *)store->internal : NULL;
     if (state) { CloseHandle(state->directory); free(state->root); free(state); }
@@ -380,16 +418,13 @@ static int ordinary_file(HANDLE file) {
     return GetFileInformationByHandle(file, &info) && !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
 
-NoteResult note_store_list(NoteStore *store, NoteList *list) {
+static NoteResult visit_files(NoteStore *store, int (*matches)(const char *), NoteFileVisitor visit, void *context) {
     StoreState *state;
     WIN32_FIND_DATAW found;
     HANDLE search;
     wchar_t *pattern;
     NoteResult result = NOTE_OK;
     DWORD last_error;
-    if (!list) return fail(store, NOTE_IO_ERROR, "Missing note list output");
-    *list = (NoteList){0};
-    NoteListing listing = {0};
     if (!store || !(state = (StoreState *)store->internal)) return fail(store, NOTE_IO_ERROR, "Note storage is not open");
     pattern = joined(state, L"*");
     if (!pattern) return fail(store, NOTE_NO_MEMORY, "Cannot allocate list path");
@@ -404,27 +439,27 @@ NoteResult note_store_list(NoteStore *store, NoteList *list) {
         if (found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         name = utf8(found.cFileName);
         if (!name) { result = fail(store, NOTE_NO_MEMORY, "Cannot convert note filename"); break; }
-        if (note_store_valid_name(name)) result = add_name(store, &listing, name, windows_modified_ms(found.ftLastWriteTime));
+        if (matches(name)) result = visit ? visit(name,context) : add_name(store,context,name,windows_modified_ms(found.ftLastWriteTime));
         free(name);
         if (result != NOTE_OK) break;
     } while (FindNextFileW(search, &found));
     last_error = GetLastError();
     FindClose(search);
     if (result == NOTE_OK && last_error != ERROR_NO_MORE_FILES) result = windows_error(store, "Cannot finish listing notes", last_error);
-    return finish_listing(store, &listing, list, result);
+    if (result != NOTE_OK) return result;
+    return success(store);
 }
 
-static NoteResult read_file(NoteStore *store, const char *name, char **data, size_t *size,int asset,size_t limit,int *truncated) {
+static NoteResult read_file(NoteStore *store, const char *name, char **data, size_t *size,ValidateName check,size_t max_bytes,int *truncated) {
+    if(truncated) *truncated=0;
     StoreState *state;
     wchar_t *path;
     HANDLE file;
-    size_t ceiling=limit>SIZE_MAX-2?SIZE_MAX:limit+2;
-    size_t used=0,capacity=ceiling<4096?ceiling:4096;
+    size_t used = 0, limit = read_buffer_limit(max_bytes), capacity = limit < 4096 ? limit : 4096;
     char *buffer;
-    NoteResult result = asset?validate_asset(store,name):validate(store, name);
+    NoteResult result = check(store,name);
     if (data) *data = NULL;
     if (size) *size = 0;
-    if (truncated) *truncated = 0;
     if (result != NOTE_OK) return result;
     if (!data || !size) return fail(store, NOTE_IO_ERROR, "Missing read output");
     state = (StoreState *)store->internal;
@@ -439,27 +474,17 @@ static NoteResult read_file(NoteStore *store, const char *name, char **data, siz
     for (;;) {
         DWORD amount = 0, request;
         if (used == capacity - 1) {
-            char *grown;
-            if (capacity > SIZE_MAX / 2) { result = fail(store, NOTE_NO_MEMORY, "Note is too large"); break; }
-            if(capacity>=ceiling && truncated) break;
-            if(capacity>=ceiling) { result=fail(store,NOTE_IO_ERROR,asset?"Image asset exceeds 16 MiB":"File exceeds read limit"); break; }
-            capacity *= 2;
-            if(capacity>ceiling) capacity=ceiling;
-            grown = (char *)realloc(buffer, capacity);
-            if (!grown) { result = fail(store, NOTE_NO_MEMORY, "Cannot allocate note contents"); break; }
-            buffer = grown;
+            result = grow_read_buffer(store, &buffer, &capacity, limit);
+            if (result != NOTE_OK) break;
         }
         request = capacity - used - 1 > 0x40000000u ? 0x40000000u : (DWORD)(capacity - used - 1);
         if (!ReadFile(file, buffer + used, request, &amount, NULL)) { result = windows_error(store, "Cannot read note", GetLastError()); break; }
         if (!amount) break;
         used += amount;
+        if(used>max_bytes && truncated) { *truncated=1; used=max_bytes; break; }
     }
     CloseHandle(file);
     if (result != NOTE_OK) { free(buffer); return result; }
-    if(used>limit) {
-        if(!truncated) { free(buffer); return fail(store,NOTE_IO_ERROR,asset?"Image asset exceeds 16 MiB":"File exceeds read limit"); }
-        *truncated=1; used=limit;
-    }
     buffer[used] = 0; *data = buffer; *size = used;
     return success(store);
 }
@@ -513,18 +538,18 @@ NoteResult note_store_modified_ms(NoteStore *store, const char *name, int64_t *m
     return result == NOTE_OK ? success(store) : result;
 }
 
-static NoteResult save_file(NoteStore *store, const char *name, const void *data, size_t size,int exporting,int allow_create) {
+static NoteResult save_file(NoteStore *store, const char *name, const void *data, size_t size,ValidateName check,int allow_create) {
     StoreState *state;
     wchar_t *path, *temporary = NULL;
     HANDLE file = INVALID_HANDLE_VALUE;
-    NoteResult result = exporting==2?validate_asset(store,name):exporting?validate_export(store,name):validate(store, name);
+    NoteResult result = check(store,name);
     if (result != NOTE_OK) return result;
     if (size && !data) return fail(store, NOTE_IO_ERROR, "Missing note data");
     state = (StoreState *)store->internal;
     path = note_path(state, name);
     if (!path) return fail(store, NOTE_NO_MEMORY, "Cannot allocate note path");
     result = check_windows_target(store, path, NULL);
-    if(allow_create && result==NOTE_NOT_FOUND) result=NOTE_OK;
+    if (allow_create && result == NOTE_NOT_FOUND) result = NOTE_OK;
     if (result != NOTE_OK) { free(path); return result; }
     for (unsigned attempt = 0; attempt < 256; ++attempt) {
         wchar_t name_buffer[96];
@@ -541,12 +566,22 @@ static NoteResult save_file(NoteStore *store, const char *name, const void *data
     }
     result = windows_write(store, file, data, size);
     if (!CloseHandle(file) && result == NOTE_OK) result = windows_error(store, "Cannot close temporary note", GetLastError());
-    if(result==NOTE_OK) {
-        result=check_windows_target(store,path,NULL);
-        if(allow_create && result==NOTE_NOT_FOUND)
-            result=MoveFileExW(temporary,path,MOVEFILE_WRITE_THROUGH)?NOTE_OK:windows_error(store,"Cannot install note",GetLastError());
-        else if(result==NOTE_OK && !ReplaceFileW(path,temporary,NULL,0,NULL,NULL))
-            result=windows_error(store,"Cannot replace note",GetLastError());
+    /* A short-lived reader can keep Windows from removing the old file.
+     * Both names are intact on these errors, so retry the prepared write. */
+    for (unsigned attempt = 0; result == NOTE_OK; ++attempt) {
+        result = check_windows_target(store, path, NULL);
+        if (allow_create && result == NOTE_NOT_FOUND) {
+            result = MoveFileExW(temporary,path,MOVEFILE_WRITE_THROUGH) ? NOTE_OK :
+                windows_error(store,"Cannot publish new file",GetLastError());
+            break;
+        }
+        if (result != NOTE_OK || ReplaceFileW(path, temporary, NULL, 0, NULL, NULL)) break;
+        DWORD error = GetLastError();
+        if (attempt == 5 || (error != ERROR_SHARING_VIOLATION && error != ERROR_UNABLE_TO_REMOVE_REPLACED)) {
+            result = windows_error(store, "Cannot replace note", error);
+            break;
+        }
+        Sleep(10u << attempt);
     }
     if (result != NOTE_OK) DeleteFileW(temporary);
     free(temporary); free(path);
@@ -590,8 +625,16 @@ static int make_directories(char *path) {
     return 1;
 }
 
-NoteResult note_store_init(NoteStore *store, const char *root) {
-    StoreState *state;
+static NoteResult open_directory(NoteStore *store, int fd) {
+    if (fd < 0) return posix_error(store, "Cannot open note directory");
+    StoreState *state = (StoreState *)calloc(1, sizeof(*state));
+    if (!state) { close(fd); return fail(store, NOTE_NO_MEMORY, "Cannot allocate note storage"); }
+    state->directory = fd;
+    store->internal = state;
+    return success(store);
+}
+
+static NoteResult open_store(NoteStore *store, const char *root, int create) {
     char *path;
     size_t length;
     int fd;
@@ -601,15 +644,16 @@ NoteResult note_store_init(NoteStore *store, const char *root) {
     if (!path) return fail(store, NOTE_NO_MEMORY, "Cannot allocate storage path");
     memcpy(path, root, length + 1);
     while (length > 1 && path[length - 1] == '/') path[--length] = 0;
-    if (!make_directories(path)) { free(path); return posix_error(store, "Cannot create note directory"); }
+    if (create && !make_directories(path)) { free(path); return posix_error(store, "Cannot create note directory"); }
     fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     free(path);
-    if (fd < 0) return posix_error(store, "Cannot open note directory");
-    state = (StoreState *)calloc(1, sizeof(*state));
-    if (!state) { close(fd); return fail(store, NOTE_NO_MEMORY, "Cannot allocate note storage"); }
-    state->directory = fd;
-    store->internal = state;
-    return success(store);
+    return open_directory(store,fd);
+}
+
+static NoteResult open_child_directory(NoteStore *child, StoreState *parent, const char *name, int create) {
+    if(create && mkdirat(parent->directory,name,0700)!=0 && errno!=EEXIST)
+        return posix_error(child,"Cannot create subdirectory");
+    return open_directory(child,openat(parent->directory,name,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
 }
 
 void note_store_destroy(NoteStore *store) {
@@ -638,15 +682,12 @@ static int64_t posix_modified_ms(const struct stat *info) {
     return next < INT64_MIN + delta ? INT64_MIN : next - delta;
 }
 
-NoteResult note_store_list(NoteStore *store, NoteList *list) {
+static NoteResult visit_files(NoteStore *store, int (*matches)(const char *), NoteFileVisitor visit, void *context) {
     StoreState *state;
     DIR *directory;
     struct dirent *entry;
     NoteResult result = NOTE_OK;
     int fd;
-    if (!list) return fail(store, NOTE_IO_ERROR, "Missing note list output");
-    *list = (NoteList){0};
-    NoteListing listing = {0};
     if (!store || !(state = (StoreState *)store->internal)) return fail(store, NOTE_IO_ERROR, "Note storage is not open");
     fd = openat(state->directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return posix_error(store, "Cannot open note list");
@@ -657,29 +698,29 @@ NoteResult note_store_list(NoteStore *store, NoteList *list) {
         errno = 0;
         entry = readdir(directory);
         if (!entry) { if (errno) result = posix_error(store, "Cannot finish listing notes"); break; }
-        if (!note_store_valid_name(entry->d_name)) continue;
+        if (!matches(entry->d_name)) continue;
         if (fstatat(state->directory, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0) {
             if (errno == ENOENT) continue;
             result = posix_error(store, "Cannot inspect note"); break;
         }
         if (!S_ISREG(info.st_mode)) continue;
-        result = add_name(store, &listing, entry->d_name, posix_modified_ms(&info));
+        result = visit ? visit(entry->d_name,context) : add_name(store,context,entry->d_name,posix_modified_ms(&info));
         if (result != NOTE_OK) break;
     }
     if (closedir(directory) != 0 && result == NOTE_OK) result = posix_error(store, "Cannot close note list");
-    return finish_listing(store, &listing, list, result);
+    if (result != NOTE_OK) return result;
+    return success(store);
 }
 
-static NoteResult read_file(NoteStore *store, const char *name, char **data, size_t *size,int asset,size_t limit,int *truncated) {
+static NoteResult read_file(NoteStore *store, const char *name, char **data, size_t *size,ValidateName check,size_t max_bytes,int *truncated) {
+    if(truncated) *truncated=0;
     int fd;
     struct stat info;
-    size_t ceiling=limit>SIZE_MAX-2?SIZE_MAX:limit+2;
-    size_t used=0,capacity=ceiling<4096?ceiling:4096;
+    size_t used = 0, limit = read_buffer_limit(max_bytes), capacity = limit < 4096 ? limit : 4096;
     char *buffer;
-    NoteResult result = asset?validate_asset(store,name):validate(store, name);
+    NoteResult result = check(store,name);
     if (data) *data = NULL;
     if (size) *size = 0;
-    if (truncated) *truncated = 0;
     if (result != NOTE_OK) return result;
     if (!data || !size) return fail(store, NOTE_IO_ERROR, "Missing read output");
     fd = openat(((StoreState *)store->internal)->directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -691,15 +732,8 @@ static NoteResult read_file(NoteStore *store, const char *name, char **data, siz
         ssize_t amount;
         size_t request;
         if (used == capacity - 1) {
-            char *grown;
-            if (capacity > SIZE_MAX / 2) { result = fail(store, NOTE_NO_MEMORY, "Note is too large"); break; }
-            if(capacity>=ceiling && truncated) break;
-            if(capacity>=ceiling) { result=fail(store,NOTE_IO_ERROR,asset?"Image asset exceeds 16 MiB":"File exceeds read limit"); break; }
-            capacity *= 2;
-            if(capacity>ceiling) capacity=ceiling;
-            grown = (char *)realloc(buffer, capacity);
-            if (!grown) { result = fail(store, NOTE_NO_MEMORY, "Cannot allocate note contents"); break; }
-            buffer = grown;
+            result = grow_read_buffer(store, &buffer, &capacity, limit);
+            if (result != NOTE_OK) break;
         }
         request = capacity - used - 1;
         if (request > 0x40000000u) request = 0x40000000u;
@@ -710,13 +744,10 @@ static NoteResult read_file(NoteStore *store, const char *name, char **data, siz
         }
         if (!amount) break;
         used += (size_t)amount;
+        if(used>max_bytes && truncated) { *truncated=1; used=max_bytes; break; }
     }
     if (close(fd) != 0 && result == NOTE_OK) result = posix_error(store, "Cannot close note");
     if (result != NOTE_OK) { free(buffer); return result; }
-    if(used>limit) {
-        if(!truncated) { free(buffer); return fail(store,NOTE_IO_ERROR,asset?"Image asset exceeds 16 MiB":"File exceeds read limit"); }
-        *truncated=1; used=limit;
-    }
     buffer[used] = 0; *data = buffer; *size = used;
     return success(store);
 }
@@ -770,17 +801,17 @@ NoteResult note_store_modified_ms(NoteStore *store, const char *name, int64_t *m
     return success(store);
 }
 
-static NoteResult save_file(NoteStore *store, const char *name, const void *data, size_t size,int exporting,int allow_create) {
+static NoteResult save_file(NoteStore *store, const char *name, const void *data, size_t size,ValidateName check,int allow_create) {
     StoreState *state;
     struct stat info;
     char temporary[96];
     int fd = -1;
-    NoteResult result = exporting==2?validate_asset(store,name):exporting?validate_export(store,name):validate(store, name);
+    NoteResult result = check(store,name);
     if (result != NOTE_OK) return result;
     if (size && !data) return fail(store, NOTE_IO_ERROR, "Missing note data");
     state = (StoreState *)store->internal;
     result = check_posix_target(store, name, &info);
-    if(allow_create && result==NOTE_NOT_FOUND) { result=NOTE_OK; info.st_mode=0600; }
+    if (allow_create && result == NOTE_NOT_FOUND) { info.st_mode = 0600; result = NOTE_OK; }
     if (result != NOTE_OK) return result;
     for (unsigned attempt = 0; attempt < 256; ++attempt) {
         snprintf(temporary, sizeof(temporary), ".editor-save-%ld-%lu.tmp", (long)getpid(), ++state->sequence);
@@ -791,10 +822,8 @@ static NoteResult save_file(NoteStore *store, const char *name, const void *data
     if (fchmod(fd, info.st_mode & 0777) != 0) result = posix_error(store, "Cannot preserve note permissions");
     if (result == NOTE_OK) result = posix_write(store, fd, data, size);
     if (close(fd) != 0 && result == NOTE_OK) result = posix_error(store, "Cannot close temporary note");
-    if(result==NOTE_OK) {
-        result = check_posix_target(store, name, &info);
-        if(allow_create && result==NOTE_NOT_FOUND) result=NOTE_OK;
-    }
+    if (result == NOTE_OK) result = check_posix_target(store, name, &info);
+    if (allow_create && result == NOTE_NOT_FOUND) result = NOTE_OK;
     if (result == NOTE_OK && renameat(state->directory, temporary, state->directory, name) != 0) result = posix_error(store, "Cannot replace note");
     if (result != NOTE_OK) unlinkat(state->directory, temporary, 0);
     else if (fsync(state->directory) != 0) result = posix_error(store, "Cannot flush note directory");
@@ -815,28 +844,59 @@ NoteResult note_store_delete(NoteStore *store, const char *name) {
 }
 #endif
 
+NoteResult note_store_init(NoteStore *store,const char *root) { return open_store(store,root,1); }
+NoteResult note_store_open_existing(NoteStore *store,const char *root) { return open_store(store,root,0); }
+NoteResult note_store_open_child(NoteStore *child,const NoteStore *parent,const char *name,int create) {
+    if(!child || child->internal || !parent || !parent->internal || !valid_base_name(name))
+        return fail(child,NOTE_IO_ERROR,"Invalid storage subdirectory");
+    return open_child_directory(child,parent->internal,name,create);
+}
+NoteResult note_store_list(NoteStore *store,NoteList *list) {
+    if(!list) return fail(store,NOTE_IO_ERROR,"Missing note list output");
+    *list=(NoteList){0};
+    NoteListing listing={0};
+    NoteResult result=visit_files(store,note_store_valid_name,NULL,&listing);
+    return finish_listing(store,&listing,list,result);
+}
 NoteResult note_store_create(NoteStore *store,const char *name,const void *data,size_t size) {
     return create_file(store,name,data,size,0);
 }
-NoteResult note_store_upsert(NoteStore *store,const char *name,const void *data,size_t size) {
-    return save_file(store,name,data,size,0,1);
-}
 NoteResult note_store_save(NoteStore *store,const char *name,const void *data,size_t size) {
-    return save_file(store,name,data,size,0,0);
+    return save_file(store,name,data,size,validate,0);
+}
+NoteResult note_store_write_atomic(NoteStore *store,const char *name,const void *data,size_t size) {
+    return save_file(store,name,data,size,validate,1);
 }
 NoteResult note_store_export(NoteStore *store,const char *name,const void *data,size_t size) {
     NoteResult result=create_file(store,name,data,size,1);
-    return result==NOTE_EXISTS?save_file(store,name,data,size,1,0):result;
+    return result==NOTE_EXISTS?save_file(store,name,data,size,validate_export,0):result;
 }
 
-NoteResult note_store_read(NoteStore *store,const char *name,char **data,size_t *size) { return read_file(store,name,data,size,0,SIZE_MAX,NULL); }
 NoteResult note_store_read_limited(NoteStore *store,const char *name,size_t limit,char **data,size_t *size) {
-    return read_file(store,name,data,size,0,limit,NULL);
+    return read_file(store,name,data,size,validate,limit,NULL);
 }
 NoteResult note_store_read_prefix(NoteStore *store,const char *name,size_t limit,char **data,size_t *size,int *truncated) {
-    return read_file(store,name,data,size,0,limit,truncated);
+    return read_file(store,name,data,size,validate,limit,truncated);
 }
-NoteResult note_store_read_asset(NoteStore *store,const char *name,char **data,size_t *size) { return read_file(store,name,data,size,1,16u*1024u*1024u,NULL); }
+NoteResult note_store_upsert(NoteStore *store,const char *name,const void *data,size_t size) {
+    return note_store_write_atomic(store,name,data,size);
+}
+NoteResult note_store_read(NoteStore *store,const char *name,char **data,size_t *size) { return read_file(store,name,data,size,validate,SIZE_MAX,NULL); }
+NoteResult note_store_read_bounded(NoteStore *store,const char *name,size_t max_bytes,char **data,size_t *size) {
+    return read_file(store,name,data,size,validate,max_bytes,NULL);
+}
+NoteResult note_store_read_asset(NoteStore *store,const char *name,char **data,size_t *size) { return read_file(store,name,data,size,validate_asset,16u*1024u*1024u,NULL); }
+NoteResult note_store_read_css(NoteStore *store,const char *name,size_t max_bytes,char **data,size_t *size) {
+    return read_file(store,name,data,size,validate_css,max_bytes,NULL);
+}
+NoteResult note_store_visit_css(NoteStore *store,NoteFileVisitor visit,void *context) {
+    if(!visit) return fail(store,NOTE_IO_ERROR,"Missing stylesheet visitor");
+    NoteResult result=visit_files(store,valid_css_filename,visit,context);
+    return result==NOTE_NO_MEMORY?fail(store,result,"Cannot allocate stylesheet list"):result;
+}
+NoteResult note_store_write_css(NoteStore *store,const char *name,const void *data,size_t size) {
+    return save_file(store,name,data,size,validate_css,1);
+}
 NoteResult note_store_create_asset(NoteStore *store,const char *name,const void *data,size_t size) {
     if(size>16u*1024u*1024u) return fail(store,NOTE_IO_ERROR,"Image asset exceeds 16 MiB");
     return create_file(store,name,data,size,2);

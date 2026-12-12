@@ -46,6 +46,7 @@ static void tools_run_action(App *a,Action selected) {
 
 /* The manuscript and its menu use the same editing accelerators. */
 static bool writing_shortcut_action(const SDL_KeyboardEvent *key,Action *cmd) {
+    if(key->mod&SDL_KMOD_ALT) return false;
     switch(key->key) {
         case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS:
             if(key->mod&SDL_KMOD_ALT) return false;

@@ -3,12 +3,14 @@ static const ToolCommand tool_text_commands[]={
     {ACT_BOLD,"粗体"},{ACT_ITALIC,"斜体"},{ACT_UNDERLINE,"下划线"},{ACT_HIGHLIGHT,"高亮"},
     {ACT_RED,"红色文字"},{ACT_LINK,"链接"},{ACT_CLEAR,"清除格式"},
     {ACT_ZOOM_IN,"放大正文"},{ACT_ZOOM_OUT,"缩小正文"},{ACT_ZOOM_RESET,"默认字号"},
+    {ACT_CODE,"行内代码"},{ACT_STRIKE,"删除线"},{ACT_COMMENT,"草稿注释"},{ACT_FOOTNOTE,"脚注"},
     {ACT_COLUMN_WIDTH,"栏宽"},{ACT_LINE_SPACING,"行距"}
 };
 static const ToolCommand tool_block_commands[]={
     {ACT_PARAGRAPH,"正文"},{ACT_HEADING,"二级标题"},{ACT_BULLETS,"无序列表"},{ACT_NUMBERS,"有序列表"},
     {ACT_LEFT,"左对齐"},{ACT_CENTER,"居中对齐"},{ACT_RIGHT,"右对齐"},{ACT_JUSTIFY,"两端对齐"},
-    {ACT_INDENT,"增加缩进"},{ACT_OUTDENT,"减少缩进"},{ACT_MOVE_UP,"段落上移"},{ACT_MOVE_DOWN,"段落下移"}
+    {ACT_INDENT,"增加缩进"},{ACT_OUTDENT,"减少缩进"},{ACT_MOVE_UP,"段落上移"},{ACT_MOVE_DOWN,"段落下移"},
+    {ACT_TABLE,"表格"},{ACT_TASK_TOGGLE,"待办"}
 };
 static const ToolCommand tool_edit_commands[]={
     {ACT_UNDO,"撤销"},{ACT_REDO,"重做"},{ACT_FIND,"查找"},{ACT_REPLACE,"替换"},
@@ -20,13 +22,15 @@ static const ToolCommand tool_article_commands[]={
     {ACT_TYPEWRITER,"打字机模式"},{ACT_LINE_UPPER,"打字行靠上"},{ACT_LINE_MIDDLE,"打字行居中"},
     {ACT_LINE_LOWER,"打字行靠下"},{ACT_THEME,"深色外观"},{ACT_SYNOPSIS,"文章提要"},{ACT_LINE_MARKER,"当前行标记"},
     {ACT_HISTORY_BACK,"后退到上一篇"},{ACT_HISTORY_FORWARD,"前进到下一篇"},{ACT_MATERIAL,"素材稿"},{ACT_LIST_STATS,"列表统计"},
-    {ACT_SAVE_EXCERPT,"选区另存为文章"},{ACT_SAVED_FILTERS,"常用筛选"},{ACT_SENTENCE_FOCUS,"句子聚焦"}
+    {ACT_SAVE_EXCERPT,"选区另存为文章"},{ACT_SAVED_FILTERS,"常用筛选"},{ACT_SENTENCE_FOCUS,"句子聚焦"},
+    {ACT_DASHBOARD,"仪表盘"},{ACT_QUICK_OPEN,"快速打开"},{ACT_SPLIT_REF,"参考对照"}
 };
 static const ToolCommand tool_publish_commands[]={
     {ACT_PREVIEW,"预览"},{ACT_JSON,"导出 JSON"},{ACT_COPY_MD,"复制 Markdown"},{ACT_COPY_HTML,"复制 HTML"},
     {ACT_EXPORT_MD,"导出 Markdown"},{ACT_EXPORT_HTML,"导出 HTML"},{ACT_IMAGE,"插入图片"},{ACT_IMAGE_ALT,"替代文本"},
     {ACT_IMAGE_CAPTION,"图片说明"},{ACT_IMAGE_WIDTH,"图片宽度"},{ACT_EXPORT_EPUB,"导出 EPUB"},
-    {ACT_EXPORT_BOOK,"合订 EPUB"},{ACT_EXPORT_DOCX,"导出 Word"}
+    {ACT_EXPORT_BOOK,"合订 EPUB"},{ACT_EXPORT_DOCX,"导出 Word"},
+    {ACT_EXPORT_STYLED_EPUB,"排版 EPUB"},{ACT_EXPORT_STYLED_DOCX,"排版 Word"}
 };
 static const struct {
     const char *name;

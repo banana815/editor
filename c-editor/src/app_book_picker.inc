@@ -22,7 +22,9 @@ static void book_picker_begin(App *a) {
     next.files=calloc(a->files.count,sizeof *next.files);
     next.order=calloc(a->files.count,sizeof *next.order);
     next.visible=calloc(a->visible_count?a->visible_count:1,sizeof *next.visible);
-    next.title=copy_string(*a->folder_filter?a->folder_filter:"文章合订本");
+    const CeSmartFilter *smart=&a->sidebar_filter;
+    const char *folder=*a->folder_filter?a->folder_filter:smart->folder;
+    next.title=copy_string(*folder?folder:"文章合订本");
     if(next.files && next.order && next.visible && next.title) {
         while(next.file_count<a->files.count) {
             char *name=copy_string(a->files.names[next.file_count]);
@@ -41,7 +43,9 @@ static void book_picker_begin(App *a) {
         if(!next.files[file].material) ++next.visible_manuscripts;
     }
     next.visible_count=a->visible_count;
-    next.filtered=*a->folder_filter || *a->tag_filter || a->status_filter || a->material_filter;
+    next.filtered=*folder || *a->tag_filter || a->status_filter || a->material_filter ||
+                  *smart->include_tags || *smart->exclude_tags || *smart->keyword ||
+                  smart->status || smart->material_mode;
     next.open=true; next.restore_input=a->edit->has_focus;
     a->book=next;
     EditBox_SetFocus(a->edit,false);

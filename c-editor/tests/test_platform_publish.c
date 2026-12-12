@@ -50,15 +50,27 @@ int main(int argc,char **argv) {
     note_store_list_free(&listed); note_store_destroy(&store);
     canceled=false;
     const unsigned char binary[]={0x50,0x4b,0,255,128,0,13,10};
-    for(int kind=PLATFORM_EXPORT_ZIP;kind<=PLATFORM_EXPORT_DOCX;kind++) {
-        expected_filter=kind==PLATFORM_EXPORT_DOCX?"docx":kind==PLATFORM_EXPORT_EPUB?"epub":"zip";
-        char filename[32]; snprintf(filename,sizeof filename,"bundle.%s",expected_filter);
-        snprintf(path,sizeof path,"%s/%s",argv[1],filename); selected_path=path;
-        job=platform_export_bytes(NULL,filename,binary,sizeof binary,(PlatformExportKind)kind);
-        assert(job && platform_export_status(job,NULL)==PLATFORM_EXPORT_DONE); platform_export_free(job);
-        size_t binary_size=0; void *binary_read=SDL_LoadFile(path,&binary_size);
-        assert(binary_read && binary_size==sizeof binary && !memcmp(binary_read,binary,sizeof binary)); SDL_free(binary_read);
-        assert(!note_store_valid_name(filename) && note_store_valid_export_name(filename));
-    }
+    expected_filter="zip"; snprintf(path,sizeof path,"%s/bundle.zip",argv[1]);
+    job=platform_export_bytes(NULL,"bundle.zip",binary,sizeof binary,PLATFORM_EXPORT_ZIP);
+    assert(job && platform_export_status(job,NULL)==PLATFORM_EXPORT_DONE); platform_export_free(job);
+    size_t binary_size=0; void *binary_read=SDL_LoadFile(path,&binary_size);
+    assert(binary_read && binary_size==sizeof binary && !memcmp(binary_read,binary,sizeof binary)); SDL_free(binary_read);
+    assert(!note_store_valid_name("bundle.zip") && note_store_valid_export_name("bundle.zip"));
+    expected_filter="epub"; snprintf(path,sizeof path,"%s/book.epub",argv[1]);
+    assert(!strcmp(export_formats[PLATFORM_EXPORT_EPUB].mime,"application/epub+zip") && !strcmp(export_formats[PLATFORM_EXPORT_EPUB].filter.name,"EPUB"));
+    job=platform_export_bytes(NULL,"book.epub",binary,sizeof binary,PLATFORM_EXPORT_EPUB);
+    assert(job && platform_export_status(job,NULL)==PLATFORM_EXPORT_DONE); platform_export_free(job);
+    binary_read=SDL_LoadFile(path,&binary_size);
+    assert(binary_read && binary_size==sizeof binary && !memcmp(binary_read,binary,sizeof binary)); SDL_free(binary_read);
+    assert(!note_store_valid_name("book.epub") && note_store_valid_export_name("book.EPUB"));
+    assert(!platform_export_text(NULL,"book.epub","",PLATFORM_EXPORT_EPUB));
+    expected_filter="docx"; snprintf(path,sizeof path,"%s/book.docx",argv[1]);
+    assert(!strcmp(export_formats[PLATFORM_EXPORT_DOCX].mime,"application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
+    assert(note_store_valid_export_name("book.DOCX") && !note_store_valid_name("book.docx"));
+    assert(!platform_export_text(NULL,"book.docx","",PLATFORM_EXPORT_DOCX));
+    job=platform_export_bytes(NULL,"book.docx",binary,sizeof binary,PLATFORM_EXPORT_DOCX);
+    assert(job && platform_export_status(job,NULL)==PLATFORM_EXPORT_DONE); platform_export_free(job);
+    binary_read=SDL_LoadFile(path,&binary_size);
+    assert(binary_read && binary_size==sizeof binary && !memcmp(binary_read,binary,sizeof binary)); SDL_free(binary_read);
     return 0;
 }

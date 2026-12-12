@@ -10,4 +10,7 @@ typedef struct { unsigned width,height; const char *extension; } CeImageInfo;
  * the entire compressed stream. Output remains untouched on failure. */
 bool ce_image_decode(const void *bytes,size_t size,CeImageInfo *info,
                      unsigned char **pixels,char *error,size_t capacity);
+/* Encode bounded, tightly packed RGBA8 from the decoder as a portable PNG. */
+bool ce_image_encode_png(const unsigned char *pixels,unsigned width,unsigned height,
+                         unsigned char **out,size_t *size);
 #endif

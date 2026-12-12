@@ -16,7 +16,7 @@ static void clipboard_request_free(EditorClipboardRequest *r) {
     ce_document_slice_free(r->slice); ce_document_cut_guard_free(r->guard); free(r);
 }
 static bool clipboard_atom_text(void *context,const cJSON *atom,char **text,char *error,size_t capacity) {
-    App *a=context; const CeCitationCache *cache=NULL;
+    const CeCitationCache *cache=NULL;
     if(ce_bibliography_archive_eligible(atom)) {
         CeBibliographyArchive *archive=NULL; CeCslOutputString plain={0};
         bool ok=ce_bibliography_archive_decode(atom,NULL,&archive,error,capacity) &&
@@ -25,7 +25,7 @@ static bool clipboard_atom_text(void *context,const cJSON *atom,char **text,char
         ce_csl_output_string_free(&plain); ce_bibliography_archive_free(archive);
         return ok;
     }
-    if(citation_resolve(a,atom,&cache,error,capacity)!=CE_RICH_CITATION_VALID ||
+    if(citation_resolve(context,atom,&cache,error,capacity)!=CE_RICH_CITATION_VALID ||
        ce_citation_cache_kind(cache)!=CE_CITATION_CACHE_CITATION) return true;
     CeCslOutputString result={0};
     if(!ce_csl_output_plain(ce_citation_cache_citation_output(cache),&result,error,capacity)) return false;
@@ -62,8 +62,8 @@ static EditorClipboardRequest *clipboard_request(App *a,bool cut,bool capture) {
                 ce_document_slice_free(r->slice);r->slice=portable;
             }
             if(!ce_document_slice_json(r->slice,&r->typed,a->edit_error,sizeof a->edit_error) ||
-               !ce_document_slice_plain(r->slice,clipboard_atom_text,a,&r->plain,a->edit_error,sizeof a->edit_error) ||
-               !ce_document_slice_html(r->slice,clipboard_atom_text,a,&r->html,a->edit_error,sizeof a->edit_error)) goto fail;
+               !ce_document_slice_plain(r->slice,clipboard_atom_text,a->citation_session,&r->plain,a->edit_error,sizeof a->edit_error) ||
+               !ce_document_slice_html(r->slice,clipboard_atom_text,a->citation_session,&r->html,a->edit_error,sizeof a->edit_error)) goto fail;
         }
     }
     return r;

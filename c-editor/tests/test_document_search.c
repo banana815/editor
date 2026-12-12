@@ -19,6 +19,44 @@ static CeDocument *load(const char *text,CeFormat format) {
 static void unchanged(CeDocument *doc,const char *before) {
     char *after=ce_document_export_json(doc); assert(after && !strcmp(before,after)); free(after);
 }
+static void search_flags(void) {
+    const char *text="prefix Cat cat scatter bobcat cat2 _cat cat_ CAT\n猫cat🙂cat！\ncat\nA中 中9 _中 中_ 文中界 🙂中。";
+    CeDocument *doc=load(text,CE_FORMAT_TEXT);
+    unsigned both=CE_SEARCH_WHOLE_WORD|CE_SEARCH_CASE_SENSITIVE;
+    size_t total,index,start,end;
+    assert(ce_document_search_count(doc,"cat",0,CE_SEARCH_NONE,&total,&index) && total==11 && index==0);
+    assert(ce_document_search_count(doc,"cat",0,CE_SEARCH_CASE_SENSITIVE,&total,NULL) && total==9);
+    assert(ce_document_search_count(doc,"cat",0,CE_SEARCH_WHOLE_WORD,&total,NULL) && total==6);
+    size_t first=(size_t)(strstr(text,"cat scatter")-text);
+    size_t second=(size_t)(strstr(text,"cat🙂")-text);
+    size_t last=(size_t)(strstr(text,"\ncat\n")+1-text);
+    assert(ce_document_search_count(doc,"cat",second+1,both,&total,&index) && total==4 && index==2);
+    assert(ce_document_search_next_ex(doc,"cat",0,false,false,both,&start,&end) && start==first && end==first+3);
+    assert(ce_document_search_next_ex(doc,"cat",second,true,false,both,&start,&end) && start==first);
+    assert(!ce_document_search_next_ex(doc,"cat",first,true,false,both,&start,&end));
+    assert(ce_document_search_next_ex(doc,"cat",first,true,true,both,&start,&end) && start==last);
+    assert(!ce_document_search_next_ex(doc,"cat",last+1,false,false,both,NULL,NULL));
+    assert(ce_document_search_next_ex(doc,"cat",last+1,false,true,both,&start,&end) && start==first);
+    assert(ce_document_search_count(doc,"中",SIZE_MAX,CE_SEARCH_WHOLE_WORD,&total,&index) && total==2 && index==2);
+    size_t cjk=(size_t)(strstr(text,"中界")-text);
+    assert(ce_document_search_next_ex(doc,"中",0,false,false,both,&start,&end) && start==cjk && end==cjk+strlen("中"));
+    assert(ce_document_search_next_ex(doc,"中",cjk+1,false,false,both,&start,&end) &&
+           !strncmp(text+start,"中。",strlen("中。")) && end==start+strlen("中"));
+    assert(ce_document_search_count(doc,"absent",0,both,&total,&index) && !total && !index);
+    total=index=42;
+    assert(!ce_document_search_count(doc,"\x80",0,both,&total,&index) && total==42 && index==42);
+    ce_document_free(doc);
+
+    doc=load("aaaa",CE_FORMAT_TEXT);
+    assert(ce_document_search_count(doc,"aa",1,0,&total,&index) && total==3 && index==2);
+    assert(ce_document_search_next_ex(doc,"aa",2,true,false,0,&start,&end) && start==1 && end==3);
+    ce_document_free(doc);
+    /* A rejected whole-word occurrence still has an eligible overlapping suffix. */
+    doc=load("xab-ab-ab",CE_FORMAT_TEXT); char error[256];
+    assert(ce_document_search_replace_ex(doc,"ab-ab","X",0,true,both,&total,&end,error,sizeof error));
+    assert(total==1 && end==5 && !strcmp(ce_document_text(doc),"xab-X"));
+    ce_document_free(doc);
+}
 static void longform_search(void) {
     const char *fixture="{\"type\":\"doc\",\"content\":[{\"type\":\"codeBlock\",\"attrs\":{\"language\":\"c\",\"legacy\":true},\"content\":[{\"type\":\"text\",\"text\":\"find\\nfind\"}]},{\"type\":\"image\",\"attrs\":{\"alt\":\"find\"},\"content\":[]},{\"type\":\"horizontalRule\",\"content\":[]},{\"type\":\"blockquote\",\"attrs\":{\"source\":\"find\"},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"find\"}]}]}]}";
     CeDocument *doc=load(fixture,CE_FORMAT_JSON); char *before=ce_document_export_json(doc); size_t count=0,cursor=0; char error[256];
@@ -41,6 +79,13 @@ int main(void) {
     assert(ce_document_search_next(doc,"HELLO",1,false,&start,&end) && start==6 && end==11);
     assert(!ce_document_search_next(doc,"keep atom",0,true,&start,&end));
     assert(!ce_document_search_next(doc,"\xEF\xBF\xBC",0,true,&start,&end));
+    assert(ce_document_search_replace_ex(doc,"hello","世",0,true,CE_SEARCH_WHOLE_WORD|CE_SEARCH_CASE_SENSITIVE,
+                                         &count,&cursor,error,sizeof error));
+    assert(count==2 && cursor==ce_document_length(doc) && strstr(ce_document_text(doc),"世 HELLO"));
+    assert(ce_document_style_at(doc,0).marks&CE_MARK_BOLD);
+    assert(ce_document_style_at(doc,strlen("世 ")).marks&CE_MARK_LINK);
+    assert(ce_document_undo(doc) && !ce_document_can_undo(doc) && !ce_document_is_modified(doc));
+    unchanged(doc,before);
     assert(ce_document_search_replace(doc,"hello","世界",0,true,&count,&cursor,error,sizeof error));
     assert(count==3 && strstr(ce_document_text(doc),"世界 世界") && strstr(ce_document_text(doc),"中文 世界"));
     assert(cursor==ce_document_length(doc));
@@ -81,5 +126,6 @@ int main(void) {
     }
     assert(reached_success); free(before);
     longform_search();
+    search_flags();
     puts("document search and transactional replacement tests passed"); return 0;
 }

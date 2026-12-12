@@ -6,13 +6,23 @@ static void stats_scope_part(char *scope,size_t size,const char *label,const cha
 /* A stored filter names the current four criteria. Applying it reuses the
  * normal article list so edits, new notes and restored notes stay live. */
 static CeWritingFilter saved_filters_current(const App *a) {
-    CeWritingFilter f={.status=(unsigned)a->status_filter,.material=(unsigned)a->material_filter};
+    CeWritingFilter f={.smart=a->sidebar_filter,.status=(unsigned)a->status_filter,.material=(unsigned)a->material_filter};
     SDL_strlcpy(f.folder,a->folder_filter,sizeof f.folder);
     SDL_strlcpy(f.tag,a->tag_filter,sizeof f.tag);
+    /* Keep simple combinations readable by existing saved-filter clients. */
+    if(!*f.folder && !*f.tag && !f.material && !f.status && !*f.smart.keyword &&
+       !*f.smart.exclude_tags && !strchr(f.smart.include_tags,',')) {
+        SDL_strlcpy(f.folder,f.smart.folder,sizeof f.folder);
+        SDL_strlcpy(f.tag,f.smart.include_tags,sizeof f.tag);
+        f.status=f.smart.status;
+        f.material=f.smart.material_mode;
+        f.smart=(CeSmartFilter){0};
+    }
     return f;
 }
 
 static void saved_filters_set_current(App *a,const CeWritingFilter *f) {
+    a->sidebar_filter=f->smart; *a->sidebar_filter.name=0;
     SDL_strlcpy(a->folder_filter,f->folder,sizeof a->folder_filter);
     SDL_strlcpy(a->tag_filter,f->tag,sizeof a->tag_filter);
     a->status_filter=(int)f->status; a->material_filter=(int)f->material;
@@ -25,6 +35,8 @@ static void saved_filters_summary(const CeWritingFilter *f,char *scope,size_t ca
     stats_scope_part(scope,capacity,"标签：",f->tag);
     if(f->status<SDL_arraysize(states)) stats_scope_part(scope,capacity,"状态：",states[f->status]);
     stats_scope_part(scope,capacity,"类型：",f->material==1?"正文":f->material==2?"素材":"");
+    char smart[1536]; manager_filter_summary(&f->smart,smart);
+    stats_scope_part(scope,capacity,"",smart);
     if(!*scope) SDL_strlcpy(scope,"全部文章",capacity);
 }
 
@@ -41,6 +53,9 @@ static bool saved_filters_prepare(App *a) {
     for(size_t i=0;i<list.count;i++) {
         const CeWritingFilter *f=&list.entries[i].filter;
         if(f->status==current.status && f->material==current.material &&
+           f->smart.status==current.smart.status && f->smart.material_mode==current.smart.material_mode &&
+           !strcmp(f->smart.folder,current.smart.folder) && !strcmp(f->smart.keyword,current.smart.keyword) &&
+           !strcmp(f->smart.include_tags,current.smart.include_tags) && !strcmp(f->smart.exclude_tags,current.smart.exclude_tags) &&
            !strcmp(f->folder,current.folder) && !strcmp(f->tag,current.tag)) { p->selected=i; break; }
     }
     return true;
@@ -62,8 +77,12 @@ static void saved_filters_apply(App *a) {
     SavedFiltersPanel *p=&a->saved_filters;
     if(p->selected>=p->list.count) return;
     CeWritingFilter before=saved_filters_current(a);
+    CeSmartFilter previous=a->sidebar_filter;
+    SDL_strlcpy(before.folder,a->folder_filter,sizeof before.folder);
+    SDL_strlcpy(before.tag,a->tag_filter,sizeof before.tag);
+    before.status=(unsigned)a->status_filter; before.material=(unsigned)a->material_filter;
     saved_filters_set_current(a,&p->list.entries[p->selected].filter);
-    if(!manager_filter_files(a)) { saved_filters_set_current(a,&before); return; }
+    if(!manager_filter_files(a)) { saved_filters_set_current(a,&before); a->sidebar_filter=previous; return; }
     saved_filters_close(a,true);
     char result[96]; SDL_snprintf(result,sizeof result,"已应用筛选 · %zu 篇",a->visible_count);
     passive_message(a,result);

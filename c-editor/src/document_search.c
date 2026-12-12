@@ -7,12 +7,17 @@
 #include <string.h>
 
 typedef struct Match { size_t start, end; } Match;
-typedef struct Matches { Match *items; size_t count, capacity; bool failed; } Matches;
+typedef struct Matches { Match *items; size_t count, capacity; } Matches;
 static bool problem(char *error,size_t capacity,const char *message) {
     if(error && capacity) snprintf(error,capacity,"%s",message);
     return false;
 }
-static unsigned char fold(unsigned char c) { return c>='A' && c<='Z' ? (unsigned char)(c+32) : c; }
+static unsigned char search_byte(unsigned char c,unsigned flags) {
+    return !(flags&CE_SEARCH_CASE_SENSITIVE) && c>='A' && c<='Z' ? (unsigned char)(c+32) : c;
+}
+static bool ascii_word(unsigned char c) {
+    return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_';
+}
 static bool text_valid(const char *s,bool empty) {
     if(!s || (!empty && !*s)) return false;
     const unsigned char *p=(const unsigned char *)s;
@@ -40,34 +45,95 @@ static bool append_match(Matches *matches,size_t start,size_t end) {
     }
     matches->items[matches->count++]=(Match){start,end}; return true;
 }
-/* KMP keeps scanning linear even for repeated text and long near-matches. */
-static bool collect(const CeDocument *doc,const char *query,bool overlapping,Matches *matches) {
-    size_t n=strlen(query);
-    if(n>ce_document_length(doc)) return true;
-    if(n>SIZE_MAX/sizeof(size_t)) return false;
-    size_t *prefix=malloc(n*sizeof *prefix);
-    if(!prefix) return false;
-    prefix[0]=0;
-    for(size_t i=1,k=0;i<n;i++) {
-        while(k && fold((unsigned char)query[i])!=fold((unsigned char)query[k])) k=prefix[k-1];
-        if(fold((unsigned char)query[i])==fold((unsigned char)query[k])) ++k;
-        prefix[i]=k;
+/* Stream KMP matches. Counting and navigation need only the query's prefix
+ * table, even for an article with millions of occurrences. */
+typedef struct {
+    const CeDocument *doc;
+    const unsigned char *text,*query;
+    size_t length,*prefix,blocks,next_block,offset,matched;
+    CeBlockInfo block;
+    unsigned flags;
+} Search;
+static bool search_init(Search *s,const CeDocument *doc,const char *query,unsigned flags) {
+    if(!doc || !text_valid(query,false)) return false;
+    s->doc=doc; s->query=(const unsigned char *)query; s->text=(const unsigned char *)ce_document_text(doc);
+    s->length=strlen(query); s->flags=flags;
+    if(s->length>ce_document_length(doc)) return true;
+    if(s->length>SIZE_MAX/sizeof *s->prefix) return false;
+    s->prefix=malloc(s->length*sizeof *s->prefix);
+    if(!s->prefix) return false;
+    s->prefix[0]=0;
+    for(size_t i=1,k=0;i<s->length;i++) {
+        unsigned char c=search_byte(s->query[i],flags);
+        while(k && c!=search_byte(s->query[k],flags)) k=s->prefix[k-1];
+        if(c==search_byte(s->query[k],flags)) ++k;
+        s->prefix[i]=k;
     }
-    const char *text=ce_document_text(doc);
-    for(size_t b=0;b<ce_document_block_count(doc);b++) {
-        CeBlockInfo block;
-        if(!ce_document_block_info(doc,b,&block) || block.kind==CE_BLOCK_CITATION ||
-           block.kind==CE_BLOCK_ENDNOTES || block.kind==CE_BLOCK_UNKNOWN || block.kind==CE_BLOCK_IMAGE || block.kind==CE_BLOCK_RULE) continue;
-        for(size_t i=block.start,k=0;i<block.end;i++) {
-            while(k && fold((unsigned char)text[i])!=fold((unsigned char)query[k])) k=prefix[k-1];
-            if(fold((unsigned char)text[i])==fold((unsigned char)query[k])) ++k;
-            if(k==n) {
-                if(!append_match(matches,i+1-n,i+1)) { free(prefix); return false; }
-                k=overlapping?prefix[k-1]:0;
-            }
+    s->blocks=ce_document_block_count(doc);
+    return true;
+}
+static bool search_match(Search *s,bool overlapping,Match *match) {
+    for(;;) {
+        while(s->offset>=s->block.end) {
+            if(s->next_block==s->blocks) return false;
+            ce_document_block_info(s->doc,s->next_block++,&s->block);
+            s->offset=s->block.start; s->matched=0;
+            /* Atomic blocks contain only U+FFFC, which queries cannot contain. */
+        }
+        unsigned char c=search_byte(s->text[s->offset++],s->flags);
+        while(s->matched && c!=search_byte(s->query[s->matched],s->flags)) s->matched=s->prefix[s->matched-1];
+        if(c==search_byte(s->query[s->matched],s->flags)) ++s->matched;
+        if(s->matched!=s->length) continue;
+        size_t end=s->offset,start=end-s->length;
+        s->matched=s->prefix[s->length-1];
+        /* A complete valid UTF-8 query starts and ends on scalar boundaries.
+         * Both the lead and final byte of every non-ASCII neighbor are >= 128. */
+        if((s->flags&CE_SEARCH_WHOLE_WORD) &&
+           ((start>s->block.start && ascii_word(s->text[start-1])) ||
+            (end<s->block.end && ascii_word(s->text[end])))) continue;
+        if(!overlapping) s->matched=0;
+        *match=(Match){start,end}; return true;
+    }
+}
+static bool select_match(Search *s,size_t from,bool backward,bool wrap,Match *out) {
+    Match hit,chosen={0},wrapped={0};
+    while(search_match(s,true,&hit)) {
+        if(backward) {
+            if(hit.start<from) chosen=hit;
+            else if(chosen.end || !wrap) break;
+            wrapped=hit;
+        } else {
+            if(hit.start>=from) { chosen=hit; break; }
+            if(!wrapped.end) wrapped=hit;
         }
     }
-    free(prefix); return true;
+    if(!chosen.end && wrap) chosen=wrapped;
+    if(!chosen.end) return false;
+    *out=chosen; return true;
+}
+bool ce_document_search_next_ex(const CeDocument *doc,const char *query,size_t from,
+    bool backward,bool wrap,unsigned flags,size_t *start,size_t *end) {
+    Search s={0}; Match match;
+    if(!search_init(&s,doc,query,flags)) return false;
+    bool found=select_match(&s,from,backward,wrap,&match);
+    free(s.prefix);
+    if(!found) return false;
+    if(start) *start=match.start;
+    if(end) *end=match.end;
+    return true;
+}
+bool ce_document_search_count(const CeDocument *doc,const char *query,size_t caret,
+    unsigned flags,size_t *total_out,size_t *current_index_out) {
+    Search s={0}; Match match; size_t total=0,index=0;
+    if(!search_init(&s,doc,query,flags)) return false;
+    while(search_match(&s,true,&match)) {
+        ++total;
+        if(match.start<=caret) index=total;
+    }
+    free(s.prefix);
+    if(total_out) *total_out=total;
+    if(current_index_out) *current_index_out=index;
+    return true;
 }
 bool ce_document_search_next(const CeDocument *doc,const char *query,size_t from,
                              bool wrap,size_t *start,size_t *end) {
@@ -140,7 +206,7 @@ static bool transform_blocks(Transform *t,cJSON *node,unsigned depth) {
     const char *type=node_type(node);
     bool editable=!strcmp(type,"paragraph") || !strcmp(type,"heading") || !strcmp(type,"codeBlock");
     bool leaf=editable || !strcmp(type,"zoteroCitationBlock") || !strcmp(type,"zoteroEndnoteSection") ||
-        !strcmp(type,"image") || !strcmp(type,"horizontalRule") ||
+        !strcmp(type,"image") || !strcmp(type,"horizontalRule") || !strcmp(type,"table") ||
         (!cJSON_GetObjectItemCaseSensitive(node,"content") && strcmp(type,"doc"));
     if(leaf) {
         CeBlockInfo block; if(!ce_document_block_info(t->doc,t->block++,&block)) return false;
@@ -151,18 +217,19 @@ static bool transform_blocks(Transform *t,cJSON *node,unsigned depth) {
         if(!transform_blocks(t,child,depth+1)) return false;
     return true;
 }
-bool ce_document_search_replace(CeDocument *doc,const char *query,const char *replacement,
-    size_t from,bool all,size_t *count,size_t *cursor,char *error,size_t capacity) {
+bool ce_document_search_replace_ex(CeDocument *doc,const char *query,const char *replacement,
+    size_t from,bool all,unsigned flags,size_t *count,size_t *cursor,char *error,size_t capacity) {
     if(!doc || !text_valid(query,false) || !text_valid(replacement,true))
         return problem(error,capacity,"请输入有效的单行查找文字；替换内容可留空");
     Matches matches={0};
-    if(!collect(doc,query,!all,&matches)) { free(matches.items); return problem(error,capacity,"内存不足，原文保持不变"); }
+    Search s={0}; Match hit;
+    bool ready=search_init(&s,doc,query,flags);
+    if(ready && all) {
+        while(ready && search_match(&s,false,&hit)) ready=append_match(&matches,hit.start,hit.end);
+    } else if(ready && select_match(&s,from,false,true,&hit)) ready=append_match(&matches,hit.start,hit.end);
+    free(s.prefix);
+    if(!ready) { free(matches.items); return problem(error,capacity,"内存不足，原文保持不变"); }
     if(!matches.count) { free(matches.items); if(count) *count=0; if(cursor) *cursor=from; return true; }
-    if(!all) {
-        size_t selected=0;
-        for(size_t i=0;i<matches.count;i++) if(matches.items[i].start>=from) { selected=i; break; }
-        matches.items[0]=matches.items[selected]; matches.count=1;
-    }
     char *json=ce_document_export_json(doc); cJSON *root=NULL;
     bool ok=json && ce_csl_json_parse_strict(json,strlen(json),&root,error,capacity); free(json);
     Transform transform={doc,matches.items,matches.count,0,0,replacement,strlen(replacement)};
@@ -178,4 +245,8 @@ bool ce_document_search_replace(CeDocument *doc,const char *query,const char *re
         if(count) *count=matches.count; if(cursor) *cursor=position;
     } else problem(error,capacity,ce_document_error(doc));
     free(matches.items); return ok;
+}
+bool ce_document_search_replace(CeDocument *doc,const char *query,const char *replacement,
+    size_t from,bool all,size_t *count,size_t *cursor,char *error,size_t capacity) {
+    return ce_document_search_replace_ex(doc,query,replacement,from,all,CE_SEARCH_NONE,count,cursor,error,capacity);
 }

@@ -13,6 +13,17 @@ struct PlatformExport {
     size_t size;
     char message[512];
 };
+static const struct { SDL_DialogFileFilter filter; const char *mime; } export_formats[] = {
+    [PLATFORM_EXPORT_JSON]     = {{"JSON document","json"},"application/json;charset=utf-8"},
+    [PLATFORM_EXPORT_MARKDOWN] = {{"Markdown article","md"},"text/markdown;charset=utf-8"},
+    [PLATFORM_EXPORT_HTML]     = {{"HTML article","html"},"text/html;charset=utf-8"},
+    [PLATFORM_EXPORT_ZIP]      = {{"ZIP archive","zip"},"application/zip"},
+    [PLATFORM_EXPORT_EPUB]     = {{"EPUB","epub"},"application/epub+zip"},
+    [PLATFORM_EXPORT_DOCX]     = {{"Word document","docx"},"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+};
+const char *platform_export_extension(PlatformExportKind kind) {
+    return (unsigned)kind<SDL_arraysize(export_formats)?export_formats[kind].filter.pattern:NULL;
+}
 
 static void completed(PlatformExport *job, PlatformExportStatus status, const char *message) {
     SDL_strlcpy(job->message, message, sizeof(job->message));
@@ -41,15 +52,11 @@ EM_JS(int, download_text, (const char *filename, const char *data, size_t size, 
 });
 #elif defined(SDL_PLATFORM_IOS)
 void platform_export_ios_begin(SDL_Window *window, PlatformExport *job,
-                               const char *filename, const void *json, size_t size);
+                               const char *filename, const void *data, size_t size,PlatformExportKind kind);
 void platform_export_ios_complete(PlatformExport *job, PlatformExportStatus status, const char *message) {
     completed(job, status, message);
 }
 #else
-static const SDL_DialogFileFilter filters[] = {
-    {"JSON document", "json"}, {"Markdown article", "md"}, {"HTML article", "html"}, {"ZIP archive", "zip"}, {"EPUB book", "epub"}, {"Word document", "docx"}
-};
-
 static void SDLCALL selected_file(void *userdata, const char *const *paths, int filter) {
     (void)filter;
     PlatformExport *job = userdata;
@@ -72,8 +79,7 @@ static void SDLCALL selected_file(void *userdata, const char *const *paths, int 
 #endif
     const char *name = slash ? slash + 1 : path;
     const char *extension = strrchr(name, '.');
-    const char *required=filters[job->kind].pattern;
-    if (!extension || SDL_strcasecmp(extension+1, required) || !note_store_valid_export_name(name)) {
+    if (!extension || SDL_strcasecmp(extension+1,platform_export_extension(job->kind)) || !note_store_valid_export_name(name)) {
         SDL_free(path);
         completed(job, PLATFORM_EXPORT_FAILED, "请选择与导出格式一致的有效文件名（.json / .md / .html / .zip / .epub / .docx）"); return;
     }
@@ -97,11 +103,11 @@ PlatformExport *platform_export_json(SDL_Window *window, const char *filename, c
     return platform_export_text(window,filename,json,PLATFORM_EXPORT_JSON);
 }
 PlatformExport *platform_export_text(SDL_Window *window,const char *filename,const char *json,PlatformExportKind kind) {
-    if(!json || kind>PLATFORM_EXPORT_HTML) return NULL;
+    if(!json || (kind!=PLATFORM_EXPORT_JSON && kind!=PLATFORM_EXPORT_MARKDOWN && kind!=PLATFORM_EXPORT_HTML)) return NULL;
     return platform_export_bytes(window,filename,json,strlen(json),kind);
 }
 PlatformExport *platform_export_bytes(SDL_Window *window,const char *filename,const void *json,size_t size,PlatformExportKind kind) {
-    if (!filename || (!json && size) || size>128u*1024u*1024u || kind<PLATFORM_EXPORT_JSON || kind>PLATFORM_EXPORT_DOCX) return NULL;
+    if (!filename || (!json && size) || size>128u*1024u*1024u || !platform_export_extension(kind)) return NULL;
     PlatformExport *job = SDL_calloc(1, sizeof(*job));
     if (!job) return NULL;
     job->data = SDL_malloc(size+1); if(job->data) { if(size) memcpy(job->data,json,size); job->data[size]=0; } job->size=size; job->filename = SDL_strdup(filename); job->kind=kind;
@@ -111,16 +117,13 @@ PlatformExport *platform_export_bytes(SDL_Window *window,const char *filename,co
     SDL_SetAtomicInt(&job->status, PLATFORM_EXPORT_PENDING);
 #ifdef __EMSCRIPTEN__
     (void)window;
-    const char *mime=kind==PLATFORM_EXPORT_DOCX?
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document":kind==PLATFORM_EXPORT_EPUB?"application/epub+zip":kind==PLATFORM_EXPORT_ZIP?"application/zip":kind==PLATFORM_EXPORT_MARKDOWN?"text/markdown;charset=utf-8":
-        kind==PLATFORM_EXPORT_HTML?"text/html;charset=utf-8":"application/json;charset=utf-8";
-    if (download_text(job->filename, job->data,job->size,mime))
+    if (download_text(job->filename, job->data,job->size,export_formats[kind].mime))
         completed(job, PLATFORM_EXPORT_DONE, "已请求下载文档");
     else completed(job, PLATFORM_EXPORT_FAILED, "无法开始下载文档");
 #elif defined(SDL_PLATFORM_IOS)
-    platform_export_ios_begin(window, job, job->filename, job->data,job->size);
+    platform_export_ios_begin(window, job, job->filename, job->data,job->size,kind);
 #else
-    SDL_ShowSaveFileDialog(selected_file, job, window, &filters[kind], 1, job->filename);
+    SDL_ShowSaveFileDialog(selected_file, job, window, &export_formats[kind].filter, 1, job->filename);
 #endif
     return job;
 }

@@ -6,6 +6,8 @@ typedef struct SearchScan {
     SearchHit *hits;
     size_t count,capacity,next,skipped;
     bool active_seen;
+    unsigned flags;
+    char folder[256];
 } SearchScan;
 
 static void search_free_hits(SearchHit *hits,size_t count) {
@@ -20,6 +22,22 @@ static void search_cancel_scan(App *a) {
         free(scan->query); free(scan);
         a->search_scan=NULL;
     }
+}
+static bool search_select(App *a,const char *query,size_t from,bool backward) {
+    size_t start,end,total,index;
+    if(!ce_document_search_next_ex(a->doc,query,from,backward,true,a->search_flags,&start,&end)) {
+        message(a,"没有找到匹配文本"); return false;
+    }
+    if(!ce_document_search_count(a->doc,query,start,a->search_flags,&total,&index)) {
+        message(a,"无法统计匹配文字"); return false;
+    }
+    a->edit->highlight1=(int)start; a->edit->highlight2=a->edit->cursor=(int)end;
+    a->edit->cursor_trailing=false;
+    char status[96]; SDL_snprintf(status,sizeof status,"第 %zu / %zu 处",index,total); message(a,status);
+    return true;
+}
+static const char *search_folder(const App *a) {
+    return *a->sidebar_filter.folder?a->sidebar_filter.folder:a->article_info.folder;
 }
 static void search_results_clear(App *a) {
     search_cancel_scan(a);
@@ -42,8 +60,9 @@ static char *search_snippet(const CeDocument *doc,size_t start,size_t end) {
     return out;
 }
 static bool search_add(SearchScan *scan,const char *name,const CeDocument *doc) {
-    size_t start,end;
-    if(!ce_document_search_next(doc,scan->query,0,false,&start,&end)) return true;
+    size_t start,end,total,index;
+    if(!ce_document_search_next_ex(doc,scan->query,0,false,false,scan->flags,&start,&end)) return true;
+    if(!ce_document_search_count(doc,scan->query,start,scan->flags,&total,&index)) return false;
     if(scan->count==scan->capacity) {
         if(scan->capacity>SIZE_MAX/2/sizeof *scan->hits) return false;
         size_t capacity=scan->capacity?scan->capacity*2:8;
@@ -51,14 +70,21 @@ static bool search_add(SearchScan *scan,const char *name,const CeDocument *doc) 
         if(!hits) return false;
         scan->hits=hits; scan->capacity=capacity;
     }
-    SearchHit hit={copy_string(name),search_snippet(doc,start,end),start,end};
+    SearchHit hit={copy_string(name),search_snippet(doc,start,end),start,end,total};
     if(!hit.name || !hit.snippet) { free(hit.name); free(hit.snippet); return false; }
     scan->hits[scan->count++]=hit;
     return true;
 }
 static bool search_article(App *a,SearchScan *scan,const char *name) {
-    if(a->active && !strcmp(a->active,name)) {
-        scan->active_seen=true;
+    bool active=a->active && !strcmp(a->active,name);
+    if(active) scan->active_seen=true;
+    if(*scan->folder) {
+        CeArticleInfo info;
+        if(active) info=a->article_info;
+        else if(!ce_writing_article_get(&a->writing_store,name,&info)) { ++scan->skipped; return true; }
+        if(!ce_writing_folder_matches(info.folder,scan->folder)) return true;
+    }
+    if(active) {
         return search_add(scan,name,a->doc);
     }
     char *data=NULL; size_t length=0; char error[256];
@@ -82,6 +108,8 @@ static bool search_collect(App *a,const char *query) {
     if(note_store_list(&a->store,&scan->files)!=NOTE_OK) {
         free(scan->query); free(scan); message(a,a->store.error); return false;
     }
+    scan->flags=a->search_flags;
+    if(a->search_scope_folder) SDL_strlcpy(scan->folder,search_folder(a),sizeof scan->folder);
     search_cancel_scan(a); a->search_scan=scan;
     a->search_open=true; a->manager_open=false; a->touch_menu_visible=false;
     a->search_dragging=false; SDL_CaptureMouse(false);
@@ -102,7 +130,7 @@ static void search_tick(App *a) {
     }
     a->redraw=true;
     if(ok && scan->next<scan->files.count) return;
-    if(ok && a->active && !scan->active_seen) ok=search_add(scan,a->active,a->doc);
+    if(ok && a->active && !scan->active_seen) ok=search_article(a,scan,a->active);
     if(!ok) {
         search_close(a);
         message(a,"内存不足，搜索结果保持不变"); return;
@@ -141,12 +169,12 @@ static void search_begin_find(App *a) {
 static bool search_select_match(App *a,const char *query,bool previous) {
     size_t start,end;
     get_selection(a,&start,&end);
-    if(!ce_document_find(a->doc,query,previous?start:end,previous,&start,&end)) {
-        message(a,"没有找到匹配文本"); return false;
-    }
-    a->edit->highlight1=(int)start; a->edit->highlight2=(int)end;
-    a->edit->cursor=(int)end; a->edit->cursor_trailing=false; a->typing_mask=0;
-    reveal_cursor(a); message(a,"已选中匹配文本"); return true;
+    size_t from=previous?start:end,hit;
+    if(!previous && end-start==strlen(query) &&
+       ce_document_search_next_ex(a->doc,query,start,false,false,a->search_flags,&hit,NULL) && hit==start)
+        from=start+1;
+    if(!search_select(a,query,from,previous)) return false;
+    a->typing_mask=0; reveal_cursor(a); return true;
 }
 static void search_begin_all(App *a) {
     a->manager_open=false;
@@ -191,8 +219,8 @@ static bool search_prompt_accept(App *a,const char *value) {
     char *replacement=copy_string(value);
     if(!replacement) { message(a,"内存不足，原文保持不变"); return true; }
     CeDocument *candidate=edit_candidate(a); size_t count=0,cursor=0;
-    bool ok=candidate && ce_document_search_replace(candidate,a->replace_query,replacement,
-        a->selection_start,a->replace_all,&count,&cursor,a->edit_error,sizeof a->edit_error);
+    bool ok=candidate && ce_document_search_replace_ex(candidate,a->replace_query,replacement,
+        a->selection_start,a->replace_all,a->search_flags,&count,&cursor,a->edit_error,sizeof a->edit_error);
     if(!ok) { ce_document_free(candidate); free(replacement); message(a,a->edit_error); return true; }
     if(!count) { ce_document_free(candidate); free(replacement); close_prompt(a); message(a,"没有找到匹配文字"); return true; }
     if(!edit_commit(a,candidate,true,NULL,false)) { free(replacement); message(a,a->edit_error); return true; }
@@ -204,7 +232,7 @@ static bool search_prompt_accept(App *a,const char *value) {
     char status[128]; SDL_snprintf(status,sizeof status,"已替换 %zu 处 · 可一次撤销",count); message(a,status);
     return true;
 }
-enum { SEARCH_ROW_HEIGHT=70, SEARCH_HEADER_HEIGHT=94 };
+enum { SEARCH_ROW_HEIGHT=70, SEARCH_HEADER_HEIGHT=122 };
 static SDL_FRect search_list_area(const App *a) {
     return (SDL_FRect){a->search_area.x+8,a->search_area.y+SEARCH_HEADER_HEIGHT,
         a->search_area.w-16,SDL_max(0,a->search_area.h-SEARCH_HEADER_HEIGHT-8)};
@@ -216,7 +244,20 @@ static void search_layout(App *a) {
     a->search_area=(SDL_FRect){(a->width-width)/2,12,width,height};
     a->search_close=(SDL_FRect){a->search_area.x+width-80,22,68,36};
     a->search_again=(SDL_FRect){a->search_area.x+width-172,22,84,36};
-    a->search_scroll=SDL_clamp(a->search_scroll,0,SDL_max(0,(float)a->search_count*SEARCH_ROW_HEIGHT-search_list_area(a).h));
+    float w=SDL_min(126.0f,(width-32)/3);
+    for(size_t i=0;i<3;i++) a->search_toggles[i]=(SDL_FRect){a->search_area.x+8+i*(w+8),64,w,34};
+    a->search_rows=search_list_area(a);
+    a->search_scroll=SDL_clamp(a->search_scroll,0,SDL_max(0,(float)a->search_count*70-a->search_rows.h));
+}
+static void search_toggle(App *a,size_t option) {
+    if(a->search_scan || (option==2 && !*search_folder(a))) return;
+    unsigned flags=a->search_flags;
+    bool scoped=a->search_scope_folder;
+    if(option==2) a->search_scope_folder=!scoped;
+    else a->search_flags^=option==0?CE_SEARCH_CASE_SENSITIVE:CE_SEARCH_WHOLE_WORD;
+    if(!search_collect(a,a->all_search_query)) {
+        a->search_flags=flags; a->search_scope_folder=scoped;
+    }
 }
 static void search_open_hit(App *a,size_t index) {
     if(a->search_scan || index>=a->search_count) return;
@@ -227,15 +268,12 @@ static void search_open_hit(App *a,size_t index) {
             message(a,"文章未打开；请先完成当前文章保存，再重试"); return;
         }
     }
-    size_t start,end;
-    if(!ce_document_search_next(a->doc,a->all_search_query,hit->start,true,&start,&end)) {
+    if(!search_select(a,a->all_search_query,hit->start,false)) {
         message(a,"文章内容已变化，未找到原匹配；请重新搜索"); return;
     }
-    search_close(a); a->edit->cursor=(int)end; a->edit->cursor_trailing=false;
-    a->edit->highlight1=(int)start; a->edit->highlight2=(int)end; a->typing_mask=0;
+    search_close(a); a->typing_mask=0;
     char *query=copy_string(a->all_search_query); if(query) { free(a->search_keyword); a->search_keyword=query; }
     layout(a); reveal_cursor(a); platform_web_input_request_focus();
-    message(a,"已打开搜索结果并选中匹配文字");
 }
 /* Parent calls after library/prompt routing and before normal editor input. */
 static bool search_event(App *a,SDL_Event *event) {
@@ -283,7 +321,7 @@ static bool search_event(App *a,SDL_Event *event) {
             a->search_drag_x=x; a->search_drag_y=y; a->search_drag_scroll=a->search_scroll;
             a->search_pressed_row=row>=0?(size_t)(row/SEARCH_ROW_HEIGHT):SIZE_MAX;
             SDL_CaptureMouse(true);
-        }
+        } else for(size_t i=0;i<3;i++) if(contains(a->search_toggles[i],x,y)) { search_toggle(a,i); break; }
     } else if(event->type==SDL_EVENT_MOUSE_MOTION && a->search_dragging) {
         float dx=event->motion.x-a->search_drag_x,dy=event->motion.y-a->search_drag_y;
         if(SDL_fabsf(dx)>=CE_TOUCH_SLOP || SDL_fabsf(dy)>=CE_TOUCH_SLOP) a->search_drag_moved=true;
@@ -308,18 +346,28 @@ static void search_draw(App *a) {
     label(a,"重新搜索",a->search_again.x+8,a->search_again.y+7,text);
     label(a,"关闭",a->search_close.x+16,a->search_close.y+7,text);
     clipped_label(a,"搜索文章",(SDL_FRect){a->search_area.x+14,29,a->search_area.w-196,28},text);
+    const char *labels[]={"区分大小写","整词匹配","仅当前分组"};
+    const bool selected[]={(a->search_flags&CE_SEARCH_CASE_SENSITIVE)!=0,
+        (a->search_flags&CE_SEARCH_WHOLE_WORD)!=0,a->search_scope_folder};
+    CeRichTheme theme=ce_rich_theme_for_paper(a->prefs.theme);
+    for(size_t i=0;i<3;i++) {
+        if(i==2 && !*search_folder(a)) continue;
+        SDL_FRect box=a->search_toggles[i];
+        fill(a,box,selected[i]?theme.selection:surface);
+        clipped_label(a,labels[i],(SDL_FRect){box.x+6,box.y+5,box.w-10,26},text);
+    }
     char title[512];
     if(a->search_scan) {
         SearchScan *scan=a->search_scan;
         SDL_snprintf(title,sizeof title,"正在搜索 %zu / %zu 篇 · %s",scan->next,scan->files.count,scan->query);
-        clipped_label(a,title,(SDL_FRect){a->search_area.x+14,68,a->search_area.w-28,28},text);
+        clipped_label(a,title,(SDL_FRect){a->search_area.x+14,103,a->search_area.w-28,28},text);
         return;
     }
     SDL_snprintf(title,sizeof title,"%zu 篇 · %s",a->search_count,a->all_search_query?a->all_search_query:"");
     SDL_Color muted=secondary_ink(a);
     bool hint=a->search_count && a->search_area.w>=560;
-    clipped_label(a,title,(SDL_FRect){a->search_area.x+14,68,a->search_area.w-(hint?190:28),28},text);
-    if(hint) small_label(a,"↑ ↓ 选择 · Enter 打开",(SDL_FRect){a->search_area.x+a->search_area.w-158,72,148,22},muted);
+    clipped_label(a,title,(SDL_FRect){a->search_area.x+14,103,a->search_area.w-(hint?190:28),28},text);
+    if(hint) small_label(a,"↑ ↓ 选择 · Enter 打开",(SDL_FRect){a->search_area.x+a->search_area.w-158,107,148,22},muted);
     SDL_FRect list=search_list_area(a);
     SDL_Rect clip={(int)list.x,(int)list.y,(int)list.w,(int)list.h};
     SDL_SetRenderClipRect(a->renderer,&clip);

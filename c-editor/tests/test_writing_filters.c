@@ -115,6 +115,17 @@ int main(int argc,char **argv) {
     assert(note_store_upsert(&side,"catalog.json",legacy,sizeof legacy-1)==NOTE_OK && ce_writing_store_open(&s,argv[1]));
     assert(ce_writing_filters_list(&s,&list) && !list.count && !list.skipped); original(&side,legacy);
     assert(ce_writing_filter_save(&s,"a",&all,false) && ce_writing_filter_remove(&s,"a")); original(&side,legacy);
+    CeWritingFilter nested={.smart={.folder="书稿",.include_tags="首页",.exclude_tags="旧",
+                                         .keyword="abc",.status=2,.material_mode=CE_MATERIAL_EXCLUDE}};
+    assert(ce_writing_filter_save(&s,"嵌套",&nested,false));
+    ce_writing_store_close(&s); assert(ce_writing_store_open(&s,argv[1]));
+    assert(ce_writing_filters_list(&s,&list) && list.count==1 && !list.skipped);
+    CeArticleInfo chapter={.folder="书稿/上",.tags="首页",.status=1};
+    assert(ce_writing_filter_matches(&list.entries[0].filter.smart,"abc.md",&chapter));
+    chapter.material=true;
+    assert(!ce_writing_filter_matches(&list.entries[0].filter.smart,"abc.md",&chapter));
+    assert(ce_writing_filter_save(&s,"嵌套",&all,true));
+    assert(ce_writing_filters_list(&s,&list) && list.count==1 && !*list.entries[0].filter.smart.folder);
     ce_writing_filters_free(&list); ce_writing_filters_free(&list);
     ce_writing_store_close(&s); note_store_destroy(&side); note_store_destroy(&notes);
     puts("Named filter criteria, guarded updates, skipped formats, rollback and full backup passed");

@@ -62,7 +62,7 @@ export async function checkSavedFilters({cdp,evaluate,rendered,reload,click,tap,
         await cdp('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:120,y,id:1}]});await rendered();
     }
     await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await rendered();
-    await tap(89,540);await screenshot('browser-saved-filter-phone.png');await tap(231,496);
+    await tap(89,508);await screenshot('browser-saved-filter-phone.png');await tap(231,496);
     assert.equal(await evaluate('document.title'),title+'.json — Note Lab');
     await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});await metrics(1100,760,false);
     await key('l','KeyL',76,10);await key('End','End',35);await enter();

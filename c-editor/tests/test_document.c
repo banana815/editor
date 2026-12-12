@@ -130,6 +130,55 @@ static void test_format(void) {
     ce_document_free(d);
     ce_document_free(round);
 }
+static void test_writing_marks(void) {
+    const char *source="<p><code><s><span data-notelab-comment=\"1\">"
+        "<span data-notelab-footnote=\"A &amp; &quot;字&quot;\">ab<br>cd</span></span></s></code></p>";
+    unsigned all=CE_MARK_CODE|CE_MARK_STRIKE|CE_MARK_COMMENT|CE_MARK_FOOTNOTE;
+    const char *note="A & \"字\"";
+    CeDocument *d=load(source,CE_FORMAT_HTML);
+    char *html=ce_document_export_html(d), *json=ce_document_export_json(d);
+    assert(html && strstr(html,"<code><del><span data-notelab-comment=\"1\">"));
+    assert(strstr(html,"data-notelab-footnote=\"A &amp; &quot;字&quot;\""));
+    assert(json && strstr(json,"\"code\"") && strstr(json,"\"strike\"") &&
+           strstr(json,"\"notelabComment\"") && strstr(json,"\"notelabFootnote\""));
+    CeDocument *round_html=load(html,CE_FORMAT_HTML), *round_json=load(json,CE_FORMAT_JSON);
+    CeDocument *docs[]={d,round_html,round_json};
+    for (size_t i=0;i<3;i++) {
+        assert(!strcmp(ce_document_text(docs[i]),"ab\ncd"));
+        for (size_t j=0;j<5;j++) {
+            CeStyle st=ce_document_style_at(docs[i],j);
+            assert(st.marks==all && !strcmp(st.footnote,note));
+        }
+    }
+    assert(ce_document_clear_formatting(d,1,4));
+    assert(!ce_document_style_at(d,1).marks && !ce_document_style_at(d,2).marks);
+    assert(ce_document_style_at(d,0).marks==all && ce_document_style_at(d,4).marks==all);
+    assert(ce_document_undo(d));
+    char *again=ce_document_export_json(d); assert(again && !strcmp(json,again)); free(again);
+    assert(ce_document_redo(d) && !ce_document_style_at(d,3).marks);
+    assert(ce_document_style(d,0,1,CE_MARK_FOOTNOTE,"新注",true));
+    assert(!strcmp(ce_document_style_at(d,0).footnote,"新注"));
+    assert(ce_document_style(d,0,1,CE_MARK_FOOTNOTE,NULL,false));
+    assert(ce_document_style_at(d,0).marks==(all&~CE_MARK_FOOTNOTE));
+    char limit[CE_FOOTNOTE_MAX_BYTES+2]; memset(limit,'a',sizeof limit);
+    limit[CE_FOOTNOTE_MAX_BYTES]=0;
+    assert(ce_document_style(d,0,1,CE_MARK_FOOTNOTE,limit,true));
+    limit[CE_FOOTNOTE_MAX_BYTES]='b'; limit[CE_FOOTNOTE_MAX_BYTES+1]=0;
+    uint64_t rev=ce_document_revision(d);
+    assert(!ce_document_style(d,0,1,CE_MARK_FOOTNOTE,limit,true));
+    assert(!ce_document_style(d,0,1,CE_MARK_FOOTNOTE,NULL,true));
+    assert(ce_document_revision(d)==rev && strlen(ce_document_style_at(d,0).footnote)==CE_FOOTNOTE_MAX_BYTES);
+    free(json); free(html); ce_document_free(d); ce_document_free(round_html); ce_document_free(round_json);
+
+    d=load("{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\","
+           "\"text\":\"abc\",\"custom\":\"keep\",\"marks\":[{\"type\":\"futureMark\"},{\"type\":\"notelabFootnote\","
+           "\"attrs\":{\"note\":\"old\",\"future\":4503599627370501}}]}]}]}",CE_FORMAT_JSON);
+    assert(ce_document_style(d,1,2,CE_MARK_FOOTNOTE,"edited",true));
+    json=ce_document_export_json(d);
+    assert(json && strstr(json,"\"text\":\"b\",\"custom\":\"keep\",\"marks\":[{\"type\":\"futureMark\"},"
+                "{\"type\":\"notelabFootnote\",\"attrs\":{\"future\":4503599627370501,\"note\":\"edited\"}}]"));
+    free(json); ce_document_free(d);
+}
 static void test_migration(void) {
     const char *s =
         "<h2 style=\"text-align: center\">标题</h2><ul><li><p><em>Nested</em></p><ol "
@@ -812,6 +861,7 @@ int main(void) {
     test_style_run_boundaries();
     test_edit();
     test_format();
+    test_writing_marks();
     test_migration();
     test_unknown_json();
     test_citation_identity();

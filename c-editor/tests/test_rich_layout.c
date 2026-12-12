@@ -70,6 +70,9 @@ static void test_cluster_sequence(CeRichLayout *layout,TTF_Font *font,const CeRi
 static void test_wrap_and_empty(CeRichLayout *l,const CeRichTheme *theme) {
     CeDocument *d=load("",CE_FORMAT_TEXT); update(l,d,200,theme);
     SDL_FRect p; assert(ce_rich_layout_caret(l,0,&p)); assert(p.h>0);
+    SDL_FRect row,next,edge;
+    assert(ce_rich_layout_row_rect(l,0,true,&row) && row.w==0 && row.y==p.y && row.h==p.h);
+    assert(!ce_rich_layout_row_rect(l,1,false,&row) && !ce_rich_layout_row_rect(NULL,0,false,&row));
     assert(ce_rich_layout_hit_test(l,1000,1000)==0);
     ce_document_free(d);
     /* Empty editable blocks can omit content in TipTap JSON. Both encodings
@@ -91,9 +94,17 @@ static void test_wrap_and_empty(CeRichLayout *l,const CeRichTheme *theme) {
     }
     char text[10001]; memset(text,'x',sizeof text-1); text[sizeof text-1]=0;
     d=load(text,CE_FORMAT_TEXT); update(l,d,100,theme);
+    assert(ce_rich_layout_row_rect(l,0,false,&row) && row.w>0);
+    size_t wrap=ce_rich_layout_hit_test(l,1000,row.y+row.h/2);
+    assert(wrap>0 && wrap<strlen(text));
+    assert(ce_rich_layout_row_rect(l,wrap,true,&edge) && edge.x==row.x && edge.y==row.y && edge.w==row.w);
+    assert(ce_rich_layout_row_rect(l,wrap,false,&next) && next.y==row.y+row.h);
+    assert(ce_rich_layout_caret_affinity(l,wrap,true,&p) && p.x==edge.x+edge.w && p.y==edge.y);
+    assert(ce_rich_layout_caret(l,wrap,&p) && p.x==next.x && p.y==next.y);
     assert(ce_rich_layout_caret(l,5000,&p));
     assert(p.y>0 && isfinite(p.y) && p.x<110);
     assert(ce_rich_layout_caret(l,10000,&p));
+    assert(ce_rich_layout_row_rect(l,10000,false,&row) && row.y==p.y && row.h==p.h);
     assert(p.y+p.h<=ce_rich_layout_height(l));
     assert(ce_rich_layout_hit_test(l,1000,1e9f)==10000);
     ce_document_free(d);
@@ -102,6 +113,11 @@ static void test_wrap_and_empty(CeRichLayout *l,const CeRichTheme *theme) {
     SDL_FRect a,b;
     assert(ce_rich_layout_caret(l,0,&a) && ce_rich_layout_caret(l,2,&b) && b.y>a.y);
     assert(ce_rich_layout_caret(l,4,&a) && a.y>b.y);
+    assert(ce_rich_layout_row_rect(l,4,true,&row) && row.w==0 && row.y==a.y);
+    const char *text_start=ce_document_text(d),*cjk=strstr(text_start,"中文"); assert(cjk);
+    size_t offset=(size_t)(cjk-text_start);
+    assert(ce_rich_layout_row_rect(l,offset,true,&next) && next.w>0 && next.y>=row.y+row.h);
+    assert(ce_rich_layout_row_rect(l,offset+1,false,&edge) && edge.x==next.x && edge.y==next.y);
     ce_document_free(d);
 }
 static void test_block_spacing(CeRichLayout *layout,const CeRichTheme *theme) {
@@ -538,6 +554,41 @@ static void test_emoji(CeRichLayout *layout,TTF_Font *emoji,const CeRichTheme *t
         ce_document_free(doc);
     }
 }
+static void test_writing_decorations(CeRichLayout *layout,SDL_Renderer *renderer) {
+    CeDocument *doc=load("<p><code>    </code><del>    </del><span data-notelab-comment=\"1\">    </span>"
+                         "<span data-notelab-footnote=\"note\">    </span></p>",CE_FORMAT_HTML);
+    assert(ce_document_length(doc)==16);
+    for (int dark=0;dark<=1;dark++) {
+        CeRichTheme theme=ce_rich_theme_default(dark);
+        Uint8 paper=dark ? 25 : 255;
+        update(layout,doc,450,&theme);
+        assert(SDL_SetRenderClipRect(renderer,NULL));
+        SDL_SetRenderDrawColor(renderer,paper,paper,paper,255); assert(SDL_RenderClear(renderer));
+        assert(ce_rich_layout_draw(layout,0,0,NULL,0,0));
+        SDL_Surface *surface=SDL_RenderReadPixels(renderer,NULL); assert(surface);
+        int first[4]={0},rows[4]={0};
+        for (size_t i=0;i<4;i++) {
+            SDL_FRect left,right;
+            assert(ce_rich_layout_caret(layout,4*i,&left) && ce_rich_layout_caret(layout,4*i+4,&right));
+            assert(right.x>left.x && right.y==left.y);
+            int x=(int)((left.x+right.x)/2);
+            for (int y=(int)left.y;y<(int)(left.y+left.h);y++) {
+                Uint8 r,g,b,a; assert(SDL_ReadSurfacePixel(surface,x,y,&r,&g,&b,&a));
+                if (r!=paper || g!=paper || b!=paper) {
+                    if (!rows[i]) first[i]=y;
+                    rows[i]++;
+                }
+            }
+        }
+        if (rows[0]<=8 || rows[2]<=8 || !rows[1] || rows[1]>3 || !rows[3] || rows[3]>3 || first[1]>=first[3])
+            fprintf(stderr,"theme %d: code/strike/comment/footnote pixel rows %d/%d/%d/%d, strike and underline at %d/%d\n",
+                    dark,rows[0],rows[1],rows[2],rows[3],first[1],first[3]);
+        assert(rows[0]>8 && rows[2]>8); /* Code chip and comment pill. */
+        assert(rows[1]>0 && rows[1]<=3 && rows[3]>0 && rows[3]<=3 && first[1]<first[3]);
+        SDL_DestroySurface(surface);
+    }
+    ce_document_free(doc);
+}
 static SDL_Surface *resolve_test_image(void *context,const struct cJSON *image,char *error,size_t capacity) {
     (void)image; (void)error; (void)capacity; (*(unsigned *)context)++;
     SDL_Surface *surface=SDL_CreateSurface(100,50,SDL_PIXELFORMAT_RGBA32);
@@ -610,7 +661,70 @@ static void test_longform(CeRichLayout *l,SDL_Renderer *renderer,const CeRichThe
     ce_rich_layout_set_images(l,NULL); update(l,d,240,theme); assert(calls==3); /* explicit placeholder */
     ce_document_free(d);
 }
+static void test_paper_typography(CeRichLayout *l,SDL_Renderer *renderer) {
+    CeDocument *d=load("<p>Ink 墨</p><p>Second</p>",CE_FORMAT_HTML);
+    const SDL_Color expected[]={{35,44,52,255},{58,46,36,255},{31,49,40,255},{225,229,234,255}};
+    SDL_SetRenderClipRect(renderer,NULL);
+    for(unsigned i=0;i<4;i++) {
+        CeRichTheme theme=ce_rich_theme_for_paper(i);
+        assert(!memcmp(&theme.text,&expected[i],sizeof theme.text));
+        update(l,d,320,&theme);
+        SDL_SetRenderDrawColor(renderer,100,120,140,255); assert(SDL_RenderClear(renderer));
+        assert(ce_rich_layout_draw(l,0,0,NULL,0,0));
+        SDL_Rect region={0,0,100,100}; SDL_Surface *s=SDL_RenderReadPixels(renderer,&region);
+        assert(s); unsigned solid=0;
+        for(int y=0;y<s->h;y++) for(int x=0;x<s->w;x++) {
+            Uint8 r,g,b,a; assert(SDL_ReadSurfacePixel(s,x,y,&r,&g,&b,&a));
+            if(r==theme.text.r && g==theme.text.g && b==theme.text.b) ++solid;
+        }
+        assert(solid>8); SDL_DestroySurface(s);
+    }
+    CeRichTheme theme=ce_rich_theme_for_paper(3);
+    float normal=ce_rich_layout_height(l);
+    ce_rich_layout_set_line_height(l,1.55f); size_t gen=ce_rich_layout_generation(l);
+    update(l,d,320,&theme); assert(ce_rich_layout_generation(l)==gen);
+    ce_rich_layout_set_line_height(l,.4f); update(l,d,320,&theme);
+    float tight=ce_rich_layout_height(l); assert(tight<normal);
+    ce_rich_layout_set_line_height(l,1.3f); update(l,d,320,&theme); assert(ce_rich_layout_generation(l)==gen+1);
+    ce_rich_layout_set_line_height(l,4); update(l,d,320,&theme);
+    float tall=ce_rich_layout_height(l); assert(tall>normal);
+    ce_rich_layout_set_line_height(l,2); update(l,d,320,&theme); assert(ce_rich_layout_generation(l)==gen+2);
+    SDL_FRect before,after; assert(ce_rich_layout_caret(l,2,&before));
+    ce_rich_layout_set_font_size(l,26);
+    assert(!ce_rich_layout_update(l,d,0,&theme));
+    assert(ce_rich_layout_caret(l,2,&after) && after.x==before.x && after.h==before.h);
+    update(l,d,320,&theme); assert(ce_rich_layout_caret(l,2,&after) && after.h>before.h && after.x>before.x);
+    assert(ce_rich_layout_hit_test(l,after.x+.1f,after.y+after.h/2)==2);
+    ce_document_free(d);
+}
+static void test_table(CeRichLayout *l,SDL_Renderer *renderer) {
+    CeDocument *d=load("| Left | Right |\n| --- | ---: |\n"
+                       "| a **long** cell with words to wrap | 中文 |",CE_FORMAT_MARKDOWN);
+    for (int dark=0;dark<=1;++dark) {
+        CeRichTheme theme=ce_rich_theme_default(dark!=0);
+        update(l,d,120,&theme);
+        float narrow=ce_rich_layout_height(l);
+        update(l,d,320,&theme);
+        SDL_FRect grid;
+        assert(ce_rich_layout_row_rect(l,0,false,&grid) && grid.w==320 && grid.h>40);
+        assert(ce_rich_layout_height(l)<narrow && ce_rich_layout_step(l,0,1)==3);
+        assert(ce_rich_layout_step(l,3,-1)==0 && ce_rich_layout_hit_test(l,319,grid.h-2)==3);
+        size_t rects=0;
+        ce_rich_layout_selection_rects(l,0,3,count_rect,&rects); assert(rects==1);
+        assert(SDL_SetRenderDrawColor(renderer,255,255,255,255) && SDL_RenderClear(renderer));
+        assert(ce_rich_layout_draw(l,0,0,NULL,0,0));
+        SDL_Surface *s=SDL_RenderReadPixels(renderer,NULL); assert(s);
+        Uint8 r,g,b,a;
+        assert(SDL_ReadSurfacePixel(s,2,2,&r,&g,&b,&a) && r==theme.atom_background.r && g==theme.atom_background.g);
+        assert(SDL_ReadSurfacePixel(s,0,4,&r,&g,&b,&a) && r==theme.atom_border.r && b==theme.atom_border.b);
+        SDL_DestroySurface(s);
+    }
+    ce_document_free(d);
+}
 int main(int argc,char **argv) {
+#ifdef _MSC_VER
+    _set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
+#endif
     assert(argc==2 || argc==3);
     assert(SDL_SetEnvironmentVariable(SDL_GetEnvironment(),"SDL_VIDEODRIVER","dummy",true));
     assert(SDL_Init(SDL_INIT_VIDEO)); assert(TTF_Init());
@@ -624,6 +738,7 @@ int main(int argc,char **argv) {
     test_font_reuse(layout,font,emoji,&theme);
     test_geometry(layout,&theme);
     test_cluster_sequence(layout,font,&theme);
+    test_table(layout,renderer);
     test_wrap_and_empty(layout,&theme);
     test_prose_wrap(layout,&theme);
     test_prose_run_edges(layout,font,&theme);
@@ -634,6 +749,9 @@ int main(int argc,char **argv) {
     assert(ce_rich_layout_draw(layout,0,0,NULL,0,0));
     test_pixels(layout,renderer,&theme); test_dense_text(layout,renderer,&theme,emoji!=NULL); test_longform(layout,renderer,&theme);
     test_scrolled_image_pixels(layout,renderer,&theme);
+    assert(SDL_SetRenderScale(renderer,1,1) && SDL_SetRenderViewport(renderer,NULL));
+    test_writing_decorations(layout,renderer);
+    test_paper_typography(layout,renderer);
     assert(TTF_GetFontStyle(font)==TTF_STYLE_NORMAL && TTF_GetFontSize(font)==20);
     ce_rich_layout_destroy(layout); TTF_CloseFont(font); if(emoji) TTF_CloseFont(emoji);
     SDL_DestroyRenderer(renderer); SDL_DestroyWindow(window); TTF_Quit(); SDL_Quit();

@@ -104,18 +104,24 @@ static const cJSON *first_type(const cJSON *node,const char *type) {
     return NULL;
 }
 static void test_text(void) {
-    CeDocument *source=load("<p>甲<strong>AB🙂</strong>CD</p>",CE_FORMAT_HTML);
+    CeDocument *source=load("<p>甲<code><del><span data-notelab-footnote=\"注 &amp; &quot;A&quot;\">"
+        "<span data-notelab-comment=\"1\"><strong>AB🙂</strong></span></span></del></code>CD</p>",CE_FORMAT_HTML);
     CeDocumentSlice *slice=capture_slice(source,3,9);char *json=NULL,*plain=NULL,*html=NULL;
     assert(ce_document_slice_json(slice,&json,test_error,sizeof test_error));assert(strstr(json,"bold"));
     assert(ce_document_slice_plain(slice,NULL,NULL,&plain,test_error,sizeof test_error));assert(!strcmp(plain,"AB🙂"));
     assert(ce_document_slice_html(slice,NULL,NULL,&html,test_error,sizeof test_error));assert(strstr(html,"<strong>AB🙂</strong>"));
+    assert(strstr(html,"<code><del><span data-notelab-footnote=\"注 &amp; &quot;A&quot;\"><span data-notelab-comment=\"1\">"));
     assert(strstr(html,"data-notelab-slice=\""));
     CeDocumentSlice *round=NULL;assert(ce_document_slice_parse(json,strlen(json),&round,test_error,sizeof test_error));
+    char *typed=NULL; assert(ce_document_slice_json(round,&typed,test_error,sizeof test_error));
+    assert(!strcmp(typed,json)); free(typed);
     bool found=false;assert(ce_document_slice_from_html(html,strlen(html),&round,&found,test_error,sizeof test_error) && found);
     CeDocument *target=load("xy",CE_FORMAT_TEXT);char *before=snapshot(target);CeDocumentSliceAnchor anchor={0};
     CeDocument *result=paste(target,1,1,round,&anchor);text_is(result,"xAB🙂y");
     assert(anchor.offset==7 && anchor.block_index==0 && anchor.block_offset==7);
-    assert(ce_document_style_at(result,1).marks&CE_MARK_BOLD);
+    CeStyle style=ce_document_style_at(result,1);
+    assert(style.marks==(CE_MARK_BOLD|CE_MARK_CODE|CE_MARK_COMMENT|CE_MARK_STRIKE|CE_MARK_FOOTNOTE));
+    assert(!strcmp(style.footnote,"注 & \"A\""));
     assert(!(ce_document_style_at(result,0).marks&CE_MARK_BOLD));
     document_is(target,before);assert(!ce_document_can_undo(target) && !ce_document_is_modified(target));
     char *replacement=snapshot(result);assert(ce_document_apply_json(target,replacement));assert(ce_document_can_undo(target));

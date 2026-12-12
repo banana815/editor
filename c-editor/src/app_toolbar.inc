@@ -5,6 +5,7 @@
 enum { NARROW_TOOLBAR_HEIGHT=98 };
 static float toolbar_layout(App *a) {
     a->picker_title_button=(SDL_FRect){0};
+    a->dashboard_button=(SDL_FRect){0};
     a->focus_options_button=(SDL_FRect){0};
     a->focus_button=(SDL_FRect){a->width-340.0f,3,76,42};
     a->outline_button=(SDL_FRect){a->width-258.0f,3,76,42};
@@ -33,9 +34,19 @@ static float toolbar_layout(App *a) {
     }
     const Action primary[]={ACT_SIDEBAR,ACT_NEW,ACT_SEARCH_ALL,ACT_PICKER};
     bool narrow=a->width<700;
+    if(a->width>=780) a->dashboard_button=(SDL_FRect){a->width-422.0f,3,76,42};
+    else if(narrow && a->width>=360) {
+        float unit=(a->width-16)/5.0f;
+        float first=SDL_min(unit,64.0f);
+        a->dashboard_button=(SDL_FRect){8,3,first-4,42};
+        a->focus_button=(SDL_FRect){8+first,3,2*unit-first-4,42};
+        a->outline_button=(SDL_FRect){8+unit*2,3,unit-4,42};
+        a->tools_button=(SDL_FRect){8+unit*3,3,unit-4,42};
+        a->library_button=(SDL_FRect){8+unit*4,3,unit-4,42};
+    }
     float slot=narrow?SDL_min(108.0f,(a->width-16.0f)/4):76.0f;
     size_t count=narrow?4:3;
-    if(!narrow) a->picker_title_button=(SDL_FRect){250,3,SDL_min(280,a->focus_button.x-258),42};
+    if(!narrow) a->picker_title_button=(SDL_FRect){250,3,SDL_min(280,(a->dashboard_button.w?a->dashboard_button.x:a->focus_button.x)-258),42};
     for(size_t i=0;i<SDL_arraysize(a->buttons);i++)
         for(size_t j=0;j<count;j++) if(a->buttons[i].action==primary[j])
             a->buttons[i].box=(SDL_FRect){8+j*slot,narrow?48.0f:3.0f,slot-2,42};
@@ -133,7 +144,8 @@ static void toolbar_draw(App *a) {
         title_x=258;
         fill(a,(SDL_FRect){240,15,1,18},divider);
     }
-    float title_width=a->focus_button.x-title_x-12;
+    if(a->dashboard_button.w) focus_link(a,a->dashboard_button,"仪表盘",a->dashboard_open,mouse);
+    float title_width=(a->dashboard_button.w?a->dashboard_button.x:a->focus_button.x)-title_x-12;
     if(a->picker_title_button.w>0) {
         SDL_FRect target=a->picker_title_button;
         char title[256]="切换文章";

@@ -112,7 +112,7 @@ static void check_sentences(void) {
     assert(!ce_sentence_range(bounded,0,3,0,&first,&first));
 }
 
-int main(void) {
+static void check_all(void) {
     check_sentences();
     check_sentence_selection();
     for (utf8proc_int32_t cp = 0; cp <= 0x10ffff; ++cp) {
@@ -121,6 +121,69 @@ int main(void) {
         size_t n = (size_t)utf8proc_encode_char(cp,bytes);
         assert(ce_writing_characters((const char *)bytes,n) == ce_writing_stats((const char *)bytes,n).characters);
     }
+}
+static void test_sentence_ranges(void) {
+    const char *parts[]={"🙂One.", " Two!", " Three?", "四。", "五！", "六？", "七……」",
+                         " Eight;", "九；", " 「十！？”》\")", " unfinished 字"};
+    char block[256]="";
+    for(size_t i=0;i<sizeof parts/sizeof *parts;i++) strcat(block,parts[i]);
+    size_t length=strlen(block),offset=0,start,end;
+    for(size_t i=0;i<sizeof parts/sizeof *parts;i++) {
+        size_t next=offset+strlen(parts[i]);
+        for(size_t caret=offset;caret<next;caret++) {
+            assert(ce_writing_sentence_range(block,length,caret,&start,&end));
+            assert(start==offset && end==next);
+        }
+        offset=next;
+    }
+    assert(ce_writing_sentence_range(block,length,length,&start,&end));
+    assert(start==length-strlen(parts[10]) && end==length);
+    const char *bounded="末句。  next block";
+    length=strlen("末句。  ");
+    assert(ce_writing_sentence_range(bounded,length,length,&start,&end) && start==0 && end==length);
+    assert(ce_writing_sentence_range("",0,0,&start,&end) && start==0 && end==0);
+    assert(!ce_writing_sentence_range(block,1,2,&start,&end));
+}
+
+static void test_goals(void) {
+    CeWritingStats stats={.characters=75,.words=12,.reading_minutes=1};
+    CeGoalProgress p=ce_writing_goal_progress(&stats,0,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,0,0);
+    assert(p.state==CE_GOAL_STATE_NONE && p.target==0 && p.percent==0 && p.days_remaining==-1 && !p.daily_needed);
+    p=ce_writing_goal_progress(&stats,100,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,4*86400,86400+86399);
+    assert(p.current==75 && p.target==100 && p.percent==75 && p.state==CE_GOAL_STATE_IN_PROGRESS);
+    assert(p.days_remaining==3 && p.daily_needed==9);
+    p=ce_writing_goal_progress(&stats,12,CE_GOAL_UNIT_WORDS,CE_GOAL_MODE_AT_LEAST,86401,172800);
+    assert(p.state==CE_GOAL_STATE_MET && p.current==12 && p.percent==100 && p.days_remaining==0 && !p.daily_needed);
+    p=ce_writing_goal_progress(&stats,2,CE_GOAL_UNIT_MINUTES,CE_GOAL_MODE_AT_LEAST,86399,1);
+    assert(p.current==1 && p.percent==50 && p.days_remaining==0 && p.daily_needed==1);
+    p=ce_writing_goal_progress(&stats,2,CE_GOAL_UNIT_MINUTES,CE_GOAL_MODE_ABOUT,86400,86399);
+    assert(p.state==CE_GOAL_STATE_MET && p.days_remaining==1 && p.daily_needed==0); /* minimum tolerance */
+    const size_t values[]={89,90,100,110,111};
+    const CeGoalState states[]={CE_GOAL_STATE_IN_PROGRESS,CE_GOAL_STATE_MET,CE_GOAL_STATE_MET,CE_GOAL_STATE_MET,CE_GOAL_STATE_OVER_LIMIT};
+    for(size_t i=0;i<5;i++) {
+        stats.words=values[i];
+        p=ce_writing_goal_progress(&stats,100,CE_GOAL_UNIT_WORDS,CE_GOAL_MODE_ABOUT,86400,0);
+        assert(p.state==states[i] && p.percent==values[i] && p.daily_needed==(i==0?11u:0u));
+        p=ce_writing_goal_progress(&stats,100,CE_GOAL_UNIT_WORDS,CE_GOAL_MODE_AT_MOST,86400,0);
+        assert(p.state==(values[i]<=100?CE_GOAL_STATE_MET:CE_GOAL_STATE_OVER_LIMIT) && !p.daily_needed);
+    }
+    stats.characters=SIZE_MAX-1;
+    p=ce_writing_goal_progress(&stats,SIZE_MAX,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,INT64_MAX,INT64_MIN);
+    assert(p.percent==99 && p.days_remaining>0 && p.daily_needed==1);
+    p=ce_writing_goal_progress(&stats,SIZE_MAX,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_ABOUT,0,0);
+    assert(p.state==CE_GOAL_STATE_MET && p.percent==99);
+    p=ce_writing_goal_progress(&stats,1,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,0,0);
+    assert(p.state==CE_GOAL_STATE_MET && p.percent==1000);
+    p=ce_writing_goal_progress(NULL,SIZE_MAX,CE_GOAL_UNIT_CHARS,CE_GOAL_MODE_AT_LEAST,2*86400,0);
+    assert(p.current==0 && p.percent==0 && p.daily_needed==SIZE_MAX/2+1);
+    p=ce_writing_goal_progress(NULL,20,CE_GOAL_UNIT_WORDS,CE_GOAL_MODE_AT_LEAST,1,-1);
+    assert(p.days_remaining==1 && p.daily_needed==20);
+}
+
+int main(void) {
+    check_all();
+    test_sentence_ranges();
+    test_goals();
     check(NULL, 100, 0, 0, 0, 0);
     check("", 0, 0, 0, 0, 0);
     const char *blank = " \t\r\n\v\f\xC2\xA0\xE3\x80\x80\xEF\xBF\xBC";

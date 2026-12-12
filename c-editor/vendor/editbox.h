@@ -35,6 +35,9 @@ typedef struct EditBoxLayout {
     float (*adjacent_line_y)(void *, float current_y, int direction); /* Optional for spaced rows. */
     /* Optional manuscript decoration, before IME, candidate and caret overlays. */
     void (*after_text)(void *,bool rich,int selection_start,int selection_end);
+    /* Optional painting between the text and caret, for a collapsed selection
+     * with no IME preedit. rich identifies the layout used for this frame. */
+    void (*draw_focus)(void *, float, float, bool rich);
 } EditBoxLayout;
 
 typedef struct EditBox {

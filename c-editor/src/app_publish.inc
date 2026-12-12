@@ -1,3 +1,4 @@
+#include "document_internal.h"
 /* Included after citation_export/message helpers. Publication is read-only and
  * uses a freshly evaluated private session, even when the open note has no
  * usable display session. Imported render caches never authorize output. */
@@ -37,7 +38,7 @@ static char *publish_atom_html(void *context,const cJSON *atom,char *error,size_
          * imported node. Each entryHtml was emitted by ce_csl_bibliography_html
          * during evaluation, preserving its controlled CSL formatting. */
         const CeCitationCache *cache=ce_citation_prepared_bibliography(snapshot);
-        const cJSON *json=cJSON_GetObjectItemCaseSensitive(attrs,"entriesJson");
+        const cJSON *json=cache?cJSON_GetObjectItemCaseSensitive(attrs,"entriesJson"):NULL;
         cJSON *entries=cJSON_IsString(json)?cJSON_Parse(json->valuestring):NULL;
         ok=cache && cJSON_IsArray(entries) && (size_t)cJSON_GetArraySize(entries)==ce_citation_cache_entry_count(cache) &&
             publish_append(&result,&size,"<section class=\"references\">\n");
@@ -58,9 +59,7 @@ static char *publish_atom_html(void *context,const cJSON *atom,char *error,size_
     return result;
 }
 static bool publish_has_images(const CeDocument *doc) {
-    CeBlockInfo b; for(size_t i=0;i<ce_document_block_count(doc);i++)
-        if(ce_document_block_info(doc,i,&b) && b.kind==CE_BLOCK_IMAGE) return true;
-    return false;
+    return ce_document_tree_has_image(ce_document_root(doc));
 }
 typedef struct {
     CeCitationPrepared *snapshot;
@@ -100,32 +99,107 @@ static bool publish_source(App *a,PublishSource *source) {
     return publish_source_document(a,a->doc,source);
 }
 
-static char *publish_prepare(App *a,CePublishFormat format) {
-    PublishSource source={0};
-    char *result=NULL;
-    if(publish_source(a,&source))
-        result=ce_document_publish_images(source.document,format,publish_atom_html,source.snapshot,
-            ce_image_publish_url,&a->images.store,a->edit_error,sizeof a->edit_error);
-    publish_source_free(&source);
+static bool publish_input_ready(App *a) {
+    if(!a->edit->composition_length && !a->edit->composition_snapshot) return true;
+    SDL_strlcpy(a->edit_error,"请先完成输入法输入，再复制或导出",sizeof a->edit_error); return false;
+}
+/* A newly built session already owns the freshly evaluated JSON and its
+ * matching render cache. Use them together for every publication format. */
+static void *publish_render(App *a,const CeDocument *source,PlatformExportKind kind,const char *title,bool zip,
+                            const char *css,size_t *size) {
+    a->edit_error[0]=0;
+    if(publish_has_images(source) && !a->images.ready)
+        a->images.ready=ce_image_store_open_existing(&a->images.store,a->notes_root);
+    CeExportStyle style=(CeExportStyle)a->prefs.export_style;
+    CePublishFormat format=kind==PLATFORM_EXPORT_MARKDOWN?CE_PUBLISH_MARKDOWN:CE_PUBLISH_HTML;
+    CeCitationSession *session=NULL;
+    CeDocument *document=NULL;
+    void *result=NULL;
+    if(!ce_citation_session_build(source,&a->library.library,NULL,&session,a->edit_error,sizeof a->edit_error)) goto done;
+    const CeCitationPrepared *snapshot=ce_citation_session_prepared(session);
+    document=ce_document_new();
+    if(!document || !ce_document_import(document,ce_citation_prepared_json(snapshot),CE_FORMAT_JSON,
+                                         a->edit_error,sizeof a->edit_error)) goto done;
+    if(kind==PLATFORM_EXPORT_DOCX) {
+        unsigned char *bytes=NULL;
+        CeDocxSection section={title,document};
+        CeDocxOptions options={.title=title};
+        if(ce_publish_docx(&section,1,&options,publish_atom_html,(void *)snapshot,&a->images.store,
+                           &bytes,size,a->edit_error,sizeof a->edit_error)) result=bytes;
+    } else if(kind==PLATFORM_EXPORT_EPUB) {
+        unsigned char *bytes=NULL;
+        CePublishEpubChapter chapter={title,document};
+        CeEpubOptions options={.title=title,.style=style,.custom_css=css};
+        if(ce_publish_epub(&chapter,1,&options,publish_atom_html,(void *)snapshot,&a->images.store,
+                           &bytes,size,a->edit_error,sizeof a->edit_error)) result=bytes;
+    } else if(zip) {
+        unsigned char *bytes=NULL;
+        if(ce_image_publish_bundle_styled(document,format,publish_atom_html,(void *)snapshot,&a->images.store,
+                                          title,style,css,&bytes,size,a->edit_error,sizeof a->edit_error)) result=bytes;
+    } else {
+        char *body=ce_document_publish_images(document,format,publish_atom_html,(void *)snapshot,ce_image_publish_url,
+                                              &a->images.store,a->edit_error,sizeof a->edit_error);
+        if(body && title && kind==PLATFORM_EXPORT_HTML) {
+            result=ce_document_publish_html_page_styled(body,title,style,css); free(body);
+        } else result=body;
+        if(result && size) *size=strlen(result);
+    }
+done:
+    ce_document_free(document); ce_citation_session_free(session);
     if(!result && !*a->edit_error) SDL_strlcpy(a->edit_error,"内存不足，未复制或导出",sizeof a->edit_error);
     return result;
 }
-static void publish_bundle_action(App *a,CePublishFormat format) {
-    PublishSource source={0};
-    unsigned char *bytes=NULL; size_t size=0;
-    if(publish_source(a,&source) && ce_image_publish_bundle(source.document,format,publish_atom_html,source.snapshot,
-            &a->images.store,&bytes,&size,a->edit_error,sizeof a->edit_error)) {
-        const char *dot=strrchr(a->active,'.'); size_t stem=dot?(size_t)(dot-a->active):strlen(a->active);
-        char *filename=malloc(stem+5);
-        if(filename) {
-            memcpy(filename,a->active,stem); strcpy(filename+stem,".zip");
-            a->export_job=platform_export_bytes(a->window,filename,bytes,size,PLATFORM_EXPORT_ZIP);
-            free(filename);
-        }
-    }
-    publish_source_free(&source); free(bytes);
-    if(a->export_job) message(a,"请选择导出位置：ZIP 包含文章和全部图片");
-    else message(a,*a->edit_error?a->edit_error:"无法准备文章图片包");
+static char *publish_prepare(App *a,CePublishFormat format) {
+    if(!a->active) { SDL_strlcpy(a->edit_error,"请先打开文章",sizeof a->edit_error); return NULL; }
+    if(!publish_input_ready(a)) return NULL;
+    return publish_render(a,a->doc,format==CE_PUBLISH_HTML?PLATFORM_EXPORT_HTML:PLATFORM_EXPORT_MARKDOWN,NULL,false,NULL,NULL);
+}
+static void publish_export_message(App *a,const char *status) {
+    if(*a->export_style_warning) SDL_snprintf(a->status,sizeof a->status,"%s · %s",status,a->export_style_warning);
+    else message(a,status);
+}
+static void publish_export_poll(App *a) {
+    if(!a->export_job) return;
+    const char *result=NULL;
+    PlatformExportStatus status=platform_export_status(a->export_job,&result);
+    if(status==PLATFORM_EXPORT_PENDING) return;
+    if(status==PLATFORM_EXPORT_DONE) publish_export_message(a,result);
+    else message(a,result);
+    *a->export_style_warning=0;
+    platform_export_free(a->export_job); a->export_job=NULL;
+}
+static void publish_export(App *a,const CeDocument *doc,const char *title,PlatformExportKind kind) {
+    if(a->export_job) { message(a,"正在导出，请先完成文件选择"); return; }
+    if(!publish_input_ready(a)) { message(a,a->edit_error); return; }
+    bool zip=(kind==PLATFORM_EXPORT_MARKDOWN || kind==PLATFORM_EXPORT_HTML) && publish_has_images(doc);
+    char *css=NULL;
+    const char *custom=a->prefs.custom_style;
+    bool fallback=*custom && (kind==PLATFORM_EXPORT_HTML || kind==PLATFORM_EXPORT_EPUB) &&
+        (!ce_publish_style_load(a->notes_root,custom,&css,NULL,0) || !css);
+    size_t size=0;
+    void *bytes=publish_render(a,doc,kind,title,zip,css,&size);
+    free(css);
+    if(!bytes) { message(a,a->edit_error); return; }
+    PlatformExportKind output=zip?PLATFORM_EXPORT_ZIP:kind;
+    const char *extension=platform_export_extension(output);
+    char name[264];
+    SDL_snprintf(name,sizeof name,"%s.%s",title,extension);
+    if(!note_store_valid_export_name(name)) SDL_snprintf(name,sizeof name,"manuscript.%s",extension);
+    a->export_job=platform_export_bytes(a->window,name,bytes,size,output);
+    free(bytes);
+    if(!a->export_job) { message(a,"无法准备导出文件"); return; }
+    *a->export_style_warning=0;
+    if(fallback) SDL_snprintf(a->export_style_warning,sizeof a->export_style_warning,
+                              "已使用内置样式，无法载入自定义样式「%s」",custom);
+    publish_export_message(a,zip?"请选择导出位置：ZIP 包含文章和全部图片":"请选择文章导出位置");
+}
+static void publish_active_export(App *a,PlatformExportKind kind) {
+    if(!a->active) { message(a,"请先打开文章"); return; }
+    char title[256];
+    SDL_strlcpy(title,a->active,sizeof title);
+    char *dot=strrchr(title,'.');
+    if(dot) *dot=0;
+    publish_export(a,a->doc,*title?title:"Note Lab",kind);
 }
 #include "app_epub.inc"
 #include "app_docx.inc"
@@ -137,32 +211,19 @@ static void publish_copy_complete(bool success,const char *plain,const char *htm
 }
 #endif
 static void publish_action(App *a,CePublishFormat format,bool copy) {
-    if(!copy && a->export_job) { message(a,"正在导出，请先完成文件选择"); return; }
-    if(!copy && publish_has_images(a->doc)) { publish_bundle_action(a,format); return; }
+    if(!copy) {
+        publish_active_export(a,format==CE_PUBLISH_HTML?PLATFORM_EXPORT_HTML:PLATFORM_EXPORT_MARKDOWN); return;
+    }
     char *source=publish_prepare(a,format);
     if(!source) { message(a,a->edit_error); return; }
-    if(copy) {
-        /* Source editors need literal HTML/Markdown, not an implicit rich paste.
-         * The browser transport copies bytes synchronously before returning and
-         * owns its pending callback until completion/cancellation at shutdown. */
+    /* Source editors need literal HTML/Markdown, not an implicit rich paste.
+     * The browser transport copies bytes synchronously before returning and
+     * owns its pending callback until completion/cancellation at shutdown. */
 #ifdef __EMSCRIPTEN__
-        if(!platform_web_clipboard_write(source,NULL,NULL,publish_copy_complete,a))
-            message(a,"浏览器未允许复制，请点击重试或使用文件导出");
+    if(!platform_web_clipboard_write(source,NULL,NULL,publish_copy_complete,a))
+        message(a,"浏览器未允许复制，请点击重试或使用文件导出");
 #else
-        message(a,SDL_SetClipboardText(source)?"文章源码已复制，可粘贴到博客源码编辑器":"无法写入剪贴板，请使用文件导出");
+    message(a,SDL_SetClipboardText(source)?"文章源码已复制，可粘贴到博客源码编辑器":"无法写入剪贴板，请使用文件导出");
 #endif
-    } else {
-        const char *extension=format==CE_PUBLISH_MARKDOWN?".md":".html";
-        const char *dot=strrchr(a->active,'.'); size_t stem=dot?(size_t)(dot-a->active):strlen(a->active);
-        char *filename=malloc(stem+strlen(extension)+1),*file=source;
-        if(filename) { memcpy(filename,a->active,stem); strcpy(filename+stem,extension); }
-        if(format==CE_PUBLISH_HTML) {
-            file=ce_document_publish_html_page(source);
-        }
-        if(filename && file) a->export_job=platform_export_text(a->window,filename,file,
-            format==CE_PUBLISH_MARKDOWN?PLATFORM_EXPORT_MARKDOWN:PLATFORM_EXPORT_HTML);
-        message(a,a->export_job?"请选择文章导出位置":"无法准备导出文件，原文保持不变");
-        free(filename); if(file!=source) free(file);
-    }
     free(source);
 }

@@ -111,7 +111,7 @@ static bool leaf(const cJSON *node) {
     const char *t=type(node);
     return !strcmp(t,"paragraph") || !strcmp(t,"heading") || !strcmp(t,"codeBlock") ||
         !strcmp(t,"horizontalRule") || !strcmp(t,"image") || !strcmp(t,"zoteroCitationBlock") ||
-        !strcmp(t,"zoteroEndnoteSection") ||
+        !strcmp(t,"zoteroEndnoteSection") || !strcmp(t,"table") ||
         (!cJSON_GetObjectItemCaseSensitive(node,"content") && strcmp(t,"doc"));
 }
 static bool walk(cJSON *node,cJSON *array,cJSON *parent,cJSON *parent_array,Walk *w,unsigned depth) {
@@ -120,7 +120,7 @@ static bool walk(cJSON *node,cJSON *array,cJSON *parent,cJSON *parent_array,Walk
         if(node==w->track) w->tracked_block=w->block;
         if(is_type(node,"heading") && (w->block==w->from || w->block==w->to)) {
             MoveRef ref={node,array};
-            if(parent && is_type(parent,"listItem") && array && array->child==node && parent_array)
+            if(parent && (is_type(parent,"listItem") || is_type(parent,"taskItem")) && array && array->child==node && parent_array)
                 ref=(MoveRef){parent,parent_array};
             if(w->block==w->from) w->source=ref;
             if(w->block==w->to) w->target=ref;
@@ -134,7 +134,7 @@ static bool walk(cJSON *node,cJSON *array,cJSON *parent,cJSON *parent_array,Walk
 }
 static cJSON *heading(cJSON *node) {
     if(is_type(node,"heading")) return node;
-    if(is_type(node,"listItem")) {
+    if(is_type(node,"listItem") || is_type(node,"taskItem")) {
         cJSON *first=cJSON_GetArrayItem(content(node),0);
         if(is_type(first,"heading")) return first;
     }

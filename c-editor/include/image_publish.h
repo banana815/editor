@@ -14,4 +14,9 @@ typedef bool (*CePublishPng)(const CeImageInfo *info,unsigned char *rgba,
 char *ce_image_publish_resources(const CeDocument *,CePublishFormat,CePublishAtomHtml,void *,
                                  CeImageStore *,CePublishPng,CeBundle *,char *,size_t);
 bool ce_image_publish_bundle(const CeDocument *,CePublishFormat,CePublishAtomHtml,void *,CeImageStore *,unsigned char **,size_t *,char *,size_t);
+bool ce_image_publish_bundle_styled(const CeDocument *,CePublishFormat,CePublishAtomHtml,void *,CeImageStore *,
+                                    const char *title,CeExportStyle,const char *custom_css,unsigned char **,size_t *,char *,size_t);
+/* Verify managed name, digest, extension and decoded content before packaging. */
+bool ce_image_publish_read(CeImageStore *store,const char *uri,unsigned char **bytes,size_t *size,
+                           CeImageInfo *info,unsigned char **pixels,char *error,size_t capacity);
 #endif

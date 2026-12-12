@@ -74,6 +74,7 @@ static bool reuse_text_line(CeRichLayout *l,OldLines *lines,LineCursor *cursor,c
         const Fragment *f=&old->fragments[fstart+parts++];
         size_t length=u[j-1].end-u[i].start;
         if(TTF_GetTextFont(f->text)!=old->fonts[u[i].font] || !color_eq(f->foreground,u[i].color) ||
+           f->strike!=u[i].strike || f->comment!=u[i].comment ||
            f->highlighted!=u[i].highlight || !color_eq(f->background,u[i].background) ||
            strlen(f->text->text)!=length || memcmp(f->text->text,s+u[i].start,length)) return true;
         width+=f->rect.w;

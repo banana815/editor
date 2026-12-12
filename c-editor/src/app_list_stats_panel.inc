@@ -26,7 +26,7 @@ static void list_panel_scroll(App *a,float value) {
 static void list_panel_goal_text(const App *a,const CeListStatsView *v,bool measured,char text[1024]) {
     text[0]=0;
     if(!v->goal_available) return;
-    const char *scope=*a->folder_filter?"文件夹正文目标":"全库正文目标";
+    const char *scope=*a->list_goal_folder?"文件夹正文目标":"全库正文目标";
     const char *unit=v->goal_words?"词":"字符";
     if(v->goal_error && *v->goal_error) SDL_snprintf(text,1024,"%s · %s",scope,v->goal_error);
     else if(!v->goal_target) SDL_snprintf(text,1024,"%s：未设置",scope);

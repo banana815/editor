@@ -250,6 +250,40 @@ static void import_note(App *a,const char *filename,const char *data) {
     fixture_filename=filename; fixture_json=data; fixture_size=SIZE_MAX; fixture_status=PLATFORM_IMPORT_DONE;
     document_import_begin(a); assert(a->import_job); library_import_poll(a); document_import_finish(a);
 }
+static void test_markdown_import(App *a) {
+    const char *copies[]={"Manuscript.json","First link.json","HTML manuscript.json","JSON manuscript.json",
+                          "Syntax.json","Preface.json"};
+    for(size_t i=0;i<SDL_arraysize(copies);++i) note_store_delete(&a->store,copies[i]);
+    import_note(a,"Manuscript.md","# Title\n\nWith **bold** text.\n\n```html\n<p>example</p>\n```");
+    assert(!strcmp(a->active,copies[0]) && !strcmp(ce_document_text(a->doc),"Title\nWith bold text.\n<p>example</p>"));
+    CeBlockInfo block;
+    assert(ce_document_block_info(a->doc,0,&block) && block.kind==CE_BLOCK_HEADING && block.level==1);
+    assert(ce_document_block_info(a->doc,2,&block) && block.kind==CE_BLOCK_CODE);
+    assert(ce_document_style_at(a->doc,11).marks==CE_MARK_BOLD);
+    import_note(a,"First link.MARKDOWN","[linked](https://example.com) text[^n]\n\n[^n]: note");
+    assert(!strcmp(a->active,copies[1]) && !strcmp(ce_document_text(a->doc),"linked text"));
+    assert(!strcmp(ce_document_style_at(a->doc,0).link,"https://example.com"));
+    assert(!strcmp(ce_document_style_at(a->doc,7).footnote,"note"));
+    import_note(a,"HTML manuscript.md","\xef\xbb\xbf \n<div data-type=\"notelabDocument\" data-citation-locale=\"zh-CN\">"
+                "<p><em>legacy</em> **literal**</p></div>");
+    assert(!strcmp(a->active,copies[2]) && !strcmp(ce_document_text(a->doc),"legacy **literal**"));
+    assert(ce_document_style_at(a->doc,0).marks==CE_MARK_ITALIC);
+    char *json=doc_json(a); assert(strstr(json,"\"citationLocale\":\"zh-CN\"")); free(json);
+    import_note(a,"Preface.md","Preface<P><em>legacy</em></P>");
+    assert(!strcmp(a->active,copies[5]) && !strcmp(ce_document_text(a->doc),"Preface\nlegacy"));
+    assert(ce_document_style_at(a->doc,8).marks==CE_MARK_ITALIC);
+    import_note(a,"JSON manuscript.markdown"," \n{\"doc\":{\"type\":\"doc\",\"futureSetting\":27,\"content\":"
+                "[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"**literal**\"}]}]}}");
+    assert(!strcmp(a->active,copies[3]) && !strcmp(ce_document_text(a->doc),"**literal**"));
+    json=doc_json(a); assert(strstr(json,"\"futureSetting\":27")); free(json);
+    import_note(a,"Syntax.txt","# Title\n**literal**");
+    assert(!strcmp(a->active,copies[4]) && !strcmp(ce_document_text(a->doc),"# Title\n**literal**"));
+    assert(ce_document_block_info(a->doc,0,&block) && block.kind==CE_BLOCK_PARAGRAPH);
+    json=doc_json(a);
+    import_note(a,"Manuscript.md","# invalid \xc0\xaf");
+    unchanged(a,json); assert(!strcmp(a->active,copies[4]) && !a->pending_note_json);
+    free(json);
+}
 static void test_legacy_import(App *a) {
     const char *names[]={"Legacy.json","Legacy (2).json","Legacy (3).json","Literal.json","Binary.json"};
     for(size_t i=0;i<SDL_arraysize(names);i++) note_store_delete(&a->store,names[i]);
@@ -394,7 +428,7 @@ int main(int argc,char **argv) {
     assert(SDL_GetRenderViewport(a->renderer,&viewport));
     assert(viewport.x==12 && viewport.y==59 && viewport.w==369 && viewport.h==759);
     SDL_free(image_path); SDL_DestroySurface(pixels); simulate_safe_area=false;
-    layout(a); test_legacy_import(a); test_legacy_bibliography_preserved(a);
+    layout(a); test_markdown_import(a); test_legacy_import(a); test_legacy_bibliography_preserved(a);
     /* Fail a cache write without altering the previous on-disk cache. The
      * injected root points through an existing file, not an actual user path. */
     char *cached=NULL; size_t cached_size=0;

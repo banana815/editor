@@ -22,11 +22,14 @@ static void book_picker_checks(App *a) {
         info.pinned=i==3;
         assert(ce_writing_article_set(&a->writing_store,filenames[i],&info));
     }
-    SDL_strlcpy(a->tag_filter,tag,sizeof a->tag_filter);
+    SDL_strlcpy(a->sidebar_filter.include_tags,tag,sizeof a->sidebar_filter.include_tags);
     assert(refresh_files(a) && a->visible_count==SDL_arraysize(filenames));
     assert(!a->active && tool_state(a,ACT_EXPORT_BOOK)==TOOL_OFF);
-    action(a,ACT_EXPORT_BOOK); assert(a->book.open);
+    action(a,ACT_EXPORT_BOOK); assert(a->book.open && book_enabled(a,BOOK_SCOPE));
     press(a,SDLK_ESCAPE,0); assert(!a->book.open && !a->edit->has_focus);
+    *a->sidebar_filter.include_tags=0;
+    SDL_strlcpy(a->tag_filter,tag,sizeof a->tag_filter);
+    assert(refresh_files(a) && a->visible_count==SDL_arraysize(filenames));
     assert(load_saved_note(a,filenames[6]));
     EditBox_SetFocus(a->edit,true);
     a->edit->cursor=a->edit->highlight2=7; a->edit->highlight1=2;

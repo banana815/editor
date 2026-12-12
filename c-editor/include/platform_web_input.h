@@ -44,5 +44,7 @@ bool platform_web_clipboard_write(const char *plain, const char *html,
     const char *typed_json, PlatformWebClipboardCompletion completion, void *userdata);
 bool platform_web_clipboard_read(PlatformWebClipboardCompletion completion, void *userdata);
 bool platform_web_input_handle_event(SDL_Event *event, SDL_AppResult (*handler)(void *, SDL_Event *), void *state);
+/* True only during delivery of a DOM paste or composition commit. */
+bool platform_web_input_is_literal(const SDL_Event *event);
 void platform_web_input_destroy(void);
 #endif

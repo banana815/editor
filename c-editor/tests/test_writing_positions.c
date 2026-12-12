@@ -118,7 +118,7 @@ static void test_write_failure(CeWritingPositions *s,NoteStore *control,const ch
 static void test_backup(NoteStore *notes,CeWritingPositions *s,const char *root) {
     CeWritingPosition p=example(); assert(ce_positions_open(s,root));
     char dir[2048]; snprintf(dir,sizeof dir,"%s/.notelab-writing",root);
-    const char *catalog="{\"untouched\":true}"; NoteStore metadata={0};
+    const char *catalog="{\"version\":1,\"articles\":{},\"folders\":[],\"untouched\":true}"; NoteStore metadata={0};
     assert(note_store_init(&metadata,dir)==NOTE_OK);
     assert(note_store_upsert(&metadata,"catalog.json",catalog,strlen(catalog))==NOTE_OK);
     note_store_destroy(&metadata);

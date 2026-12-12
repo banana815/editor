@@ -46,6 +46,11 @@ int main(int argc,char **argv){
     assert(ce_writing_snapshot(&a->writing_store,a->active,"<p>之前的段落</p>",(int64_t)time(NULL)));assert(note_store_create(&a->store,"deleted.json","<p>deleted</p>",14)==NOTE_OK);assert(ce_writing_trash_note(&a->writing_store,&a->store,"deleted.json",(int64_t)time(NULL)));
     manager_show(a,1);manager_select_archive(a,0);char *unchanged=ce_document_export_json(a->doc);manager_action(a,MAN_DIFF);assert(a->manager_diff&&a->manager_preview_text&&strstr(a->manager_preview_text,"修改"));char *still=ce_document_export_json(a->doc);assert(!strcmp(unchanged,still));free(still);free(unchanged);manager_close(a);
     a->edit->cursor=(int)ce_document_length(a->doc);a->edit->highlight1=a->edit->highlight2=-1;assert(images_begin(a));assert(images_receive(a,image_png,sizeof image_png));assert(save_document(a));char image_uri[83];assert(ce_image_store_add(&a->images.store,image_png,sizeof image_png,image_uri,NULL));
+    CeWritingPrefs archived=ce_writing_prefs_default(); archived.inline_markdown=false; archived.theme=CE_PAPER_THEME_PARCHMENT;
+    archived.focus_scope=CE_FOCUS_SCOPE_LINE; archived.smart_typography=false;
+    assert(ce_writing_prefs_set(&a->writing_store,&archived));
+    assert(ce_writing_session_record(&a->writing_store,0,14,2));
+    assert(a->inline_markdown_enabled);
     const char *synopsis="待核对渡口名称";
     assert(ce_writing_article_set_synopsis(&a->writing_store,a->active,synopsis));
     unsigned char *zip=NULL;size_t size=0;char error[256];assert(ce_workspace_backup(a->notes_root,&zip,&size,error,sizeof error));
@@ -65,6 +70,11 @@ int main(int argc,char **argv){
     check_writing_appearance(a);
     assert(a->sort_modified);
     assert(a->history.count==1 && !history_available(a,-1) && !history_available(a,1));
+    CeWritingStats restored_stats=ce_writing_stats(ce_document_text(a->doc),ce_document_length(a->doc));
+    assert(a->session_baseline_chars==restored_stats.characters && a->session_baseline_words==restored_stats.words);
+    CeWritingHistorySummary history; assert(ce_writing_session_summary(&a->writing_store,0,&history) && history.today_words==2);
+    assert(!a->inline_markdown_enabled && a->prefs.theme==CE_PAPER_THEME_PARCHMENT);
+    assert(a->paragraph_focus && a->prefs.focus_scope==CE_FOCUS_SCOPE_LINE && !a->prefs.smart_typography);
     CeArchiveList records={0};assert(ce_writing_archive_list(&a->writing_store,true,NULL,&records)&&records.count==1);ce_writing_archive_list_free(&records);assert(ce_workspace_resolve(a->base_notes_root,&resolved,error,sizeof error)&&!strcmp(resolved,restored));free(resolved);
     assert(!strcmp(ce_writing_article_synopsis(&a->writing_store,a->active),synopsis));
     char *original_data=NULL;size_t original_size=0;NoteStore original={0};assert(note_store_init(&original,current_root)==NOTE_OK);assert(note_store_read(&original,"backup.json",&original_data,&original_size)==NOTE_OK&&strstr(original_data,"after backup"));free(original_data);note_store_destroy(&original);

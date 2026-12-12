@@ -1,8 +1,10 @@
 #include "writing_stats.h"
+#include "writing_internal.h"
 #include <stdbool.h>
 #include <stdint.h>
 
-static uint32_t next_scalar(const unsigned char *text, size_t length, size_t *offset) {
+uint32_t ce_writing_next_scalar(const char *source, size_t length, size_t *offset) {
+    const unsigned char *text = (const unsigned char *)source;
     size_t at = *offset;
     uint32_t first = text[at], value;
     size_t count;
@@ -25,10 +27,54 @@ static uint32_t next_scalar(const unsigned char *text, size_t length, size_t *of
     return value;
 }
 
-static bool whitespace(uint32_t c) {
+bool ce_writing_whitespace(uint32_t c) {
     return (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xa0 ||
         c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 ||
         c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+}
+
+static bool sentence_terminator(uint32_t c) {
+    return c == '.' || c == '!' || c == '?' || c == ';' || c == 0x3002 ||
+           c == 0xff01 || c == 0xff1f || c == 0xff1b || c == 0x2026;
+}
+
+static bool sentence_closer(uint32_t c) {
+    switch (c) {
+        case '"': case '\'': case ')': case ']': case '}':
+        case 0x00bb: case 0x2019: case 0x201d: case 0x203a:
+        case 0x3009: case 0x300b: case 0x300d: case 0x300f: case 0x3011:
+        case 0x3015: case 0x3017: case 0x3019: case 0x301b:
+        case 0xff09: case 0xff3d: case 0xff5d: return true;
+        default: return false;
+    }
+}
+
+bool ce_writing_sentence_range(const char *block, size_t length, size_t caret,
+                               size_t *start, size_t *end) {
+    if ((!block && length) || caret > length || !start || !end) return false;
+    size_t first = 0, boundary = 0;
+    bool ending = false;
+    for (size_t at = 0; at < length;) {
+        size_t pos = at;
+        uint32_t c = ce_writing_next_scalar(block, length, &at);
+        bool stop = sentence_terminator(c);
+        if (ending) {
+            if (stop || sentence_closer(c)) continue;
+            boundary = pos;
+            ending = false;
+        }
+        /* Defer the split until another sentence starts, so whitespace at
+         * the end of the block stays with its final sentence. */
+        if (boundary && !ce_writing_whitespace(c)) {
+            if (caret < boundary) { *start = first; *end = boundary; return true; }
+            first = boundary;
+            boundary = 0;
+        }
+        ending = stop;
+    }
+    *start = first;
+    *end = length;
+    return true;
 }
 
 static bool format(uint32_t c) {
@@ -39,14 +85,23 @@ static bool format(uint32_t c) {
         (c >= 0xe0020 && c <= 0xe007f);
 }
 
-static bool combining(uint32_t c) {
+static bool nonprinting(uint32_t c) {
+    return c == UINT32_MAX || ce_writing_whitespace(c) || c < 0x20 ||
+        (c >= 0x7f && c <= 0x9f) || c == 0xfffc;
+}
+
+bool ce_writing_visible(uint32_t c) {
+    return !nonprinting(c) && !format(c);
+}
+
+bool ce_writing_combining(uint32_t c) {
     return (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) ||
         (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) ||
         (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe20 && c <= 0xfe2f) ||
         (c >= 0xe0100 && c <= 0xe01ef);
 }
 
-static bool cjk(uint32_t c) {
+bool ce_writing_cjk(uint32_t c) {
     return (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
         (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x323af) ||
         (c >= 0x3041 && c <= 0x3096) || (c >= 0x30a1 && c <= 0x30fa) ||
@@ -55,7 +110,7 @@ static bool cjk(uint32_t c) {
         (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xd7b0 && c <= 0xd7fb);
 }
 
-static bool separator(uint32_t c) {
+bool ce_writing_separator(uint32_t c) {
     if (c < 0x80) return !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
         (c >= '0' && c <= '9'));
     return (c >= 0xa1 && c <= 0xbf && c != 0xaa && c != 0xb5 && c != 0xba) ||
@@ -73,9 +128,6 @@ static bool separator(uint32_t c) {
         (c >= 0xffe0 && c <= 0xffee) || (c >= 0x1f000 && c <= 0x1faff);
 }
 
-static bool excluded_break(uint32_t c) {
-    return whitespace(c) || c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xfffc;
-}
 
 size_t ce_writing_characters(const char *text, size_t length) {
     if (!text) return 0;
@@ -93,8 +145,8 @@ size_t ce_writing_characters(const char *text, size_t length) {
             ++count;
             at += 3;
         } else {
-            uint32_t c = next_scalar(bytes, length, &at);
-            if (c != UINT32_MAX && !excluded_break(c) && !format(c)) ++count;
+            uint32_t c = ce_writing_next_scalar((const char *)bytes, length, &at);
+            if (ce_writing_visible(c)) ++count;
         }
     }
     return count;
@@ -105,18 +157,17 @@ CeWritingStats ce_writing_stats(const char *text, size_t length) {
     bool in_word = false, in_paragraph = false;
     if (!text) return stats;
     for (size_t at = 0; at < length;) {
-        uint32_t c = next_scalar((const unsigned char *)text, length, &at);
-        if (c == UINT32_MAX) { in_word = false; continue; }
+        uint32_t c = ce_writing_next_scalar(text, length, &at);
         if (c == '\r' || c == '\n' || c == 0x2028 || c == 0x2029) in_paragraph = false;
-        if (excluded_break(c)) {
+        if (nonprinting(c)) {
             in_word = false; continue;
         }
         if (format(c)) continue;
         ++stats.characters;
         if (!in_paragraph) { ++stats.paragraphs; in_paragraph = true; }
-        if (combining(c)) continue;
-        if (cjk(c)) { ++stats.words; in_word = false; }
-        else if (separator(c)) in_word = false;
+        if (ce_writing_combining(c)) continue;
+        if (ce_writing_cjk(c)) { ++stats.words; in_word = false; }
+        else if (ce_writing_separator(c)) in_word = false;
         else { if (!in_word) ++stats.words; in_word = true; }
     }
     stats.reading_minutes = stats.words / 200 + (stats.words % 200 != 0);
@@ -207,11 +258,11 @@ static size_t sentence_scan_start(const unsigned char *s, size_t start, size_t e
         size_t pos = right - 1;
         while (pos > start && (s[pos] & 0xc0) == 0x80) --pos;
         size_t next = pos;
-        uint32_t c = next_scalar(s,right,&next);
+        uint32_t c = ce_writing_next_scalar((const char *)s,right,&next);
         if (sentence_stop(c)) {
             if (saw_body && !(c == '.' && internal_period(s,start,pos,end)) &&
                 !((c == '?' || c == '!') && url_continues(s,right,end))) return pos;
-        } else if (!sentence_close(c) && !whitespace(c)) {
+        } else if (!sentence_close(c) && !ce_writing_whitespace(c)) {
             saw_body = true;
         }
         right = pos;
@@ -229,7 +280,7 @@ static bool sentence_span(const char *text, size_t start, size_t end, size_t car
          * further inspection, even for a long whitespace-only paragraph. */
         while (start < end) {
             size_t next = start;
-            if (!whitespace(next_scalar(s,end,&next))) break;
+            if (!ce_writing_whitespace(ce_writing_next_scalar((const char *)s,end,&next))) break;
             start = next;
         }
         if (start == end) return false;
@@ -237,7 +288,7 @@ static bool sentence_span(const char *text, size_t start, size_t end, size_t car
             size_t prev = end - 1;
             while (prev > start && (s[prev] & 0xc0) == 0x80) --prev;
             size_t next = prev;
-            if (!whitespace(next_scalar(s,end,&next))) break;
+            if (!ce_writing_whitespace(ce_writing_next_scalar((const char *)s,end,&next))) break;
             end = prev;
         }
         if (caret < start) caret = start;
@@ -247,9 +298,9 @@ static bool sentence_span(const char *text, size_t start, size_t end, size_t car
     bool url = false;
     for (size_t at = sentence_scan_start(s,start,end,caret); at < end;) {
         size_t pos = at;
-        uint32_t c = next_scalar(s,end,&at);
+        uint32_t c = ce_writing_next_scalar((const char *)s,end,&at);
         if (c == UINT32_MAX) return false;
-        if (whitespace(c) || sentence_close(c)) url = false;
+        if (ce_writing_whitespace(c) || sentence_close(c)) url = false;
         if (c == ':' && end - at >= 2 && s[at] == '/' && s[at+1] == '/') url = true;
         if (c == '.' && pos - start >= 3 && sentence_word_is(s + pos - 3,3,"www")) url = true;
         if (!sentence_stop(c)) continue;
@@ -260,13 +311,13 @@ static bool sentence_span(const char *text, size_t start, size_t end, size_t car
         size_t boundary = at;
         while (at < end) {
             size_t next = at;
-            uint32_t tail = next_scalar(s,end,&next);
+            uint32_t tail = ce_writing_next_scalar((const char *)s,end,&next);
             if (!sentence_stop(tail) && !sentence_close(tail)) break;
             at = boundary = next;
         }
         while (at < end) {
             size_t next = at;
-            if (!whitespace(next_scalar(s,end,&next))) break;
+            if (!ce_writing_whitespace(ce_writing_next_scalar((const char *)s,end,&next))) break;
             at = next;
         }
         if (at == end) break;
@@ -286,4 +337,50 @@ bool ce_sentence_range(const char *text, size_t start, size_t end, size_t caret,
 bool ce_sentence_selection(const char *text, size_t start, size_t end, size_t caret,
                            size_t *first, size_t *last) {
     return sentence_span(text, start, end, caret, first, last, true);
+}
+static unsigned goal_percent(size_t current, size_t target) {
+    size_t whole = current / target, remainder = current % target;
+    if (whole >= 10) return 1000;
+    /* Find floor(100 * remainder / target) without multiplying either count
+     * by 100. The threshold is ceil(target * percent / 100). */
+    unsigned low = 0, high = 100;
+    while (high - low > 1) {
+        unsigned mid = (low + high) / 2;
+        size_t threshold = (target / 100) * mid + ((target % 100) * mid + 99) / 100;
+        if (remainder >= threshold) low = mid;
+        else high = mid;
+    }
+    return (unsigned)whole * 100 + low;
+}
+
+CeGoalProgress ce_writing_goal_progress(const CeWritingStats *stats, size_t target,
+                                        CeGoalUnit unit, CeGoalMode mode,
+                                        int64_t deadline_utc, int64_t now_utc) {
+    CeGoalProgress p = {.target = target, .days_remaining = -1};
+    if (deadline_utc > 0) {
+        int64_t days = writing_utc_day(deadline_utc) - writing_utc_day(now_utc);
+        p.days_remaining = days > 0 ? days : 0;
+    }
+    if (unit < CE_GOAL_UNIT_CHARS || unit > CE_GOAL_UNIT_MINUTES ||
+        mode < CE_GOAL_MODE_AT_LEAST || mode > CE_GOAL_MODE_AT_MOST) return p;
+    if (stats) {
+        p.current = unit == CE_GOAL_UNIT_WORDS ? stats->words :
+                    unit == CE_GOAL_UNIT_MINUTES ? stats->reading_minutes : stats->characters;
+    }
+    if (!target) return p;
+    p.percent = goal_percent(p.current, target);
+    size_t remaining = p.current < target ? target - p.current : 0;
+    p.state = remaining ? CE_GOAL_STATE_IN_PROGRESS : CE_GOAL_STATE_MET;
+    if (mode == CE_GOAL_MODE_AT_MOST) {
+        p.state = p.current > target ? CE_GOAL_STATE_OVER_LIMIT : CE_GOAL_STATE_MET;
+    } else if (mode == CE_GOAL_MODE_ABOUT) {
+        size_t tolerance = target < 10 ? 1 : target / 10;
+        if (p.current > target && p.current - target > tolerance) p.state = CE_GOAL_STATE_OVER_LIMIT;
+        else if (remaining <= tolerance) p.state = CE_GOAL_STATE_MET;
+    }
+    if (p.days_remaining >= 0 && p.state == CE_GOAL_STATE_IN_PROGRESS) {
+        uint64_t days = p.days_remaining ? (uint64_t)p.days_remaining : 1;
+        p.daily_needed = (size_t)(remaining / days + (remaining % days != 0));
+    }
+    return p;
 }

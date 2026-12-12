@@ -20,10 +20,12 @@ for(const [extension,mime,text] of [
     ['json','application/json;charset=utf-8','{"type":"doc"}'],
     ['md','text/markdown;charset=utf-8','# 标题\n\n**draft**'],
     ['html','text/html;charset=utf-8','<h1>标题</h1>'],
-    ['zip','application/zip','PK\x00\x01\xff']
+    ['zip','application/zip',Uint8Array.of(0x50,0x4b,0,1,255)],
+    ['epub','application/epub+zip',Uint8Array.of(0x50,0x4b,3,4,0,255,128)],
+    ['docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document',Uint8Array.of(0x50,0x4b,3,4,0,128,255,0)]
 ]) {
     revoked=[];timer=null;
-    const bytes=new TextEncoder().encode(text); context.HEAPU8.set(bytes,20);
+    const bytes=typeof text==='string'?new TextEncoder().encode(text):text; context.HEAPU8.set(bytes,20);
     assert.equal(context.download(`文章.${extension}`,20,bytes.length,mime),1);
     assert.equal(blob.type,mime);assert.deepEqual(Array.from(blob.parts[0]),Array.from(bytes));
     assert.equal(link.download,`文章.${extension}`);assert.ok(link.clicked&&link.removed);
@@ -32,4 +34,4 @@ for(const [extension,mime,text] of [
 denied=true;revoked=[];
 assert.equal(context.download('failed.html',20,12,'text/html;charset=utf-8'),0);
 assert.ok(link.removed);assert.deepEqual(revoked,['blob:fixture']);
-console.log('Export bridge: JSON/Markdown/HTML bytes, MIME, filenames and failed download cleanup passed');
+console.log('Export bridge passed for JSON, Markdown, HTML, ZIP, EPUB and DOCX bytes, MIME, filenames and download cleanup');

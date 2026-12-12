@@ -1,4 +1,5 @@
 #include "document_publish.h"
+#include "fault_alloc.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,4 +111,104 @@ static void xhtml(void) {
     assert(!ce_document_publish(doc,CE_PUBLISH_XHTML,NULL,NULL,error,sizeof error) && *error);
     ce_document_free(doc);
 }
-int main(void) { article(); styled_and_links(); unsupported(); xhtml(); return 0; }
+static void writing_marks(void) {
+    const char *source="<p><code>a*</code><code> &amp; b</code> <s>old</s><del> text</del></p>"
+        "<blockquote><p><span data-notelab-comment=\"1\"><span data-notelab-footnote=\"private note\">secret</span></span></p></blockquote>"
+        "<p><span data-notelab-footnote=\"A &amp; &lt;b&gt;\">an<em>chor</em></span>"
+        "<span data-notelab-comment=\"1\"><a href=\"https://private.invalid\">hidden</a></span> visible</p>"
+        "<p style=\"text-align: center\"><span data-notelab-footnote=\"line&#10;[x]\">two</span></p>"
+        "<p><span data-notelab-footnote=\"\">empty note</span> <span data-notelab-footnote=\"A &amp; &lt;b&gt;\">again</span></p>";
+    CeDocument *doc=ce_document_new(); assert(doc && ce_document_import(doc,source,CE_FORMAT_HTML,error,sizeof error));
+    char *before=ce_document_export_json(doc), *md=render(doc,CE_PUBLISH_MARKDOWN), *html=render(doc,CE_PUBLISH_HTML);
+    assert(!strcmp(md,"`a* & b` ~~old text~~\n\nan*chor*[^1] visible\n\n"
+        "<p style=\"text-align:center\">two[^2]</p>\n\nempty note again[^3]\n\n"
+        "[^1]: A &amp; &lt;b&gt;\n[^2]: line\n    \\[x\\]\n[^3]: A &amp; &lt;b&gt;\n"));
+    assert(strstr(html,"<p><code>a* &amp; b</code> <del>old text</del></p>"));
+    assert(strstr(html,"an<em>chor</em><sup><a id=\"fnref-1\" href=\"#fn-1\">[1]</a></sup> visible"));
+    assert(strstr(html,"two<sup><a id=\"fnref-2\" href=\"#fn-2\">[2]</a></sup>"));
+    assert(strstr(html,"again<sup><a id=\"fnref-3\" href=\"#fn-3\">[3]</a></sup>"));
+    assert(strstr(html,"<section class=\"notelab-footnotes\"><hr><ol>"
+        "<li id=\"fn-1\">A &amp; &lt;b&gt; <a href=\"#fnref-1\">↩</a></li>"
+        "<li id=\"fn-2\">line<br>[x] <a href=\"#fnref-2\">↩</a></li>"
+        "<li id=\"fn-3\">A &amp; &lt;b&gt; <a href=\"#fnref-3\">↩</a></li></ol></section>"));
+    assert(!strstr(html,"hidden") && !strstr(html,"secret") && !strstr(html,"private") && !strstr(html,"<blockquote>"));
+    char *after=ce_document_export_json(doc); assert(before && after && !strcmp(before,after));
+    char *chapter=render(doc,CE_PUBLISH_XHTML);
+    assert(strstr(chapter,"<li id=\"fn-2\">line<br/>[x] <a href=\"#fnref-2\">"));
+    assert(strstr(chapter,"<sup><a id=\"fnref-2\" href=\"#fn-2\">[2]</a></sup>"));
+    assert(!strstr(chapter,"secret") && !strstr(chapter,"hidden"));
+    free(chapter);
+    assert(ce_document_prepare_publish_preview(doc,NULL,NULL,NULL,NULL,error,sizeof error));
+    assert(strstr(ce_document_text(doc),"anchor[1] visible\ntwo[2]\nempty note again[3]"));
+    assert(strstr(ce_document_text(doc),"[1] A & <b>\n[2] line\n[x]\n[3] A & <b>"));
+    assert(!strstr(ce_document_text(doc),"secret") && !strstr(ce_document_text(doc),"hidden"));
+    free(before); free(after); free(md); free(html);
+
+    assert(ce_document_import(doc,"<p><span data-notelab-comment=\"1\">only</span></p>",CE_FORMAT_HTML,error,sizeof error));
+    md=render(doc,CE_PUBLISH_MARKDOWN); html=render(doc,CE_PUBLISH_HTML);
+    assert(!*md && !*html); free(md); free(html);
+    assert(ce_document_import(doc,"<p></p><p><code>`x`</code> <code>  abc  </code></p>",CE_FORMAT_HTML,error,sizeof error));
+    md=render(doc,CE_PUBLISH_MARKDOWN);
+    assert(!strcmp(md,"\n\n`` `x` `` `   abc   `\n\n")); free(md);
+    ce_document_free(doc);
+}
+static void malformed_footnotes(void) {
+    CeDocument *doc=ce_document_new(); assert(doc);
+    assert(ce_document_import(doc,"original",CE_FORMAT_TEXT,error,sizeof error));
+    const char *attrs[]={"",",\"attrs\":null",",\"attrs\":[]",",\"attrs\":{}",",\"attrs\":{\"note\":null}",
+        ",\"attrs\":{\"note\":3}",",\"attrs\":{\"note\":{}}",",\"attrs\":{\"note\":[]}"};
+    const char *prefix="{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"x\","
+        "\"marks\":[{\"type\":\"notelabFootnote\"";
+    const char *suffix="}]}]}]}";
+    char json[CE_FOOTNOTE_MAX_BYTES+256];
+    for (size_t i=0;i<sizeof attrs/sizeof *attrs;i++) {
+        snprintf(json,sizeof json,"%s%s%s",prefix,attrs[i],suffix);
+        assert(!ce_document_import(doc,json,CE_FORMAT_JSON,error,sizeof error) && strstr(error,"footnote"));
+    }
+    char note[CE_FOOTNOTE_MAX_BYTES+2]; memset(note,'x',sizeof note-1); note[sizeof note-1]=0;
+    snprintf(json,sizeof json,"%s,\"attrs\":{\"note\":\"%s\"}%s",prefix,note,suffix);
+    assert(!ce_document_apply_json(doc,json) && strstr(ce_document_error(doc),"footnote"));
+    assert(!strcmp(ce_document_text(doc),"original") && !ce_document_can_undo(doc));
+    ce_document_free(doc);
+}
+static void preview_allocation_failures(void) {
+    fault_install_json_hooks();
+    CeDocument *doc=ce_document_new();
+    const char *source="<p><span data-notelab-comment=\"1\">draft</span>"
+        "<span data-notelab-footnote=\"first note\">one</span> and "
+        "<span data-notelab-footnote=\"second note\">two</span></p>";
+    assert(doc && ce_document_import(doc,source,CE_FORMAT_HTML,error,sizeof error));
+    assert(ce_document_insert(doc,0,"saved "));
+    ce_document_mark_saved(doc);
+    assert(ce_document_insert(doc,0,"redo ") && ce_document_undo(doc));
+    char *before=ce_document_export_json(doc); assert(before);
+    CeDocument *preview=load(before);
+    fault_begin(0);
+    assert(ce_document_prepare_publish_preview(preview,NULL,NULL,NULL,NULL,error,sizeof error));
+    size_t calls=fault_end();
+    assert(calls && strstr(ce_document_text(preview),"[1] first note\n[2] second note"));
+    ce_document_free(preview);
+    const char *text=ce_document_text(doc);
+    uint64_t revision=ce_document_revision(doc);
+    size_t live=fault_live,bytes=fault_bytes;
+    for(size_t point=1;point<=calls;point++) {
+        fault_begin(point);
+        assert(!ce_document_prepare_publish_preview(doc,NULL,NULL,NULL,NULL,error,sizeof error));
+        fault_end();
+        assert(*error && fault_live==live && fault_bytes==bytes);
+        assert(ce_document_text(doc)==text && ce_document_revision(doc)==revision);
+        assert(!ce_document_is_modified(doc) && ce_document_can_undo(doc) && ce_document_can_redo(doc));
+        char *after=ce_document_export_json(doc);
+        assert(after && !strcmp(before,after)); free(after);
+    }
+    assert(ce_document_redo(doc) && !strncmp(ce_document_text(doc),"redo saved ",11));
+    free(before); ce_document_free(doc);
+    assert(!fault_live && !fault_bytes);
+    cJSON_InitHooks(NULL);
+    printf("Footnote preview retained the document at %zu persistent JSON allocation failures\n",calls);
+}
+int main(void) {
+    article(); styled_and_links(); unsupported(); xhtml(); writing_marks(); malformed_footnotes();
+    preview_allocation_failures();
+    return 0;
+}

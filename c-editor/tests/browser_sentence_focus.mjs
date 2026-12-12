@@ -32,7 +32,7 @@ export async function checkSentenceFocus({cdp,evaluate,rendered,reload,activeArt
             const bitmap=await createImageBitmap(await(await fetch('data:image/png;base64,'+${JSON.stringify(data)})).blob());
             const canvas=new OffscreenCanvas(bitmap.width,bitmap.height),ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0);bitmap.close();
             const {data:rgba,width}=ctx.getImageData(0,0,canvas.width,canvas.height);
-            const paper=[27,32,38],colors=${JSON.stringify(colors)},dirs=colors.map(c=>c.map((n,i)=>n-paper[i]));
+            const paper=[25,30,36],colors=${JSON.stringify(colors)},dirs=colors.map(c=>c.map((n,i)=>n-paper[i]));
             const norms=dirs.map(d=>Math.hypot(...d)),peaks=colors.map(()=>0),rows=colors.map(()=>[null,null]);
             const brightPixels=colors.map(()=>0);
             for(let i=0;i<rgba.length;i+=4){

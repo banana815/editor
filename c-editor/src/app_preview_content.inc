@@ -5,7 +5,6 @@ static bool preview_validate_content(App *a) {
     CeCitationSession *session=NULL;
     CeCitationPrepared *snapshot=NULL;
     CeDocument *doc=NULL;
-    char *html=NULL;
     size_t images=0,links=0,code=0;
     if(!ce_citation_session_build(a->doc,&a->library.library,NULL,&session,p->error,sizeof p->error) ||
        !ce_citation_session_snapshot(session,a->doc,&a->library.library,&snapshot,p->error,sizeof p->error))
@@ -13,6 +12,12 @@ static bool preview_validate_content(App *a) {
     doc=ce_document_new();
     if(!doc || !ce_document_import(doc,ce_citation_prepared_json(snapshot),CE_FORMAT_JSON,p->error,sizeof p->error))
         goto done;
+    if(publish_has_images(doc) && !images_ready(a)) {
+        SDL_strlcpy(p->error,a->images.store.error,sizeof p->error);
+        goto done;
+    }
+    if(!ce_document_prepare_publish_preview(doc,publish_atom_html,snapshot,preview_image_url,
+                                             &a->images.store,p->error,sizeof p->error)) goto done;
     for(size_t i=0;i<ce_document_block_count(doc);i++) {
         CeBlockInfo block;
         if(ce_document_block_info(doc,i,&block)) {
@@ -20,13 +25,6 @@ static bool preview_validate_content(App *a) {
             code+=block.kind==CE_BLOCK_CODE;
         }
     }
-    if(images && !images_ready(a)) {
-        SDL_strlcpy(p->error,a->images.store.error,sizeof p->error);
-        goto done;
-    }
-    html=ce_document_publish_images(doc,CE_PUBLISH_HTML,publish_atom_html,snapshot,preview_image_url,
-                                    &a->images.store,p->error,sizeof p->error);
-    if(!html) goto done;
     for(size_t i=0;i<ce_document_span_count(doc);i++) {
         CeStyleSpan span;
         if(ce_document_span(doc,i,&span) && (span.style.marks&CE_MARK_LINK)) links++;
@@ -35,7 +33,7 @@ static bool preview_validate_content(App *a) {
     p->document=doc; doc=NULL;
     p->snapshot=snapshot; snapshot=NULL;
 done:
-    ce_document_free(doc); ce_citation_prepared_free(snapshot); ce_citation_session_free(session); free(html);
+    ce_document_free(doc); ce_citation_prepared_free(snapshot); ce_citation_session_free(session);
     return p->document!=NULL;
 }
 

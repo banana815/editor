@@ -18,9 +18,12 @@ static void list_stats_start(App *a) {
         SDL_strlcpy(a->list_error,*a->status?a->status:"无法读取文章列表",sizeof a->list_error);
         return;
     }
-    a->list_goal_available=!*a->tag_filter && !a->status_filter && a->material_filter!=2;
+    const CeSmartFilter *smart=&a->sidebar_filter;
+    a->list_goal_available=!*a->tag_filter && !a->status_filter && a->material_filter!=2 &&
+        !*smart->keyword && !*smart->include_tags && !*smart->exclude_tags && !smart->status &&
+        smart->material_mode!=CE_MATERIAL_ONLY;
     if(a->list_goal_available) {
-        SDL_strlcpy(a->list_goal_folder,a->folder_filter,sizeof a->list_goal_folder);
+        SDL_strlcpy(a->list_goal_folder,*smart->folder?smart->folder:a->folder_filter,sizeof a->list_goal_folder);
         if(!ce_writing_group_goal_get(&a->writing_store,a->list_goal_folder,&a->list_goal))
             SDL_strlcpy(a->list_goal_error,"此范围的目标无法读取，原数据已保留",sizeof a->list_goal_error);
     }

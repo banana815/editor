@@ -8,24 +8,33 @@ static const char *image_uri(const cJSON *node) {
     const cJSON *a=cJSON_GetObjectItemCaseSensitive(node,"attrs"),*v=cJSON_GetObjectItemCaseSensitive(a,"src");
     return cJSON_IsString(v)?v->valuestring:NULL;
 }
-static bool read_image(CeImageStore *store,const cJSON *node,unsigned char **bytes,size_t *size,
-                       CeImageInfo *info,unsigned char **pixels,char *error,size_t capacity) {
-    if(!store) { if(error && capacity) snprintf(error,capacity,"无法读取文章图片资源"); return false; }
-    if(!ce_image_store_read(store,image_uri(node),bytes,size)) { if(error && capacity) snprintf(error,capacity,"%s",store->error); return false; }
-    if(!ce_image_decode(*bytes,*size,info,pixels,error,capacity)) { free(*bytes); *bytes=NULL; return false; }
-    const char *name=ce_image_asset_name(image_uri(node));
-    if(strcmp(name+65,info->extension)) {
-        free(*bytes); *bytes=NULL;
-        if(pixels) { free(*pixels); *pixels=NULL; }
+bool ce_image_publish_read(CeImageStore *store,const char *uri,unsigned char **bytes,size_t *size,
+                           CeImageInfo *info,unsigned char **pixels,char *error,size_t capacity) {
+    unsigned char *data=NULL,*decoded=NULL;
+    size_t length=0;
+    if(!bytes || !size) {
+        if(error && capacity) snprintf(error,capacity,"缺少图片输出参数");
+        return false;
+    }
+    if(!ce_image_store_read(store,uri,&data,&length)) {
+        if(error && capacity) snprintf(error,capacity,"%s",store?store->error:"缺少图片资源库");
+        return false;
+    }
+    CeImageInfo image;
+    if(!ce_image_decode(data,length,&image,pixels?&decoded:NULL,error,capacity)) { free(data); return false; }
+    if(strcmp(ce_image_asset_name(uri)+65,image.extension)) {
+        free(data); free(decoded);
         if(error && capacity) snprintf(error,capacity,"图片扩展名与内容不符");
         return false;
     }
+    if(info) *info=image;
+    if(pixels) *pixels=decoded;
+    *bytes=data; *size=length;
     return true;
 }
 char *ce_image_publish_url(void *context,const cJSON *node,char *error,size_t capacity) {
     CeImageStore *store=context; unsigned char *data=NULL; size_t size=0;
-    CeImageInfo info;
-    if(!read_image(store,node,&data,&size,&info,NULL,error,capacity)) return NULL;
+    if(!ce_image_publish_read(store,image_uri(node),&data,&size,NULL,NULL,error,capacity)) return NULL;
     const char *name=ce_image_asset_name(image_uri(node));
     const char *mime=!strcmp(name+65,"jpg")?"jpeg":name+65;
     size_t length=((size+2)/3)*4; char *url=malloc(length+32); if(!url) { free(data); return NULL; }
@@ -47,7 +56,7 @@ static char *bundle_url(void *context,const cJSON *node,char *error,size_t capac
     for(size_t i=0;i<bundle->count;i++) if(!strcmp(bundle->entries[i].name,path)) { char *copy=malloc(strlen(path)+1); if(copy) strcpy(copy,path); return copy; }
     unsigned char *bytes=NULL,*rgba=NULL; size_t size=0;
     CeImageInfo info;
-    if(!read_image(bundle->store,node,&bytes,&size,&info,convert?&rgba:NULL,error,capacity)) return NULL;
+    if(!ce_image_publish_read(bundle->store,image_uri(node),&bytes,&size,&info,convert?&rgba:NULL,error,capacity)) return NULL;
     if(convert) {
         free(bytes); bytes=NULL;
         bool ok=bundle->to_png(&info,rgba,&bytes,&size,error,capacity);
@@ -55,11 +64,12 @@ static char *bundle_url(void *context,const cJSON *node,char *error,size_t capac
         if(!ok) return NULL;
     }
     if(bundle->count>=9999 || size>120u*1024u*1024u-bundle->total) { free(bytes); if(error && capacity) snprintf(error,capacity,"图片打包总量过大"); return NULL; }
-    char *owned=malloc(strlen(path)+1),*url=malloc(strlen(path)+1);
+    size_t path_size=strlen(path)+1;
+    char *owned=malloc(path_size),*url=malloc(path_size);
     CeBundleEntry *entries=realloc(bundle->entries,(bundle->count+1)*sizeof *entries);
     if(entries) bundle->entries=entries;
     if(!owned || !url || !entries) { free(bytes); free(owned); free(url); return NULL; }
-    strcpy(owned,path); strcpy(url,path);
+    memcpy(owned,path,path_size); memcpy(url,path,path_size);
     bundle->entries[bundle->count++]=(CeBundleEntry){owned,bytes,size}; bundle->total+=size; return url;
 }
 char *ce_image_publish_resources(const CeDocument *doc,CePublishFormat format,CePublishAtomHtml atom,void *context,
@@ -83,6 +93,11 @@ char *ce_image_publish_resources(const CeDocument *doc,CePublishFormat format,Ce
 }
 bool ce_image_publish_bundle(const CeDocument *doc,CePublishFormat format,CePublishAtomHtml atom,void *context,CeImageStore *store,
                              unsigned char **out,size_t *size,char *error,size_t capacity) {
+    return ce_image_publish_bundle_styled(doc,format,atom,context,store,NULL,CE_EXPORT_STYLE_BLOG,NULL,out,size,error,capacity);
+}
+bool ce_image_publish_bundle_styled(const CeDocument *doc,CePublishFormat format,CePublishAtomHtml atom,void *context,
+                                    CeImageStore *store,const char *title,CeExportStyle style,const char *custom_css,
+                                    unsigned char **out,size_t *size,char *error,size_t capacity) {
     if(format!=CE_PUBLISH_MARKDOWN && format!=CE_PUBLISH_HTML) {
         if(error && capacity) snprintf(error,capacity,"此文章包仅支持 Markdown 或 HTML");
         return false;
@@ -91,7 +106,7 @@ bool ce_image_publish_bundle(const CeDocument *doc,CePublishFormat format,CePubl
     char *source=ce_image_publish_resources(doc,format,atom,context,store,NULL,&assets,error,capacity);
     if(!source) return false;
     if(format==CE_PUBLISH_HTML) {
-        char *full=ce_document_publish_html_page(source);
+        char *full=ce_document_publish_html_page_styled(source,title,style,custom_css);
         free(source); source=full;
     }
     bool ok=false;

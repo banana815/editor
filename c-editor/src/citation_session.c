@@ -132,9 +132,9 @@ static bool same_unprocessed_sources(const CeDocument *a,const CeDocument *b) {
     }
     return false;
 }
-static bool apply_json(CeDocument *live,const char *json,char *error,size_t capacity) {
+static bool apply_json(CeDocument *live,const char *json,const CeDocumentCommitHook *hook,char *error,size_t capacity) {
     if(!json) return problem(error,capacity,"Cannot copy edited document");
-    if(!ce_document_apply_json(live,json)) return problem(error,capacity,ce_document_error(live));
+    if(!ce_document_apply_json_before_commit(live,json,hook)) return problem(error,capacity,ce_document_error(live));
     return true;
 }
 static bool same_canonical_section(const CeDocument *a,const CeDocument *b,bool bibliography) {
@@ -157,7 +157,7 @@ static bool same_canonical_section(const CeDocument *a,const CeDocument *b,bool 
 }
 static bool apply_edit(CeCitationSession **session,CeDocument *live,
     const CeDocument *candidate,CeDocument *owned,const CeZoteroLibrary *library,
-    const CeCitationProfile *override,bool force,char *error,size_t capacity) {
+    const CeCitationProfile *override,bool force,const CeDocumentCommitHook *hook,char *error,size_t capacity) {
     if(!session || !live || !candidate || live==candidate)
         return problem(error,capacity,"Citation edits require a private candidate document");
     bool reuse=false;
@@ -173,12 +173,12 @@ static bool apply_edit(CeCitationSession **session,CeDocument *live,
         if(owned)
             return ce_document_commit_candidate(live,owned) || problem(error,capacity,ce_document_error(live));
         char *json=ce_document_export_json(candidate);
-        bool ok=apply_json(live,json,error,capacity); free(json);
+        bool ok=apply_json(live,json,hook,error,capacity); free(json);
         return ok;
     }
     CeCitationSession *next=NULL;
     if(!ce_citation_session_build(candidate,library,override,&next,error,capacity)) return false;
-    if(!apply_json(live,ce_citation_prepared_json(next->prepared),error,capacity)) {
+    if(!apply_json(live,ce_citation_prepared_json(next->prepared),hook,error,capacity)) {
         ce_citation_session_free(next); return false;
     }
     CeCitationSession *previous=*session; *session=next; ce_citation_session_free(previous);
@@ -187,12 +187,12 @@ static bool apply_edit(CeCitationSession **session,CeDocument *live,
 bool ce_citation_session_apply(CeCitationSession **session,CeDocument *live,
     const CeDocument *candidate,const CeZoteroLibrary *library,
     const CeCitationProfile *override,bool force,char *error,size_t capacity) {
-    return apply_edit(session,live,candidate,NULL,library,override,force,error,capacity);
+    return apply_edit(session,live,candidate,NULL,library,override,force,NULL,error,capacity);
 }
 bool ce_citation_session_apply_owned(CeCitationSession **session,CeDocument *live,
     CeDocument *candidate,const CeZoteroLibrary *library,
     const CeCitationProfile *override,bool force,char *error,size_t capacity) {
-    bool ok=apply_edit(session,live,candidate,candidate,library,override,force,error,capacity);
+    bool ok=apply_edit(session,live,candidate,candidate,library,override,force,NULL,error,capacity);
     if(candidate!=live) ce_document_free(candidate);
     return ok;
 }
@@ -204,4 +204,10 @@ bool ce_citation_session_snapshot(const CeCitationSession *session,const CeDocum
     if(profile!=session->profile || strcmp(locale,session->locale))
         return problem(error,capacity,"Citation session does not match the document settings");
     return ce_citations_prepare(document,session->style,library,NULL,out,error,capacity);
+}
+
+bool ce_citation_session_apply_before_commit(CeCitationSession **session,CeDocument *live,
+    const CeDocument *candidate,const CeZoteroLibrary *library,
+    const CeCitationProfile *override,bool force,const CeDocumentCommitHook *hook,char *error,size_t capacity) {
+    return apply_edit(session,live,candidate,NULL,library,override,force,hook,error,capacity);
 }

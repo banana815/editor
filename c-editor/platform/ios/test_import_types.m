@@ -7,7 +7,7 @@ int main(void) {
     @autoreleasepool {
         assert(PLATFORM_IMPORT_DOCUMENT == 3);
         NSArray<UTType *> *document = notelab_import_types(PLATFORM_IMPORT_DOCUMENT);
-        for (NSString *extension in @[@"json", @"html", @"htm", @"md", @"txt"]) {
+        for (NSString *extension in @[@"json", @"html", @"htm", @"md", @"markdown", @"txt"]) {
             UTType *candidate = [UTType typeWithFilenameExtension:extension];
             assert(candidate);
             BOOL selectable = NO;

@@ -1,4 +1,6 @@
 #include "document_slice.h"
+#include "document_internal.h"
+#include "document_table.h"
 #include "cJSON.h"
 #include "csl_json.h"
 #include <math.h>
@@ -24,11 +26,12 @@ static const char *string(const cJSON *n,const char *key) {
 }
 static bool type_is(const cJSON *n,const char *type) { return !strcmp(string(n,"type"),type); }
 static bool paragraph(const cJSON *n) { return type_is(n,"paragraph") || type_is(n,"heading") || type_is(n,"codeBlock"); }
-static bool list(const cJSON *n) { return type_is(n,"bulletList") || type_is(n,"orderedList"); }
-static bool container(const cJSON *n) { return type_is(n,"doc") || list(n) || type_is(n,"listItem") || type_is(n,"blockquote"); }
+static bool list(const cJSON *n) { return type_is(n,"bulletList") || type_is(n,"orderedList") || type_is(n,"taskList"); }
+static bool list_item(const cJSON *n) { return type_is(n,"listItem") || type_is(n,"taskItem"); }
+static bool container(const cJSON *n) { return type_is(n,"doc") || list(n) || list_item(n) || type_is(n,"blockquote"); }
 static bool leaf(const cJSON *n) {
     return paragraph(n) || type_is(n,"zoteroCitationBlock") || type_is(n,"zoteroEndnoteSection") ||
-        type_is(n,"image") || type_is(n,"horizontalRule") ||
+        type_is(n,"image") || type_is(n,"horizontalRule") || type_is(n,"table") ||
         (!get(n,"content") && !type_is(n,"doc"));
 }
 static bool attach(cJSON *parent,const char *key,cJSON *value,Error *e) {
@@ -241,7 +244,7 @@ static size_t open_depth(const cJSON *root,bool last) {
     while (n) {
         ++depth;
         if (paragraph(n)) return depth;
-        if (!list(n) && !type_is(n,"listItem") && !type_is(n,"blockquote")) return 0;
+        if (!list(n) && !list_item(n) && !type_is(n,"blockquote")) return 0;
         n=edge(n,last);
     }
     return 0;
@@ -250,7 +253,7 @@ static size_t selected_open(const cJSON *n,const Tree *t,size_t *ordinal,size_t 
     size_t from,size_t to,size_t depth) {
     size_t count=leaves_in(n),begin=*ordinal;
     if (!count || wanted<begin || wanted>=begin+count) { *ordinal+=count;return SIZE_MAX; }
-    if ((list(n) || type_is(n,"listItem") || type_is(n,"blockquote")) && from<=t->leaves[begin].start && to>=t->leaves[begin+count-1].end)
+    if ((list(n) || list_item(n) || type_is(n,"blockquote")) && from<=t->leaves[begin].start && to>=t->leaves[begin+count-1].end)
         return depth?depth-1:0;
     if (leaf(n)) return paragraph(n)?depth:0;
     if (!container(n)) return 0;
@@ -366,7 +369,7 @@ bool ce_document_slice_parse(const char *data,size_t size,CeDocumentSlice **out,
         ok=fail(&e,"invalid slice envelope or open boundary");
     if (ok) {
         for (const cJSON *n=get(result->root,"content")->child;n;n=n->next)
-            if (type_is(n,"text") || type_is(n,"hardBreak") || type_is(n,"listItem") || type_is(n,"doc")) {
+            if (type_is(n,"text") || type_is(n,"hardBreak") || list_item(n) || type_is(n,"doc")) {
                 ok=fail(&e,"slice content must contain block nodes");break;
             }
     }
@@ -444,6 +447,19 @@ static bool plain_node(const cJSON *node,Buffer *text,bool *have_block,
         if (*have_block && !adds(text,"\n",e)) return false;
         *have_block=true;
         if (paragraph(node)) return plain_inline(node,text,e);
+        if (type_is(node,"table")) {
+            const cJSON *row, *cell, *p;
+            cJSON_ArrayForEach(row,get(node,"content")) {
+                cJSON_ArrayForEach(cell,get(row,"content")) {
+                    cJSON_ArrayForEach(p,get(cell,"content")) {
+                        if (!plain_inline(p,text,e) || (p->next && !adds(text,"\n",e))) return false;
+                    }
+                    if (cell->next && !adds(text,"\t",e)) return false;
+                }
+                if (row->next && !adds(text,"\n",e)) return false;
+            }
+            return true;
+        }
         char *label=NULL;bool ok=atom_label(node,provider,context,&label,e);
         if (ok) ok=adds(text,label,e);free(label);return ok;
     }
@@ -472,8 +488,8 @@ static bool href(const char *s) {
     return true;
 }
 static bool html_inline(const cJSON *node,Buffer *text,Error *e) {
-    if (type_is(node,"hardBreak")) return adds(text,"<br>",e);
-    if (!type_is(node,"text")) {
+    bool br=type_is(node,"hardBreak");
+    if (!br && !type_is(node,"text")) {
         for (const cJSON *c=get(node,"content")?get(node,"content")->child:NULL;c;c=c->next)
             if (!html_inline(c,text,e)) return false;
         return true;
@@ -486,6 +502,13 @@ static bool html_inline(const cJSON *node,Buffer *text,Error *e) {
         if (type_is(mark,"bold")) { adds(text,"<strong>",e);end="</strong>"; }
         else if (type_is(mark,"italic")) { adds(text,"<em>",e);end="</em>"; }
         else if (type_is(mark,"underline")) { adds(text,"<u>",e);end="</u>"; }
+        else if (type_is(mark,"code")) { adds(text,"<code>",e);end="</code>"; }
+        else if (type_is(mark,"strike")) { adds(text,"<del>",e);end="</del>"; }
+        else if (type_is(mark,"notelabComment")) { adds(text,"<span data-notelab-comment=\"1\">",e);end="</span>"; }
+        else if (type_is(mark,"notelabFootnote")) {
+            adds(text,"<span data-notelab-footnote=\"",e); escaped(text,string(attrs,"note"),e);
+            adds(text,"\">",e); end="</span>";
+        }
         else if (type_is(mark,"link") && href(string(attrs,"href"))) {
             adds(text,"<a href=\"",e);escaped(text,string(attrs,"href"),e);adds(text,"\" rel=\"noopener noreferrer\">",e);end="</a>";
         } else if ((type_is(mark,"textStyle") || type_is(mark,"highlight")) && color(string(attrs,"color"))) {
@@ -494,7 +517,10 @@ static bool html_inline(const cJSON *node,Buffer *text,Error *e) {
         }
         if (end) closing[used++]=end;
     }
-    if (!e->failed) escaped(text,string(node,"text"),e);
+    if (!e->failed) {
+        if (br) adds(text,"<br>",e);
+        else escaped(text,string(node,"text"),e);
+    }
     while (used && !e->failed) adds(text,closing[--used],e);
     free(closing);return !e->failed;
 }
@@ -509,7 +535,21 @@ static bool clipboard_image_uri(const char *s) {
         (data[i]>='0' && data[i]<='9') || data[i]=='+' || data[i]=='/')) return false;
     return true;
 }
+typedef struct { Buffer *text; Error *error; } SliceTable;
+static bool slice_table_write(void *context,const char *s) {
+    SliceTable *w=context;
+    return adds(w->text,s,w->error);
+}
+static bool slice_table_paragraph(void *context,const cJSON *p,bool compact) {
+    SliceTable *w=context;
+    return (compact || slice_table_write(w,"<p>")) && html_inline(p,w->text,w->error) &&
+           (compact || slice_table_write(w,"</p>"));
+}
 static bool html_node(const cJSON *node,Buffer *text,CeDocumentSliceAtomText provider,void *context,Error *e) {
+    if(type_is(node,"table")) {
+        SliceTable w={text,e};
+        return ce_table_write_html(node,&(CeTableHtml){&w,slice_table_write,NULL,slice_table_paragraph});
+    }
     if(type_is(node,"horizontalRule")) return adds(text,"<hr>",e);
     if(type_is(node,"image")) {
         const cJSON *attrs=get(node,"attrs"); const char *data=string(attrs,"notelabClipboardImageData");
@@ -528,12 +568,17 @@ static bool html_node(const cJSON *node,Buffer *text,CeDocumentSliceAtomText pro
     if (type_is(node,"paragraph")) tag="p";
     else if (type_is(node,"heading")) {
         size_t level=0;if (natural(get(get(node,"attrs"),"level"),6,&level) && level) { heading[1]=(char)('0'+level);tag=heading; } else tag="p";
-    } else if (type_is(node,"bulletList")) tag="ul";
+    } else if (type_is(node,"bulletList") || type_is(node,"taskList")) tag="ul";
     else if (type_is(node,"orderedList")) tag="ol";
-    else if (type_is(node,"listItem")) tag="li";
+    else if (list_item(node)) tag="li";
     else if (type_is(node,"blockquote")) tag="blockquote";
     else if (type_is(node,"codeBlock")) tag="pre";
     adds(text,"<",e);adds(text,tag,e);
+    if (type_is(node,"taskList")) adds(text," data-type=\"taskList\"",e);
+    if (type_is(node,"taskItem")) {
+        adds(text," data-type=\"taskItem\" data-checked=\"",e);
+        adds(text,cJSON_IsTrue(get(get(node,"attrs"),"checked"))?"true\"":"false\"",e);
+    }
     if (type_is(node,"orderedList")) {
         const cJSON *start=get(get(node,"attrs"),"start");
         if (cJSON_IsNumber(start) && floor(start->valuedouble)==start->valuedouble && fabs(start->valuedouble)<=9007199254740991.0) {
@@ -726,6 +771,10 @@ static size_t inline_length(const cJSON *n) {
     size_t size=0;for (const cJSON *c=get(n,"content")?get(n,"content")->child:NULL;c;c=c->next) size+=inline_length(c);
     return size;
 }
+bool ce_document_json_equal(const cJSON *a,const cJSON *b,size_t *work) {
+    Error e={0};
+    return equal_json(a,b,work,&e);
+}
 typedef struct { cJSON *node; size_t offset; } Position;
 static cJSON *edge_leaf(cJSON *node,bool last) {
     while (node && !leaf(node)) node=(cJSON *)edge(node,last);
@@ -743,7 +792,7 @@ static bool compatible(const cJSON *a,const cJSON *b,size_t *work,Error *e) {
                 !equal_json(get(get(a,"attrs"),field->string),field,work,e)) return false;
         return true;
     }
-    if ((!list(a) && !type_is(a,"listItem") && !type_is(a,"blockquote")) || strcmp(string(a,"type"),string(b,"type"))) return false;
+    if ((!list(a) && !list_item(a) && !type_is(a,"blockquote")) || strcmp(string(a,"type"),string(b,"type"))) return false;
     /* Open container boundaries adopt the destination's numbering, while
      * custom attributes must match rather than being silently discarded. */
     const cJSON *aa=get(a,"attrs"),*bb=get(b,"attrs");
@@ -811,7 +860,8 @@ static bool unwrap_inline(cJSON *root,size_t *start,size_t *end,Error *e) {
     if (!*start || !*end || *start!=open_depth(root,false) || *end!=open_depth(root,true) || !single_chain(root)) return true;
     /* A quote is meaningful structure even for a partial text selection.
      * Retain its wrapper/metadata when fitting into another block context. */
-    for(const cJSON *p=edge(root,false);p && !leaf(p);p=edge(p,false)) if(type_is(p,"blockquote")) return true;
+    for(const cJSON *p=edge(root,false);p && !leaf(p);p=edge(p,false))
+        if(type_is(p,"blockquote") || type_is(p,"taskItem")) return true;
     cJSON *n=edge_leaf(root,false);if (!n) return true;
     cJSON *copy=duplicate(n,e),*content=cJSON_CreateArray();
     if (!content) { cJSON_Delete(copy);return fail(e,"out of memory fitting inline slice"); }
@@ -823,7 +873,7 @@ static bool wrap_context(const cJSON *left,cJSON *insert,size_t *start,size_t *e
     if (!*start || !*end || !paragraph(edge(insert,false)) || !paragraph(edge(insert,true))) return true;
     const cJSON *path[CE_DOCUMENT_SLICE_MAX_DEPTH];size_t count=0;
     const cJSON *n=edge(left,true);
-    while (n && (list(n) || type_is(n,"listItem") || type_is(n,"blockquote"))) { path[count++]=n;n=edge(n,true); }
+    while (n && (list(n) || list_item(n) || type_is(n,"blockquote"))) { path[count++]=n;n=edge(n,true); }
     if (!n || !paragraph(n) || !count) return true;
     cJSON *content=cJSON_DetachItemFromObjectCaseSensitive(insert,"content");
     for (size_t i=count;i && !e->failed;i--) {
@@ -1024,6 +1074,12 @@ static bool prepare_citations(cJSON *left,cJSON *right,cJSON *insert,Error *e) {
     }
     for (size_t i=0;ok && i<v.count;) {
         size_t end=i+1;while (end<v.count && !strcmp(sorted[i]->id,sorted[end]->id)) ++end;
+        /* A complete manuscript has no insertion whose references can be
+         * safely renamed. Reject ambiguous IDs before touching its nodes. */
+        if (!insert && (!*sorted[i]->id || end!=i+1)) {
+            ok=fail(e,*sorted[i]->id?"duplicate citationId across manuscript blocks":"missing citationId in manuscript");
+            break;
+        }
         bool original=false;for (size_t j=i;j<end;j++) original|=!sorted[j]->inserted;
         bool kept=original;
         for (size_t j=i;j<end;j++) if (sorted[j]->inserted && *sorted[j]->id) {
@@ -1061,6 +1117,13 @@ static bool prepare_citations(cJSON *left,cJSON *right,cJSON *insert,Error *e) {
         i=end;
     }
     free(sorted);citations_free(&v);return ok;
+}
+bool ce_document_citations_unique(cJSON *root,char *error,size_t size) {
+    char detail[256]="";
+    Error e={detail,sizeof detail,false};
+    if (prepare_citations(root,NULL,NULL,&e)) return true;
+    if (error && size) snprintf(error,size,"%s",!strncmp(detail,"Clipboard: ",11)?detail+11:detail);
+    return false;
 }
 static bool locate_position(const cJSON *n,const Position *position,size_t *index,size_t *found,Error *e) {
     if (leaf(n)) {

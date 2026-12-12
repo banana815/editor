@@ -91,13 +91,11 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           cat > release-notes.txt <<'NOTES'
-          Note Lab 0.5.0 adds long-form writing and blog publication tools:
-          - Collapse outline branches, jump to headings, and drag complete sections with their body content as one undoable edit.
-          - Type Markdown shortcuts for headings, lists, quotes, horizontal rules and fenced code; continue lists with Return and leave empty items naturally.
-          - Import, drop or paste PNG/JPEG/BMP images, edit alternative text/captions/width, and export articles with their images in a ZIP bundle.
-          - Preview the article beside the editor, switching between 720px desktop and 390px mobile layouts, with image/link/code checks.
-          - Compare historical versions with the current article, including paragraph additions/deletions and formatting or image-attribute changes.
-          - Back up the active workspace, including notes, image assets, article metadata, history, trash and library cache; restore to a validated independent copy that remains selected after restart.
+          Note Lab 0.6.0 brings together the long-form writing and publishing updates.
+          - Write with task lists, tables, inline comments and footnotes, and import Markdown documents.
+          - Organize manuscripts, track writing goals and review article history.
+          - Export to EPUB or Word and preview articles with images.
+          - Navigate long articles and edit large paragraphs with incremental layout.
 
           This development preview is published only after the desktop builds/tests/package-startup checks, C core sanitizers, Android and iOS builds/startup checks, and browser integration tests succeed for this tag.
 

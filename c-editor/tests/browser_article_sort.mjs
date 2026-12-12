@@ -147,7 +147,7 @@ export async function checkArticleSort({cdp,evaluate,reload,rendered,click,tap,k
     await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[finger(502)]});
     for(const y of [480,454,426]){await cdp('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[finger(y)]});await rendered();}
     await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await rendered();
-    await screenshot('browser-longform-article-sort-phone.png');await tap(233,540);await sortedPreference(false);await esc();
+    await screenshot('browser-longform-article-sort-phone.png');await tap(233,516);await sortedPreference(false);await esc();
     await key('l','KeyL',76,10);await key('Home','Home',36);await dateRows(320,false,dates);await esc();
     await row(0,a);await row(1,b);await row(2,c);
     await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});await metrics(1100,760,false);

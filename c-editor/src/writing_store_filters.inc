@@ -14,19 +14,21 @@ static bool filter_name_valid(const char *name) {
     return visible;
 }
 static bool filter_label(const char *value,size_t capacity,bool folder) {
-    return value && valid_label(value,capacity,folder) &&
+    return value && (folder ? valid_folder_path(value) : valid_label(value,capacity)) &&
         ce_csl_unicode_validate(value,strlen(value),NULL)==CE_CSL_UNICODE_OK;
 }
 static bool filter_decode(const cJSON *entry,CeWritingFilter *out) {
     const cJSON *version=cJSON_GetObjectItemCaseSensitive(entry,"version");
-    if(!cJSON_IsObject(entry) || !integer(version,1) || version->valueint!=1) return false;
+    if(!cJSON_IsObject(entry) || !integer(version,2) || !version->valueint) return false;
+    CeSmartFilter smart={0};
+    if(version->valueint==2 && !smart_filter_decode(cJSON_GetObjectItemCaseSensitive(entry,"smart"),&smart)) return false;
     const cJSON *status=cJSON_GetObjectItemCaseSensitive(entry,"status");
     const cJSON *material=cJSON_GetObjectItemCaseSensitive(entry,"material");
     const char *folder=str(entry,"folder"),*tag=str(entry,"tag");
     if(!integer(status,3) || !integer(material,2) ||
        !filter_label(folder,sizeof out->folder,true) || !filter_label(tag,sizeof out->tag,false)) return false;
     if(out) {
-        *out=(CeWritingFilter){.status=(unsigned)status->valueint,.material=(unsigned)material->valueint};
+        *out=(CeWritingFilter){.smart=smart,.status=(unsigned)status->valueint,.material=(unsigned)material->valueint};
         memcpy(out->folder,folder,strlen(folder)+1);
         memcpy(out->tag,tag,strlen(tag)+1);
     }
@@ -90,7 +92,23 @@ static bool change_filter(CeWritingStore *s,const char *name,const CeWritingFilt
     if(prepared && filter) {
         cJSON *entry=cJSON_GetObjectItemCaseSensitive(map,name);
         if(!entry) entry=cJSON_AddObjectToObject(map,name);
-        prepared=entry && (old || cJSON_AddNumberToObject(entry,"version",1)) &&
+        const CeSmartFilter *smart=&filter->smart;
+        bool advanced=*smart->folder || *smart->keyword || *smart->include_tags || *smart->exclude_tags ||
+                      smart->material_mode || smart->status;
+        if(advanced) {
+            CeSmartFilter copy=*smart;
+            snprintf(copy.name,sizeof copy.name,"%s",name);
+            cJSON *criteria=cJSON_GetObjectItemCaseSensitive(entry,"smart");
+            /* Do not claim a legacy extension when upgrading an old filter. */
+            if(criteria && cJSON_GetObjectItemCaseSensitive(old,"version")->valueint==1) {
+                cJSON_Delete(next); return fail(s,"常用筛选含有未知条件，已保留原数据");
+            }
+            if(!criteria && entry) criteria=cJSON_AddObjectToObject(entry,"smart");
+            prepared=smart_filter_valid(&copy) && set_smart_filter(criteria,&copy);
+        } else if(entry && old && cJSON_GetObjectItemCaseSensitive(old,"version")->valueint==2) {
+            cJSON_DeleteItemFromObjectCaseSensitive(entry,"smart");
+        }
+        prepared=prepared && entry && set_field(entry,"version",cJSON_CreateNumber(advanced?2:1)) &&
             set_field(entry,"folder",cJSON_CreateString(filter->folder)) &&
             set_field(entry,"tag",cJSON_CreateString(filter->tag)) &&
             set_field(entry,"status",cJSON_CreateNumber(filter->status)) &&

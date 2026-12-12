@@ -33,6 +33,10 @@ typedef struct NoteList {
  * an application-owned or explicitly selected UTF-8 root. No home directory is
  * accessed implicitly. Calls on one store must be serialized by the caller. */
 NoteResult note_store_init(NoteStore *store, const char *root);
+/* Open an existing storage root without creating any directories. */
+NoteResult note_store_open_existing(NoteStore *store, const char *root);
+/* Open one real subdirectory relative to an open parent, optionally creating it. */
+NoteResult note_store_open_child(NoteStore *child, const NoteStore *parent, const char *name, int create);
 void note_store_destroy(NoteStore *store);
 
 /* Flat, portable UTF-8 names only; .md/.txt/.json extensions are case-insensitive.
@@ -59,14 +63,18 @@ NoteResult note_store_read_limited(NoteStore *store,const char *name,size_t limi
 NoteResult note_store_read_prefix(NoteStore *store,const char *name,size_t limit,char **data,size_t *size,int *truncated);
 /* Install a complete private state file atomically, creating or replacing it. */
 NoteResult note_store_upsert(NoteStore *store,const char *name,const void *data,size_t size);
+NoteResult note_store_read_bounded(NoteStore *store, const char *name, size_t max_bytes,
+                                   char **data, size_t *size);
 NoteResult note_store_create(NoteStore *store, const char *name,
                              const void *data, size_t size);
 /* Save replaces an existing regular file atomically; it will not create a
  * missing note. A failed write never truncates the previous file. */
 NoteResult note_store_save(NoteStore *store, const char *name,
                            const void *data, size_t size);
+/* Atomically publish a complete new file or replace an existing regular file. */
+NoteResult note_store_write_atomic(NoteStore *store, const char *name, const void *data, size_t size);
 /* Explicitly selected publication output only. Same portable flat-name and
- * regular-file checks, adding .html/.zip to the note extensions. Create exclusively
+ * regular-file checks, adding .html/.zip/.epub/.docx to the note extensions. Create exclusively
  * or atomically replace an existing file; a failed write never truncates an
  * existing destination. This does not add HTML to note listing/read/create/save
  * or normalization contracts. No implicit output location is selected. */
@@ -75,6 +83,11 @@ int note_store_valid_export_name(const char *name);
  * no listing as notes, no replacement. 16 MiB bounded reads/creates. */
 int note_store_valid_asset_name(const char *name);
 NoteResult note_store_read_asset(NoteStore *,const char *,char **,size_t *);
+/* Regular-file operations within an explicitly opened styles directory. */
+typedef NoteResult (*NoteFileVisitor)(const char *name, void *context);
+NoteResult note_store_visit_css(NoteStore *, NoteFileVisitor visit, void *context);
+NoteResult note_store_read_css(NoteStore *,const char *name,size_t max_bytes,char **data,size_t *size);
+NoteResult note_store_write_css(NoteStore *,const char *name,const void *data,size_t size);
 NoteResult note_store_create_asset(NoteStore *,const char *,const void *,size_t);
 NoteResult note_store_export(NoteStore *store, const char *name,
                              const void *data, size_t size);

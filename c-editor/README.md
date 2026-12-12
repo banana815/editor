@@ -1,16 +1,15 @@
 # Note Lab — focused writing in C
 
 This directory is the active implementation of Note Lab for **Windows, macOS,
-Linux, Android, iOS and the browser**. Version 0.5.0 expands the writing-first
+Linux, Android, iOS and the browser**. Version 0.6.0 expands the writing-first
 workspace for notes and articles, alongside the existing rich-text and Zotero
 workflows. The retired Tauri application is available in Git history. Legacy
 note import remains supported; feature parity and final acceptance work are
 tracked in the project status document.
 
-For the current work, verified results and remaining acceptance criteria, see
-[项目状态与交接](PROJECT_STATUS.md). Local validation and remote CI results
-are recorded separately. Writing improvements resumed on 2026-11-28; the earlier
-pause checkpoint remains historical evidence, not the status of this version.
+This guide includes the writing and publishing features on
+`codex/longform-publishing`. For branch verification, remaining acceptance
+criteria and earlier release evidence, see [项目状态与交接](PROJECT_STATUS.md).
 
 Application code and document/storage logic are C11. The iOS file picker uses
 the platform's Objective-C API behind a C interface. SDL3 handles windows and
@@ -174,8 +173,20 @@ the same kind of word.
 | Toggle publishing preview | Ctrl/Cmd+Shift+E |
 | Scroll the preview | Up/Down, Page Up/Down or Home/End. With the page focused, Space pages down and Shift+Space pages up. |
 | Use preview controls | Tab/Shift+Tab selects a control. Enter or Space activates it. Escape closes the preview. |
+| Toggle writing dashboard | Ctrl/Cmd+Shift+D |
+| Quick Open (articles & headings) | Ctrl/Cmd+Alt+P |
+| Toggle Reference Split View | Ctrl/Cmd+Alt+S |
 | Set H1–H6 | Ctrl/Cmd+Alt+1 through Ctrl/Cmd+Alt+6 |
 | Return to a body paragraph | Ctrl/Cmd+Alt+0 |
+| Align left | Ctrl/Cmd+Alt+Shift+L |
+| Center | Ctrl/Cmd+Alt+Shift+E |
+| Align right | Ctrl/Cmd+Shift+R |
+| Justify | Ctrl/Cmd+Shift+J |
+| Toggle inline code | Ctrl/Cmd+` |
+| Toggle strikethrough | Ctrl/Cmd+Shift+X |
+| Toggle draft comment | Ctrl/Cmd+Alt+M |
+| Edit lightweight footnote | Ctrl/Cmd+Alt+N; clear the note to remove it |
+| Toggle task list item | Ctrl/Cmd+Alt+X |
 | Edit the current link | Ctrl/Cmd+K; clear the address to remove it |
 | Find in article (prefill from a short single-line selection) | Ctrl/Cmd+F |
 | Next / previous match | Ctrl/Cmd+G / Ctrl/Cmd+Shift+G or F3 / Shift+F3 |
@@ -198,16 +209,79 @@ marker when reopened. Menus and publication preview keep their own sizes.
 These settings live in `.notelab-recovery/appearance.json` under the original
 notes directory. Restoring a backup in that workspace retains the local
 appearance. Article exports and backup archives contain the writing content.
+Alignment applies to the paragraph or heading at the caret, or to the paragraphs
+and headings in the selection.
+
+### Writing marks and Dashboard
+
+Use inline code (`` `code` ``), strikethrough (`~~text~~`) and draft comments
+(`%%note%%`) alongside bold and italic. Draft comments stay in the editable
+note and are omitted from publication and preview. Select a phrase and press
+Ctrl/Cmd+Alt+N to give it a lightweight footnote. Publication numbers these
+notes in reading order, independently of Zotero citations.
+
+With inline Markdown enabled, typing the closing `**`, `*`, backtick, `~~`
+or `%%` converts the matching span. Undo restores the typed spelling. Paste,
+code blocks and IME composition keep their literal text.
+
+Open **仪表盘** (Ctrl/Cmd+Shift+D) beside the editor on wide screens or as a
+dismissible panel on narrow screens.
+
+- **概览** shows the article's live statistics and writing goal. When the
+  article belongs to a group, **改组目标** sets a separate target for that group
+  and its descendants. Choose characters, words or reading minutes, then at
+  least, about or at most. **组截止日** accepts a date for daily pacing. Leave
+  it blank to clear the deadline, or set the target to zero to turn off the goal.
+  The group bar counts the active draft as you type and skips Material Sheets.
+  Daily history and streaks also skip Material Sheets and are saved in
+  `.notelab-writing/sessions.json`.
+- **大纲** jumps to the current article's H1–H6 headings. **备注** stores its
+  synopsis and lists draft comments and footnotes with jump targets.
+- **排版** offers four paper themes, font sizes of 14–26, line heights of
+  130%–200%, and column widths of 560–920 px. It also controls inline Markdown,
+  Smart Typography, Focus Scope and the export style. Workspace backups include
+  these settings in `.notelab-writing/preferences.json`.
+- **校对** opens offline Revision Mode. Select a finding or **定位下一处** to
+  jump to its text. The C checker flags leftover comments, unsafe or empty
+  links, images missing alt text, empty headings, repeated words, unmatched
+  brackets, repeated spaces, long paragraphs and mixed CJK punctuation. It
+  checks prose outside code and comments, lists up to 500 findings and leaves
+  corrections to the writer.
+
+**快开** (Ctrl/Cmd+Alt+P) fuzzy-matches filenames, group paths, tags, synopses and
+the open article's headings. Prefix the query with `#` to list only headings.
+Use the arrow keys and Enter to jump.
+
+### Typing and focus
+
+Smart Typography is enabled by default. Typing `--` within prose produces an
+em dash (—), and `...` produces an ellipsis (…). Undo restores the literal
+punctuation. A leading run of hyphens stays available for horizontal-rule
+input. Pasted text, IME commits, code blocks and inline code stay literal.
+
+Cycle **聚焦范围** in **排版** or **管理** through off, paragraph, sentence and
+visual line. The selected scope keeps the caret's passage at full contrast as
+the surrounding text dims. **打字机** keeps the caret near the center. The
+full-article goal uses the entire document even when the footer shows a
+selection.
 
 At the beginning of a top-level body paragraph, type one to six `#` characters
-and then a space to turn it into the corresponding heading. The conversion is
-one undo step; undo restores the hash prefix. Pasted text and active IME
-composition do not trigger this rule. Selecting a list type that already applies
-to the entire selection removes that list formatting; otherwise it applies the
-chosen type. Metadata that cannot safely survive the change causes an explicit
-failure and preserves the original document.
+and then a space to turn it into the corresponding heading, or type `[ ] `,
+`[x] `, `- [ ] `, or `- [x] ` to start a task list item. Use **待办** or
+Ctrl/Cmd+Alt+X to toggle task items between unchecked and checked, or to turn
+selected body paragraphs into unchecked tasks. Pressing Enter on a task adds a
+new unchecked item; pressing Enter on an empty task returns to a paragraph. The
+conversion is one undo step; undo restores the typed marker. Pasted text and
+active IME composition do not trigger this rule. Selecting a list type that
+already applies to the entire selection removes that list formatting; otherwise
+it applies the chosen type. Metadata that cannot safely survive the change
+causes an explicit failure and preserves the original document.
 
-The six writing workflows introduced in 0.4.0 remain available:
+Adjacent ordinary typing within 500 ms can share an undo step. Navigation,
+selection, formatting, deletion, IME composition and savepoints end a group.
+Double-click selects a word and triple-click selects a logical paragraph.
+Dragging extends the selection in the same units. Click a link or use
+Ctrl/Cmd+K to edit its address while preserving other marks.
 
 1. **Editing.** Adjacent ordinary typing within 500 ms can share an undo step.
    Navigation, selection, formatting, deletion, IME composition and savepoints
@@ -299,6 +373,97 @@ The six writing workflows introduced in 0.4.0 remain available:
    History/trash are stored under `.notelab-writing/` within the selected notes
    root, are not cloud backups, and are not automatically pruned. Browser changes
    still need the normal persistent-storage flush to survive a reload.
+### Organizing and compiling a manuscript
+
+**管理** (Ctrl/Cmd+Shift+M) assigns logical group paths such as
+`Book/Part I` with up to eight levels. Files stay in the notes directory.
+Selecting a group includes its descendants. Pinned sheets come first, then
+custom sheet order, with filename order breaking ties. **上移文章** and
+**下移文章** move a sheet within its pinned or unpinned section.
+
+Smart filters combine a group, workflow status, included and excluded tags,
+Material Sheet status, and a keyword across filename, group path, tags and
+synopsis. For example, `draft,-archive` requires the tag `draft` and excludes
+`archive`. Tags match whole tokens with ASCII case folding. Use
+**保存为智能筛选** to name the combination and **智能筛选** to reapply it.
+Filters are stored in `.notelab-writing/filters.json`. **已发布** records a
+local workflow status.
+
+- **光标处拆篇** splits the current sheet at the caret and creates a numbered
+  sibling such as `chapter-part2.json`. **合并下一篇** appends the next visible
+  sheet, then places the absorbed sheet in the trash. The active article's
+  text change is undoable. Compatible marks, block attributes and source
+  metadata survive the operation. Incompatible metadata or ambiguous citation
+  IDs stop the merge.
+- **整组导出** compiles the selected group, or the active sheet's group, in
+  writing order. Named groups include descendants. Material Sheets are
+  skipped, the open sheet contributes its current draft, and other sheets are
+  read from disk. Choose Markdown, HTML, EPUB or DOCX. DOCX places page breaks
+  between sheets. The other group formats use horizontal rules.
+- **参考对照** (Ctrl/Cmd+Alt+S) opens a read-only saved sheet with independent
+  scrolling. It prefers a Material Sheet in the active group. **换一篇** cycles
+  sheets and **复制全文** copies the reference as plain text. The view sits
+  beside the editor at widths of 860 px and up. On narrower windows it fills
+  the editing area until dismissed.
+
+### Search and replace
+
+**上一个** and **下一个** navigate matches in either direction and show the
+current match number and total. **搜文章** (Ctrl/Cmd+Shift+P) searches article
+bodies, using the unsaved draft for the open article. Each result shows its
+match count and a snippet and jumps to the first match. The panel offers case
+sensitivity, whole-word matching and a current-group filter with descendants.
+
+Search and replace use single-line literal text. By default ASCII letters
+ignore case and other UTF-8 text matches exactly. Whole-word boundaries use
+ASCII letters, digits and underscore. **替换** and **全替换** honor the case
+and word options. Matches stay within a paragraph and outside atomic citation
+blocks. Replace All edits non-overlapping matches in the original text as one
+undo step and preserves surrounding formatting.
+
+### Export styles, EPUB 3 and DOCX
+
+Use **复制MD** or **复制HTML** for article source, or **导出MD** and
+**导出HTML** to save a file. HTML copy produces a body fragment. HTML file
+export adds the document wrapper and charset. Markdown uses HTML for styled
+spans, aligned blocks and evaluated citations. File exports with images use
+the article packages described below.
+
+Choose **仪表盘 → 排版 → 导出样式** for the Blog, Book, Academic or Print
+preset. To add your own rules, place a UTF-8 file such as
+`.notelab-writing/styles/proof.css` in the workspace. Cycle **自定义样式**
+to **proof**, or choose **无** for the preset alone. Existing files such as
+`book.css` are selectable with any preset. The picker shows the first 64
+portable names sorted by UTF-8 bytes. A name can use up to 127 bytes before
+the lowercase `.css` extension.
+
+The workspace remembers the selection in `preferences.json` as `customStyle`.
+Single-article and whole-group HTML and EPUB 3 exports append the selected
+stylesheet after the preset. If the file is missing or fails validation, the
+export uses the preset and reports the fallback. Each stylesheet is limited
+to 64 KiB. Saving, loading, workspace backup and recovery validate UTF-8,
+embedded markup, imports and remote resource references.
+
+- **导出 EPUB** builds an EPUB 3 archive in C with an OPF manifest and spine,
+  XHTML content, navigation for H1/H2 headings, numbered notes and packaged
+  images. Managed PNG and JPEG keep their original bytes. BMP is converted to
+  PNG and repeated images share one archive entry.
+- **导出 DOCX** builds an Office Open XML document in C. It includes Word
+  headings, lists, text marks, hyperlinks, image relationships and native
+  Word footnotes. Both formats work offline and regenerate citations and
+  bibliographies from their source snapshots. Unsupported structures or
+  unresolved assets stop the export before a file is handed to the save dialog.
+
+### History and recovery
+
+Before the first changed save, then at most once per 60 seconds during
+subsequent saves, history keeps the previous saved source bytes and
+deduplicates identical snapshots. **管理 → 历史版本** previews the saved
+text. Restoring first preserves the current saved version and creates an
+undoable edit. Deleting a note writes a recovery copy before removing the
+original. **回收站** restores to an unused name and retains the recovery copy.
+History and trash live under `.notelab-writing/`. Browser changes need the
+persistent-storage flush to survive a reload.
 
 ## Long-form writing and publishing in 0.5.0
 
@@ -404,8 +569,7 @@ override font are the caller's responsibility.
 
 The default notes directory is the platform's application storage directory.
 Use `--notes /absolute/path/to/a/copied-notes-folder` to test an existing set of
-notes. Use a copy during migration. The old `.md` files often contain HTML,
-despite their extension; they must not be treated as plain Markdown.
+notes. Older workspaces often store rich HTML in files with a `.md` extension.
 
 Use **文章管理 → 备份整个资料库** on every platform, including the browser. As an
 additional filesystem backup, copy the entire base notes directory, including
@@ -414,10 +578,22 @@ activation marker. Exporting one article as JSON omits image assets and
 workspace sidecars. Browser storage is persisted in IndexedDB and is not an
 operating-system notes directory; use the downloadable workspace backup there.
 
-The sidebar's **导入** button reads a selected old note and creates a new `.json`
-copy. HTML/HTM preserves supported rich formatting and citation blocks; JSON
-preserves unknown attributes; TXT is literal text, and MD uses content detection
-for compatibility with the old HTML-in-MD files. The input limit is 128 MiB.
+### Native Markdown and legacy imports
+
+The sidebar's **导入** button reads a selected file and creates a new `.json`
+copy. The C11 Markdown importer reads `.md` and `.markdown` manuscripts
+directly. It supports headings, nested lists, quotes, fenced code, rules,
+emphasis, inline code, strikethrough, links, draft comments and footnotes.
+Two trailing spaces preserve a line break. A defined footnote reference marks
+the preceding word or serves as its own anchor. Unsafe links and undefined
+references retain their literal spelling. Markdown input is limited to 16 MiB,
+250,000 JSON values and 64 nested containers.
+
+Content detection routes legacy HTML-in-MD to the rich HTML importer and
+recognizes TipTap JSON stored with a Markdown extension. HTML/HTM preserves
+supported rich formatting and citation blocks. JSON preserves unknown
+attributes. TXT imports as literal text. The file picker
+accepts up to 128 MiB for legacy formats.
 The original file is never overwritten. Existing names receive a numbered
 suffix, and the current note must save successfully before switching documents.
 
@@ -505,7 +681,7 @@ isolated directory and starts that copy with temporary notes and bundled fonts.
 It does not install anything or change the user's notes. Dependency versions,
 attribution and license texts are recorded in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-The application workflow also accepts version tags such as `v0.5.0`. A tag must
+The application workflow also accepts version tags such as `v0.6.0`. A tag must
 match the CMake project version exactly. Only after all desktop, sanitizer,
 Android, iOS and browser jobs succeed does it publish a GitHub **Pre-release**.
 This is eight application checks across the six target platforms: three desktop,
@@ -537,11 +713,22 @@ roundtrips, undo/savepoints, malformed-input rollback, randomized replacements,
 atomic-write failure, symlink rejection and filename portability. The input
 tests cover stale selections, IME cancellation/commit and clipboard edge cases.
 
+The publisher, manuscript, revision and preview tests inject allocation
+failures and check output ownership and document state. On Windows, Debug CRT
+checks also cover allocations in the linked publishers and their dependencies.
+Run the three Node bridge fixtures directly from the repository root.
+
+```sh
+node c-editor/tests/test_web_input_bridge.mjs
+node c-editor/tests/test_export_bridge.mjs
+node c-editor/tests/test_import_bridge.mjs
+```
+
 ## Current implementation and remaining acceptance work
 
-The platform results below describe the earlier verified checkpoint linked
-after the table. The 0.4.0 changes need their own local and remote checks; their
-current status is tracked in [PROJECT_STATUS.md](PROJECT_STATUS.md).
+The table records earlier platform checkpoints. The current branch's Windows
+regression and Node bridge results, together with outstanding CI, WebAssembly
+and mobile checks, are recorded in [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 | Area | Current evidence / remaining work |
 | --- | --- |

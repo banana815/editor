@@ -80,7 +80,7 @@ export async function checkWritingAppearance({cdp,evaluate,rendered,reload,activ
                 for(let x=0;x<width;x++){
                     const i=(y*width+x)*4,r=rgba[i],g=rgba[i+1],b=rgba[i+2];
                     if((r===39&&g===46&&b===51)||(r===241&&g===245&&b===241))filled++;
-                    if(r===27&&g===32&&b===38)paper++;
+                    if(r===25&&g===30&&b===36)paper++;
                     if(r===255&&g===255&&b===253)lightPaper++;
                     if(g>r+28&&g>b+15)green=Math.max(green,g);
                 }

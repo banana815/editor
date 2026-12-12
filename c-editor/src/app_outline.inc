@@ -222,7 +222,7 @@ static void outline_title(App *a,const CeOutlineEntry *e,SDL_FRect box,SDL_Color
     if(truncated) clipped_label(a,"…",(SDL_FRect){box.x+end,box.y,box.w-end,box.h},color);
 }
 static void outline_draw(App *a,SDL_Rect side,SDL_Color text) {
-    if(!outline_refresh(a)) { clipped_label(a,"无法更新大纲",(SDL_FRect){16,side.y+12,side.w-24,30},text); return; }
+    if(!outline_refresh(a)) { clipped_label(a,"无法更新大纲",(SDL_FRect){16,side.y+12.0f,side.w-24.0f,30},text); return; }
     OutlineView *v=&a->outline_view;
     SDL_FRect list=outline_list_box(a);
     if(v->pointer && !SDL_RectsEqualFloat(&list,&v->pressed_list)) outline_cancel_pointer(a);

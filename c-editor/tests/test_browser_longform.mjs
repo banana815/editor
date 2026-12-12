@@ -130,7 +130,7 @@ try {
         await promptReady();await key('a','KeyA',65,2);await cdp('Input.insertText',{text:value});await rendered();await key('Enter','Enter',13);
     }
     async function openSearch(query,path){
-        await key('p','KeyP',80,10);await submit(query);await click(250,130);
+        await key('p','KeyP',80,10);await submit(query);await click(250,157);
         await until(()=>evaluate(`document.title.includes(${JSON.stringify(path.split('/').at(-1))})&&document.activeElement.id==='editor-input'`),'search result article and focus');
     }
     const openManager=()=>key('m','KeyM',77,10);
@@ -352,12 +352,12 @@ try {
     await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});
     await reload();await click(45,24);
     const fullColumn=await evaluate('Module.editorInputArea');
-    assert.equal(fullColumn.w,760,'manuscript starts with the desktop article sidebar hidden');
+    assert.equal(fullColumn.w,720,'manuscript starts with the desktop article sidebar hidden');
     const fullLine=await readTideMark(),reflows=[];
     for(let i=0;i<3;i++){
         await outlineKey();
         const narrowColumn=await evaluate('Module.editorInputArea'),narrowLine=(await outlinePixels()).line;
-        assert.ok(narrowColumn.w<fullColumn.w-180 && narrowLine!==null && Math.abs(narrowLine-fullLine)<2,
+        assert.ok(narrowColumn.w===840-240-2*24 && narrowLine!==null && Math.abs(narrowLine-fullLine)<2,
             `opening rewraps the manuscript around the reading line (before ${fullLine}, after ${narrowLine})`);
         await outlineKey();assert.deepEqual(await evaluate('Module.editorInputArea'),fullColumn);
         const closedLine=(await outlinePixels()).line;

@@ -62,7 +62,8 @@ export async function checkListStatistics({cdp,evaluate,rendered,reload,activeAr
     assert.equal(new Set(digits).size,10,'all ten distinct bundled font digits are visible');
     const manager=()=>key('m','KeyM',77,10),escape=()=>key('Escape','Escape',27);
     const selectFolder=async row=>{await manager();await click(650,350);await click(200,102+64*row);};
-    await selectFolder(1);await manager();await click(200,410);await submit(tag);
+    // The catalog includes the implicit 上游 folder before 沿岸 and 测站.
+    await selectFolder(2);await manager();await click(200,410);await submit(tag);
     await click(650,410);await click(650,410);await escape();
     await key('Home','Home',36,2);await key('ArrowRight','ArrowRight',39,8);await key('ArrowRight','ArrowRight',39,8);
     const selection=()=>evaluate(`(()=>{const data=new DataTransfer();
@@ -112,7 +113,7 @@ export async function checkListStatistics({cdp,evaluate,rendered,reload,activeAr
     await chooseTool('listStats');await click(605,562);await report(defaultTotals,3,1,bodyBad);await escape();
     pass('The displayed list statistics combine all active filters, aggregate reading time across texts, separate skipped source materials and refresh the selected totals');
 
-    await manager();await click(200,470);await escape();await selectFolder(2);
+    await manager();await click(200,470);await escape();await selectFolder(3);
     await evaluate(`(()=>{window.metricsReads=[];const open=FS.open;
         FS.open=function(...args){const stream=open.apply(this,args);if(stream.path.startsWith(${JSON.stringify(root+'/'+largePrefix)}))metricsReads.push(stream.path);return stream;};
         window.stopMetricsReads=()=>{FS.open=open;};})()`);

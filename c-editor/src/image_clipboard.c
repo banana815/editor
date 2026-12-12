@@ -1,4 +1,5 @@
 #include "image_clipboard.h"
+#include "document_internal.h"
 #include "image_publish.h"
 #include "cJSON.h"
 #include "csl_json.h"
@@ -7,20 +8,12 @@
 #include <string.h>
 #define PAYLOAD "notelabClipboardImageData"
 static bool fail(char *error,size_t capacity,const char *message) { if(error && capacity) snprintf(error,capacity,"%s",message);return false; }
-static bool contains_image(const cJSON *node,unsigned depth) {
-    if(depth>128) return false; /* Already validated slice depth is bounded. */
-    const cJSON *type=cJSON_GetObjectItemCaseSensitive(node,"type");
-    if(cJSON_IsString(type) && !strcmp(type->valuestring,"image")) return true;
-    const cJSON *content=cJSON_GetObjectItemCaseSensitive(node,"content"),*child;
-    cJSON_ArrayForEach(child,content) if(contains_image(child,depth+1)) return true;
-    return false;
-}
 bool ce_image_slice_has_images(const CeDocumentSlice *slice,bool *out,char *error,size_t capacity) {
     if(!out) return fail(error,capacity,"缺少图片检查输出");
     char *json=NULL;if(!ce_document_slice_json(slice,&json,error,capacity))return false;
     cJSON *root=cJSON_Parse(json);free(json);
     if(!root) return fail(error,capacity,"无法检查剪贴板图片");
-    bool result=contains_image(root,0);cJSON_Delete(root);*out=result;return true;
+    bool result=ce_document_tree_has_image(root);cJSON_Delete(root);*out=result;return true;
 }
 static int value(unsigned char c) { if(c>='A'&&c<='Z') return c-'A';if(c>='a'&&c<='z')return c-'a'+26;if(c>='0'&&c<='9')return c-'0'+52;if(c=='+')return 62;if(c=='/')return 63;return -1; }
 static unsigned char *decode(const char *uri,size_t *size) {

@@ -37,7 +37,7 @@ static void article_list_label(App *a,TTF_Font *font,const char *name,SDL_FRect 
 static void article_row_detail(const App *a,const ArticleRow *item,char detail[384]) {
     const char *parts[]={item->material?"素材稿":"",item->pinned?"置顶":"",
                          item->status==1?"待修改":item->status==2?"已发布":"",
-                         item->folder && !*a->folder_filter?item->folder:""};
+                         item->folder && !*a->folder_filter && !*a->sidebar_filter.folder?item->folder:""};
     detail[0]=0;
     for(size_t i=0;i<SDL_arraysize(parts);i++) if(*parts[i]) {
         if(*detail) SDL_strlcat(detail," · ",384);
@@ -59,7 +59,9 @@ static void article_list_draw(App *a,SDL_Rect clip,SDL_Color text,SDL_Color mute
                               SDL_Color selected,SDL_Color accent) {
     float width=a->sidebar_area.w;
     if(!a->visible_count) {
-        bool filtered=*a->folder_filter || *a->tag_filter || a->status_filter || a->material_filter;
+        const CeSmartFilter *f=&a->sidebar_filter;
+        bool filtered=*a->folder_filter || *a->tag_filter || a->status_filter || a->material_filter ||
+            *f->folder || *f->include_tags || *f->exclude_tags || *f->keyword || f->status || f->material_mode;
         article_list_label(a,a->ui_font,filtered?"没有匹配的文章":"暂无文章",
                            (SDL_FRect){18,clip.y+14,width-32,28},muted,false);
         return;

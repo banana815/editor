@@ -85,6 +85,7 @@ static void preview_return_to_writer(App *a) {
     layout(a);
 }
 static void preview_toggle(App *a) {
+    split_ref_reset(a); a->dashboard_open=false; a->dashboard.navigating=false;
     BlogPreview *p=&a->preview;
     if(preview_visible(a)) { preview_close(a); return; }
     if(!a->active || a->edit->composition_length || a->edit->composition_snapshot) {

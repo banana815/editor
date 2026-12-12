@@ -20,7 +20,7 @@ export async function checkListGoals({cdp,evaluate,rendered,reload,activeArticle
     const manager=()=>key('m','KeyM',77,10),esc=()=>key('Escape','Escape',27);
     const panel=()=>chooseTool('listStats'),goal=()=>click(697,196);
     const promptReady=()=>until(()=>evaluate(`document.activeElement.id==='editor-input'&&Module.editorInputArea.h<100&&Module.editorInputArea.y>200`),'list target input');
-    const selectFolder=async()=>{await manager();await click(650,350);await click(200,166);};
+    const selectFolder=async()=>{await manager();await click(650,350);await click(200,230);};
     const clearFilters=async()=>{await manager();await click(200,470);await esc();};
     const catalogGoals=async()=>JSON.parse(await durable(meta))?.writingGoals||{};
     async function goalSaved(where,target,unit){
